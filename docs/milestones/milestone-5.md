@@ -1,6 +1,6 @@
 # Milestone 5 — Narration studio: voices, pauses, per-scene preview, timing
 
-**Status:** specification (UI-0), drafted 2026-11-28. **The owner decisions below are proposed and not yet approved.** The engine needs prerequisite PRs (N1, and N2 if decisions 2 and 3 are approved) before the UI can drive this stage.
+**Status:** specification (UI-0), drafted 2026-11-28. **All seven owner decisions were approved by the owner on 2026-11-28, as proposed.** The engine needs prerequisite PRs N1 and N2 before the UI can drive this stage.
 - The baseline below was surveyed read-only at the pinned engine `26c608f`. The fixture provider was run in a throwaway folder. The local Piper voice was not exercised, because the `local-tts` extra is not installed in the survey environment.
 - Numbering: UI M5 is about the engine's narration, which is its Milestone 2 (TTS, D-116 pauses) and the narration stage of its Milestone 6. The engine's own "Milestone 5" is research, which is UI M3.
 
@@ -50,17 +50,17 @@ Nothing here renders video or releases anything (M6).
 | Voice clearance through a command, bound to the weights hash | **missing** (hand-written file) |
 | Serialisation with `resume` and other project writers | **partial** (`narrate` holds only the TTS lock) |
 
-## Owner decisions (proposed, not yet approved)
-1. **What the studio narrates.** **Proposed:** the engine's preview source, the adapter storyboard built from the approved draft, exactly what `resume --through narration --mode preview` narrates, so narration needs no `draft-export` or release checks. Release narration of `storyboard.json` stays a production step (M6). *Alternative:* narrate `storyboard.json`, which needs an export after every G1 approval.
-2. **Single-scene preview.** **Proposed:** an engine command that synthesises one scene into a separate preview cache, publishes nothing, and never counts as narration. The UI plays it by hash. *Alternative:* no preview; the reviewer narrates and listens to published audio only.
-3. **Voice clearance in M5.** **Proposed:** an engine command records `voice-clearance.json` (as `visuals-edit` records image clearances), bound to the voice's exact weights hash, with the exact acknowledgement, kept in a hash-chained history, and with revocation. The UI never writes the file. *Alternative:* leave clearance to the CLI or M6. Then a Vietnamese project with the default voice cannot become releasable from the browser.
-4. **Where settings live.** **Proposed:** an engine-owned `narration-settings.json` (voice, speed, pauses, loudness), written only through an engine command and read by `narrate` and `resume`, so the browser and the CLI narrate the same way. *Alternative:* the UI keeps its own defaults and passes flags on each run; then the CLI does not know them.
-5. **Timing.** **Proposed:** show the engine's numbers only: per scene, estimated vs measured seconds and inserted pause time; for the video, the engine's duration QA against the target. The UI adds no per-scene thresholds of its own. If a per-scene judgement is wanted, the engine adds it.
-6. **Regeneration controls.** **Proposed:**
+## Owner decisions (approved 2026-11-28, as proposed)
+1. **What the studio narrates.** **Approved:** the engine's preview source, the adapter storyboard built from the approved draft, exactly what `resume --through narration --mode preview` narrates, so narration needs no `draft-export` or release checks. Release narration of `storyboard.json` stays a production step (M6). *Alternative:* narrate `storyboard.json`, which needs an export after every G1 approval.
+2. **Single-scene preview.** **Approved:** an engine command that synthesises one scene into a separate preview cache, publishes nothing, and never counts as narration. The UI plays it by hash. *Alternative:* no preview; the reviewer narrates and listens to published audio only.
+3. **Voice clearance in M5.** **Approved:** an engine command records `voice-clearance.json` (as `visuals-edit` records image clearances), bound to the voice's exact weights hash, with the exact acknowledgement, kept in a hash-chained history, and with revocation. The UI never writes the file. *Alternative:* leave clearance to the CLI or M6. Then a Vietnamese project with the default voice cannot become releasable from the browser.
+4. **Where settings live.** **Approved:** an engine-owned `narration-settings.json` (voice, speed, pauses, loudness), written only through an engine command and read by `narrate` and `resume`, so the browser and the CLI narrate the same way. *Alternative:* the UI keeps its own defaults and passes flags on each run; then the CLI does not know them.
+5. **Timing.** **Approved:** show the engine's numbers only: per scene, estimated vs measured seconds and inserted pause time; for the video, the engine's duration QA against the target. The UI adds no per-scene thresholds of its own. If a per-scene judgement is wanted, the engine adds it.
+6. **Regeneration controls.** **Approved:**
    - offer "narrate" (reusing current audio) and "regenerate this scene" (`--scene`);
    - never offer `--force`, `--replace-modified` or `--replace-output`;
    - a scene whose audio was changed by hand is shown and left to the CLI.
-7. **Fixture voices.** **Proposed:** as for other fixture providers, available only with `YTA_ALLOW_FIXTURE_PROVIDER`, labelled "test tones: never publishable".
+7. **Fixture voices.** **Approved:** as for other fixture providers, available only with `YTA_ALLOW_FIXTURE_PROVIDER`, labelled "test tones: never publishable".
 
 ## Critical dependency — engine prerequisites
 ### N1 — narration CLI contract (reports; no gate or policy change)
@@ -78,11 +78,11 @@ Nothing here renders video or releases anything (M6).
   - `voice_not_installed`, `provider_unavailable`, `ffmpeg_missing`;
   - `audio_modified` (a WAV changed by hand);
   - `tts_failed`, `invalid_input`.
-- **`narration-settings`** (if decision 4): set voice, speed, pauses and loudness with `--expect-revision`, validated as `narrate` validates them.
+- **`narration-settings`** (decision 4): set voice, speed, pauses and loudness with `--expect-revision`, validated as `narrate` validates them.
 - **Progress:** one line per scene synthesised or reused, on a progress logger.
 - **The comma-pause help text** is corrected.
 
-### N2 — preview and voice clearance (if decisions 2 and 3 are approved)
+### N2 — preview and voice clearance (decisions 2 and 3)
 - **`narrate-preview --scene S --json --expect-revision R`:** synthesises one scene with the current settings, or with overrides given for that preview, into `render/tts/preview/<sha256>.wav`. It publishes nothing and changes no narration state.
 - **`voice-clearance --json --expect-revision R`:** `set` with `expected_weights_sha256` and the exact acknowledgement, and `revoke` with a reviewer and a reason. The history is hash-chained and part of the revision. It is refused (`target_changed`) if the weights are not the expected ones.
 
@@ -92,7 +92,7 @@ Nothing here renders video or releases anything (M6).
 | UI-0 | UI | none | this specification and the roadmap update |
 | N1 | engine | UI-0 approved | the narration CLI contract above, with engine tests |
 | UI-A | UI | N1 | a read-only narration studio (`narration-state`, voices and rights); the settings form; narrate as a job, with a dry-run confirmation and live logs; per-scene table and timing; hash-addressed audio playback; the recovery banner; `ENGINE_REF` bump |
-| N2 | engine | N1 | preview and voice clearance, if approved |
+| N2 | engine | N1 | preview and voice clearance |
 | UI-B | UI | N2 | single-scene preview playback; the voice clearance dialog bound to the weights hash, with history and revocation; the real-engine test |
 
 ## UI design (summary; details in UI-A and UI-B)
@@ -158,13 +158,13 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - Editing audio in the browser. Replacing hand-modified audio.
 
 ## Definition of done
-- [ ] N1 (and N2, if approved) merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning the minimum.
+- [ ] N1 and N2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning the minimum.
 - [ ] The browser narrates only through allowlisted engine commands. No engine file is written by the UI, and no network or paid provider is reachable.
 - [ ] Voice, speed, pauses and loudness are set through the engine and used identically by the CLI (decision 4).
 - [ ] Per-scene state, staleness reasons, durations and loudness are the engine's, from one snapshot. Timing against the target is the engine's verdict.
 - [ ] Every narration write is checked against the loaded revision. Conflicts never overwrite. Hand-modified audio is shown and never replaced from the browser.
 - [ ] Audio is served only by scene and expected hash, from a verified current snapshot, on verified bytes. An outdated URL gets `audio_changed`.
-- [ ] Voice rights are the engine's. A `rejected` or placeholder voice is never shown as publishable. A clearance (if decision 3) is bound to the exact weights and needs the exact acknowledgement.
+- [ ] Voice rights are the engine's. A `rejected` or placeholder voice is never shown as publishable. A clearance (decision 3) is bound to the exact weights and needs the exact acknowledgement.
 - [ ] While a TTS publication is pending, the studio shows it and offers no narration action.
 - [ ] The required real-engine test passes offline with the fixture provider. The manual Piper run is recorded.
 - [ ] WCAG 2.2 AA by axe at all three widths and at 200% zoom; manual accessibility acceptance recorded.
