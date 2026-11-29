@@ -171,7 +171,10 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
   - voice rights and the release basis;
   - one card per scene: the engine's state and reasons, estimated and measured seconds, loudness, the published audio (labelled, `preload="none"`, no autoplay), and **Regenerate this scene** (`--scene`; the plan shows every other scene that run narrates too).
 - **Never offered:** replacing audio changed by hand. A scene whose changed WAV `narrate` would reach is shown as **Changed by hand**, with no playable audio and no action.
-- **Fixture voices** are listed and accepted only with `YTA_ALLOW_FIXTURE_PROVIDER` (decision 7).
+- **Fixture voices** are listed and accepted only with `YTA_ALLOW_FIXTURE_PROVIDER` (decision 7). A project saved with the fixture engine after that setting is turned off shows its saved engine and voice as disabled options, offers **Switch to Local (Piper)**, and accepts no other change and no narration until it is switched.
+- **Jobs:** the narration job started from the page stays shown for its outcome and logs, but blocks the actions only while it runs (the backend's `active_job_id`, or the job's own record until it is terminal).
+- **Writes are pre-checked against a fresh engine snapshot** (the voice model's identity is in the revision but outside the project). Audio reads use the kept snapshot, re-validated against the files.
+- **Audio** is streamed in chunks of at most 1 MiB from the verified descriptor; an unchanged file is hashed once, not on every range request.
 - **Not yet measured:** the 30-minute snapshot cost (deferred from the N1 review to the start of N2). The studio reads `narration-state` on load, on **Check narration**, after each write and after each job, never on a timer.
 
 ## Definition of done

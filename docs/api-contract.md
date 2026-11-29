@@ -361,10 +361,10 @@ Against engine `32b4979` (N1, D-125). With an engine whose `ytagent --help` lack
 | `POST /projects/{id}/narration/narrate` | `narrate --project-root --expect-revision=R --json [--scene=…]` as job `narrate` | `expected_revision`, `scene_ids` | `202 {job_id}`. The job's message is the engine's counts ("Narration published: N scene(s) generated, M reused") |
 | `GET /projects/{id}/narration/scenes/{scene_id}/audio?sha256=H` | read, verified | — | the published WAV (`audio/wav`), immutable cache headers, `Accept-Ranges: bytes`, `206` for a single range, `416` for an unsatisfiable one |
 
-**Refused before any engine run:**
-- `409 recovery_required` while the current snapshot reports a pending TTS, draft or research publication (reads continue);
-- `409 revision_conflict` when the snapshot is at another revision;
-- `403 fixture_not_allowed` for a fixture provider (in the request or in the project's settings) unless `YTA_ALLOW_FIXTURE_PROVIDER=true`;
+**Refused before any engine run.** The pre-check of every write (settings, plan, narrate) runs `narration-state` afresh; it never uses the kept snapshot, because the revision covers the voice model's identity, which no project file shows. The refusals:
+- `409 recovery_required` while the engine reports a pending TTS, draft or research publication (reads continue);
+- `409 revision_conflict` when the engine is at another revision (a project file, a WAV, an image or the installed voice model changed);
+- `403 fixture_not_allowed` for a fixture provider unless `YTA_ALLOW_FIXTURE_PROVIDER=true`: in the request, in the project's settings for plan and narrate, and for a settings change that leaves a fixture project on fixture. The one settings change accepted for such a project is the switch to `local`;
 - `409 not_narratable` (narrate) when the engine reports any blocker, with `details.blockers` and `details.first`;
 - `422` for a value outside the engine's ranges or an unknown field.
 
@@ -384,9 +384,11 @@ A failed narrate job carries the engine code as `error_code`: `tts_failed`, `nar
 - every component is opened with `O_NOFOLLOW`; the file must be a regular file of at most 512 MB;
 - the bytes must hash to the expected SHA-256 and start with `RIFF…WAVE`.
 
+The hash is computed on the descriptor that serves the bytes, streaming 1 MiB at a time. It is skipped when the backend has already verified the expected hash for exactly this file identity (device, inode, size, mtime, ctime), as it has after the snapshot check. So a range request for an unchanged file hashes nothing and reads only its range. Responses are streamed in chunks of at most 1 MiB, each read with `pread` from the verified descriptor. The file's identity is checked again after each chunk; if the file was written meanwhile, the stream stops, so a client gets a truncated response, never other bytes under the verified hash. At most two verifications run at once; streaming is not limited.
+
 An outdated hash is `409 audio_changed` (with `current_sha256`). A missing or changed file is `409 audio_integrity`. Errors are `no-store`.
 
-**Snapshot freshness.** Before it authorises an audio read or a write's pre-checks, the kept snapshot is checked again:
+**Snapshot freshness.** Before it authorises an audio read, the kept snapshot is checked again:
 - every file in `inputs` and `image_inputs`, by SHA-256;
 - every published WAV the engine judged intact, by its recorded SHA-256;
 - every other audio file the engine judged, by filesystem identity.
