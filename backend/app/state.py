@@ -12,6 +12,7 @@ from app.db import Database
 from app.engine.runner import EngineCLI
 from app.engine.service import EngineService
 from app.jobs import JobManager
+from app.narration import NarrationSnapshots
 from app.projects import ProjectService
 from app.visuals import Snapshots
 
@@ -27,6 +28,7 @@ class AppState:
     csrf_token: str
     approvals: ApprovalChecks
     visuals: Snapshots
+    narration: NarrationSnapshots
 
 
 def build_state(settings: Settings, csrf_token: str, cli: EngineCLI | None = None) -> AppState:
@@ -36,6 +38,7 @@ def build_state(settings: Settings, csrf_token: str, cli: EngineCLI | None = Non
     engine = EngineService(cli, read_timeout=settings.read_timeout_seconds)
     projects = ProjectService(settings, db, engine)
     visuals = Snapshots(engine)
+    narration = NarrationSnapshots(engine, settings.voices_dir)
     jobs = JobManager(
         db,
         cli,
@@ -44,11 +47,21 @@ def build_state(settings: Settings, csrf_token: str, cli: EngineCLI | None = Non
         on_finished=lambda pid: (
             engine.invalidate(pid),
             visuals.invalidate(pid),
+            narration.invalidate(pid),
             projects.touch(pid),
         ),
     )
     return AppState(
-        settings, db, cli, engine, projects, jobs, csrf_token, ApprovalChecks(db), visuals
+        settings,
+        db,
+        cli,
+        engine,
+        projects,
+        jobs,
+        csrf_token,
+        ApprovalChecks(db),
+        visuals,
+        narration,
     )
 
 

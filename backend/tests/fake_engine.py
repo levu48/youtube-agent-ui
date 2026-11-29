@@ -286,13 +286,24 @@ def main() -> int:
             "visuals-import",
             "visuals-edit",
             "visuals-apply",
+            "narration-state",
+            "narration-settings",
+            "narrate",
+            "voices",
         ]
+        if mode == "no_narration":  # an engine before D-125
+            cmds = [c for c in cmds if c not in ("narration-state", "narration-settings", "voices")]
         if mode == "no_visuals_edit":  # an engine before D-123
             cmds = [c for c in cmds if c not in ("visuals-edit", "visuals-apply")]
         group = ",".join(cmds)
         print(f"usage: ytagent [-h] [--version] [-v]\n  {{{group}}}\n  ...")
         return 0
     cmd, o = argv[0], _opts(argv[1:])
+    if cmd in ("narration-state", "narration-settings", "narrate", "voices"):
+        import fake_narration  # the fake's narration commands (engine D-125)
+
+        nroot = Path(o["project-root"]) if "project-root" in o else None
+        return fake_narration.main(cmd, nroot, o, argv)
     root = Path(o["project-root"])
     # Per-project override for browser tests: an idea containing "[slow]" drafts slowly.
     try:

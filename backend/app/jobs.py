@@ -56,6 +56,7 @@ SUCCESS_MESSAGES = {
     "research-add-url": "Source added",
     "visuals-plan": "Visual plan written",
     "visuals-acquire": "Image search finished",
+    "narrate": "Narration finished",
 }
 
 # research-add-url outcomes (engine research/fetch.py) for a page that was not saved, in words.
@@ -76,6 +77,8 @@ def _success(job_type: str, stdout: list[str]) -> tuple[str, str | None, str | N
     URL whose page was not saved is reported as such, from the engine's own ``--json`` result
     (no ``snapshot_id``, with its ``outcome`` and ``detail``), never as a plain success."""
     message = SUCCESS_MESSAGES.get(job_type, "Finished")
+    if job_type == "narrate":
+        return _narrate_success(stdout, message)
     if job_type != "research-add-url":
         return message, None, None
     doc = _json_result(stdout)
@@ -89,6 +92,22 @@ def _success(job_type: str, stdout: list[str]) -> tuple[str, str | None, str | N
     why = NOT_SAVED.get(outcome, f"the engine reported {outcome or 'no snapshot'}")
     detail = redact(str(doc.get("detail") or ""))[:300] or None
     return f"Source recorded, but its page was not saved: {why}", detail, "page_not_saved"
+
+
+def _narrate_success(stdout: list[str], fallback: str) -> tuple[str, str | None, str | None]:
+    """The engine's own counts (D-125). A result whose state could not be read again after
+    the commit (``refresh_required``) is still a success; the studio reloads it."""
+    doc = _json_result(stdout)
+    if doc is None:
+        return fallback, None, None
+    generated, cached = int(doc.get("generated") or 0), int(doc.get("cached") or 0)
+    if doc.get("status") == "already_current":
+        message = f"Narration already current ({cached} scene(s) reused)"
+    else:
+        message = f"Narration published: {generated} scene(s) generated, {cached} reused"
+    if doc.get("refresh_required"):
+        return message, "Published; reload the studio to read the new state.", None
+    return message, None, None
 
 
 # A failed engine command that answered with the ``--json`` error envelope: its code is more
@@ -105,6 +124,17 @@ ENGINE_JSON_ERRORS = {
     "g1_not_current": "The draft approval (G1) is not current. Approve the draft again first.",
     "catalog_untrusted": "The candidate catalogue was changed outside the engine, so nothing "
     "in it is trusted until a search rebuilds it.",
+    # narration (D-125)
+    "narration_superseded": "The draft or its visuals changed while narrating, so nothing was "
+    "published. The completed audio is kept and reused next time.",
+    "audio_modified": "Audio generated earlier was changed by hand; it is kept and never "
+    "replaced from the browser. Resolve it in the CLI.",
+    "voice_not_installed": "The chosen voice is not installed. Nothing was narrated.",
+    "provider_unavailable": "The local voice engine (Piper) is not installed. Nothing was "
+    "narrated.",
+    "ffmpeg_missing": "ffmpeg is not installed. Nothing was narrated.",
+    "tts_failed": "Some scenes could not be narrated, so nothing was published. Completed "
+    "scenes are cached and reused next time.",
 }
 
 

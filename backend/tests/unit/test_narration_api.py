@@ -1,0 +1,450 @@
+"""M5 UI-A: the narration studio API on the fake engine (mirrors engine D-125 at 32b4979).
+
+Reads come from one engine ``narration-state`` snapshot plus the voice catalogue; audio is
+served by scene and expected hash from a snapshot re-validated against the files; every
+mutation carries the loaded revision and is refused first while a publication is pending;
+the argv never carries a force or replace flag; fixture voices need the explicit setting."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from app.engine import commands
+from tests.conftest import PROJECT, wait_for
+
+API = "/api/v1/projects/hcm-demo"
+
+
+def _root(settings) -> Path:
+    return settings.projects_root_real / "hcm-demo"
+
+
+def _calls(settings) -> list[list[str]]:
+    p = _root(settings) / "narration-calls.jsonl"
+    if not p.exists():
+        return []
+    return [json.loads(line)["argv"] for line in p.read_text().splitlines()]
+
+
+def _writes(settings) -> list[str]:
+    return [
+        a[0]
+        for a in _calls(settings)
+        if a[0] == "narration-settings" or (a[0] == "narrate" and "--dry-run" not in a)
+    ]
+
+
+def _job(client, resp, status: str = "succeeded") -> dict:
+    assert resp.status_code == 202, resp.text
+    job_id = resp.json()["job_id"]
+    return wait_for(
+        lambda: (j := client.get(f"/api/v1/jobs/{job_id}").json())["status"] == status and j
+    )
+
+
+def _view(client) -> dict:
+    r = client.get(f"{API}/narration")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _rev(client) -> str:
+    return _view(client)["revision"]
+
+
+def _set(client, **settings):
+    return client.post(
+        f"{API}/narration/settings", json={"expected_revision": _rev(client), "settings": settings}
+    )
+
+
+@pytest.fixture
+def drafted(client, settings) -> None:
+    assert client.post("/api/v1/projects", json=PROJECT).status_code == 201
+    _job(client, client.post(f"{API}/draft-jobs", json={"provider": "fixture"}))
+    (_root(settings) / "review.json").write_text("{}")  # G1, as far as the fake is concerned
+
+
+@pytest.fixture
+def fixture_voice(client, drafted) -> None:
+    r = _set(client, provider="fixture")
+    assert r.status_code == 200, r.text
+
+
+@pytest.fixture
+def narrated(client, fixture_voice) -> dict:
+    job = _job(
+        client, client.post(f"{API}/narration/narrate", json={"expected_revision": _rev(client)})
+    )
+    return job
+
+
+# --------------------------------------------------------------------------- reads
+
+
+def test_studio_reads_one_snapshot_and_the_catalogue(client, drafted, settings):
+    v = _view(client)
+    assert v["scheme"] == "m5-narration-state-1" and len(v["revision"]) == 64
+    assert v["gates"]["g1"]["status"] == "approved"
+    assert {s["state"] for s in v["scenes"]} == {"missing"}
+    assert v["publication"]["status"] == "none" and v["publication"]["eligible"] is False
+    assert set(v["voices"]) == {"local", "fixture"} and v["fixture_allowed"] is True
+    local = {x["id"]: x for x in v["voices"]["local"]["voices"]}
+    assert local["vi_VN-vais1000-medium"]["rights"] == "manual_review"
+    assert local["vi_VN-vais1000-medium"]["release"]["basis"] == "not_cleared (manual_review)"
+    assert _writes(settings) == []
+
+
+def test_without_fixture_provider_only_local_voices_are_listed(client, drafted, app):
+    app.state.ctx.settings.allow_fixture_provider = False
+    v = _view(client)
+    assert set(v["voices"]) == {"local"} and v["fixture_allowed"] is False
+
+
+def test_an_engine_without_the_narration_contract_is_refused(client, drafted, fake_cli):
+    fake_cli.env["FAKE_MODE"] = "no_narration"
+    client.app.state.ctx.engine._subcommands = None
+    r = client.get(f"{API}/narration")
+    assert r.status_code == 502 and r.json()["error"]["code"] == "engine_unsupported"
+
+
+def test_a_failed_snapshot_serves_nothing(client, drafted, fake_cli):
+    fake_cli.env["FAKE_MODE"] = "narration_state_fail"
+    r = client.get(f"{API}/narration")
+    assert r.status_code == 503 and r.json()["error"]["code"] == "state_unavailable"
+
+
+# --------------------------------------------------------------------------- settings
+
+
+def test_settings_are_written_by_the_engine_and_the_view_returned(client, drafted, settings):
+    r = _set(client, provider="fixture", speed=1.25, pause_sentence_ms=600)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["result"]["status"] == "written" and body["result"]["refresh_required"] is False
+    assert body["narration"]["settings"]["speed"] == 1.25
+    assert body["narration"]["settings_source"] == "file"
+    argv = next(a for a in _calls(settings) if a[0] == "narration-settings")
+    assert "--provider=fixture" in argv and "--speed=1.25" in argv
+    assert "--pause-sentence-ms=600" in argv and any(
+        a.startswith("--expect-revision=") for a in argv
+    )
+
+
+def test_fixture_voices_need_the_explicit_setting(client, drafted, app, settings):
+    app.state.ctx.settings.allow_fixture_provider = False
+    r = _set(client, provider="fixture")
+    assert r.status_code == 403 and r.json()["error"]["code"] == "fixture_not_allowed"
+    assert _writes(settings) == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"speed": 3},
+        {"pause_paragraph_ms": 5001},
+        {"target_lufs": -3},
+        {"voice": "../x"},
+        {"provider": "openai"},
+        {"replace_modified": True},
+        {"speed": "1"},
+    ],  # fmt: skip
+)
+def test_settings_outside_the_engine_ranges_are_refused_early(client, drafted, settings, bad):
+    r = _set(client, **bad)
+    assert r.status_code == 422
+    assert _writes(settings) == []
+
+
+def test_a_stale_revision_is_refused_before_the_engine(client, drafted, settings):
+    rev = _rev(client)
+    (_root(settings) / "narration-settings.json").write_text(json.dumps({"speed": 1.5}))  # the CLI
+    r = client.post(
+        f"{API}/narration/settings", json={"expected_revision": rev, "settings": {"speed": 1.1}}
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "revision_conflict"
+    assert _writes(settings) == []
+
+
+def test_a_committed_write_whose_refresh_failed_is_still_a_success(client, drafted, fake_cli):
+    fake_cli.env["FAKE_MODE"] = "narration_refresh_fails"
+    r = _set(client, provider="fixture")
+    assert r.status_code == 200 and r.json()["result"]["refresh_required"] is True
+    assert r.json()["result"]["revision"] is None
+
+
+# --------------------------------------------------------------------------- plan and narrate
+
+
+def test_dry_run_plan_writes_nothing(client, fixture_voice, settings):
+    before = sorted(p.name for p in (_root(settings)).rglob("*") if p.is_file())
+    r = client.post(f"{API}/narration/plan", json={"expected_revision": _rev(client)})
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert plan["would_synthesise"] == len(plan["plan"]) and plan["would_reuse"] == 0
+    assert {p["action"] for p in plan["plan"]} == {"synthesise"}
+    after = sorted(p.name for p in (_root(settings)).rglob("*") if p.is_file())
+    assert [x for x in after if x != "narration-calls.jsonl"] == [
+        x for x in before if x != "narration-calls.jsonl"
+    ]
+    assert "--dry-run" in next(a for a in _calls(settings) if a[0] == "narrate")
+
+
+def test_narrate_job_publishes_and_the_state_is_current(client, narrated, settings):
+    assert narrated["message"] == "Narration published: 8 scene(s) generated, 0 reused"
+    v = _view(client)
+    assert {s["state"] for s in v["scenes"]} == {"current"}
+    assert v["publication"]["status"] == "current" and v["publication"]["eligible"] is True
+    argv = next(a for a in _calls(settings) if a[0] == "narrate" and "--dry-run" not in a)
+    assert any(a.startswith("--expect-revision=") for a in argv) and "--json" in argv
+    for flag in ("--force", "--replace-modified", "--replace-output", "--audio-dir",
+                 "--work-dir", "--storyboard", "--output"):  # fmt: skip
+        assert not any(a.split("=")[0] == flag for a in argv)
+
+
+def test_narrate_again_reuses_everything(client, narrated):
+    job = _job(
+        client, client.post(f"{API}/narration/narrate", json={"expected_revision": _rev(client)})
+    )
+    assert job["message"] == "Narration published: 0 scene(s) generated, 8 reused"
+
+
+def test_regenerate_one_scene_passes_scene(client, narrated, settings):
+    sid = _view(client)["scenes"][2]["scene_id"]
+    r = client.post(
+        f"{API}/narration/plan", json={"expected_revision": _rev(client), "scene_ids": [sid]}
+    )
+    plan = {p["scene_id"]: p for p in r.json()["plan"]}
+    assert plan[sid] == {"scene_id": sid, "action": "synthesise", "reasons": ["forced"]}
+    job = _job(client, client.post(
+        f"{API}/narration/narrate", json={"expected_revision": _rev(client), "scene_ids": [sid]}
+    ))  # fmt: skip
+    assert job["message"] == "Narration published: 1 scene(s) generated, 7 reused"
+    argv = [a for a in _calls(settings) if a[0] == "narrate" and "--dry-run" not in a][-1]
+    assert f"--scene={sid}" in argv
+
+
+def test_a_project_that_cannot_be_narrated_starts_no_job(client, fixture_voice, settings):
+    (_root(settings) / "review.json").unlink()
+    r = client.post(f"{API}/narration/narrate", json={"expected_revision": _rev(client)})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_narratable"
+    assert r.json()["error"]["details"]["first"] == "g1_not_current"
+    assert _writes(settings) == ["narration-settings"]
+
+
+def test_a_settings_file_naming_fixture_is_refused_without_the_setting(
+    client, fixture_voice, app, settings
+):
+    app.state.ctx.settings.allow_fixture_provider = False
+    r = client.post(f"{API}/narration/narrate", json={"expected_revision": _rev(client)})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "fixture_not_allowed"
+    r = client.post(f"{API}/narration/plan", json={"expected_revision": _rev(client)})
+    assert r.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("mode", "code"),
+    [("narration_fail", "tts_failed"), ("narration_superseded", "narration_superseded")],
+)
+def test_engine_refusals_are_job_error_codes(client, fixture_voice, fake_cli, mode, code):
+    fake_cli.env["FAKE_MODE"] = mode
+    job = _job(
+        client, client.post(f"{API}/narration/narrate", json={"expected_revision": _rev(client)}),
+        status="failed",
+    )  # fmt: skip
+    assert job["error_code"] == code
+
+
+def test_progress_lines_reach_the_job_log(client, narrated):
+    page = client.get(f"/api/v1/jobs/{narrated['id']}/events/page").json()
+    lines = [str(e["data"].get("message", "")) for e in page["events"] if e["type"] == "log"]
+    assert any("scene 1/8" in line for line in lines), lines[:5]
+
+
+# --------------------------------------------------------------------------- recovery
+
+
+def _pending(settings) -> None:
+    p = _root(settings) / "render/tts/manifest.json"
+    m = json.loads(p.read_text())
+    m["pending"] = ["run-x"]
+    p.write_text(json.dumps(m))
+
+
+def test_a_pending_publication_refuses_every_write_and_reads_continue(client, narrated, settings):
+    _pending(settings)
+    v = _view(client)
+    assert v["recovery_required"] is True
+    rev = v["revision"]
+    for path, body in (("settings", {"settings": {"speed": 1.2}}), ("plan", {}), ("narrate", {})):
+        r = client.post(f"{API}/narration/{path}", json={"expected_revision": rev, **body})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "recovery_required", path
+    assert _writes(settings) == ["narration-settings", "narrate"]  # only the fixtures' writes
+
+
+# --------------------------------------------------------------------------- audio
+
+
+def _audio_url(client) -> tuple[str, dict]:
+    sc = _view(client)["scenes"][0]
+    rec = sc["published"]
+    return f"{API}/narration/scenes/{sc['scene_id']}/audio?sha256={rec['audio_sha256']}", rec
+
+
+def test_audio_is_served_by_scene_and_hash(client, narrated, settings):
+    url, rec = _audio_url(client)
+    r = client.get(url)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+    assert hashlib.sha256(r.content).hexdigest() == rec["audio_sha256"]
+    assert r.content[:4] == b"RIFF" and r.content[8:12] == b"WAVE"
+    assert "immutable" in r.headers["cache-control"] and r.headers["accept-ranges"] == "bytes"
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_audio_ranges(client, narrated):
+    url, _rec = _audio_url(client)
+    full = client.get(url).content
+    r = client.get(url, headers={"Range": "bytes=0-11"})
+    assert r.status_code == 206 and r.content == full[:12]
+    assert r.headers["content-range"] == f"bytes 0-11/{len(full)}"
+    r = client.get(url, headers={"Range": "bytes=-4"})
+    assert r.status_code == 206 and r.content == full[-4:]
+    r = client.get(url, headers={"Range": f"bytes={len(full)}-"})
+    assert r.status_code == 416 and r.headers["cache-control"] == "no-store"
+
+
+def test_an_outdated_hash_is_audio_changed(client, narrated):
+    sc = _view(client)["scenes"][0]
+    r = client.get(f"{API}/narration/scenes/{sc['scene_id']}/audio?sha256={'0' * 64}")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "audio_changed"
+    assert r.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("sha", ["", "abc", "A" * 64])
+def test_a_malformed_hash_is_refused(client, narrated, sha):
+    sc = _view(client)["scenes"][0]
+    r = client.get(f"{API}/narration/scenes/{sc['scene_id']}/audio?sha256={sha}")
+    assert r.status_code == 400
+
+
+def test_a_scene_without_audio_is_not_found(client, fixture_voice):
+    sc = _view(client)["scenes"][0]
+    r = client.get(f"{API}/narration/scenes/{sc['scene_id']}/audio?sha256={'0' * 64}")
+    assert r.status_code == 404
+
+
+def test_a_hand_changed_wav_is_never_served_and_blocks_narration(client, narrated, settings):
+    url, rec = _audio_url(client)
+    wav = _root(settings) / rec["audio_path"]
+    wav.write_bytes(wav.read_bytes() + b"x")
+    r = client.get(url)  # the snapshot is re-validated: the engine now says modified
+    assert r.status_code == 409 and r.json()["error"]["code"] == "audio_integrity"
+    v = _view(client)
+    assert v["scenes"][0]["state"] == "modified"
+    r = client.post(f"{API}/narration/narrate", json={"expected_revision": v["revision"]})
+    assert r.status_code == 409 and r.json()["error"]["details"]["first"] == "audio_modified"
+
+
+def test_a_symlinked_wav_is_refused(client, narrated, settings, tmp_path):
+    from app import narration as N
+
+    _url, rec = _audio_url(client)
+    root = _root(settings)
+    wav = root / rec["audio_path"]
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes(wav.read_bytes())
+    wav.unlink()
+    wav.symlink_to(outside)
+    with pytest.raises(N.NarrationError) as e:
+        N.read_audio(root, rec["audio_path"], rec["audio_sha256"], rec["scene_id"])
+    assert e.value.code == "audio_integrity"
+
+
+def test_read_audio_checks_the_path_names_the_scene_and_hash(client, narrated, settings):
+    from app import narration as N
+
+    _url, rec = _audio_url(client)
+    root = _root(settings)
+    with pytest.raises(N.NarrationError):
+        N.read_audio(root, rec["audio_path"], rec["audio_sha256"], "scene-999")
+    with pytest.raises(N.NarrationError):
+        N.read_audio(root, rec["audio_path"], "f" * 64, rec["scene_id"])
+    with pytest.raises(N.NarrationError):
+        N.read_audio(root, "assets/audio/../../etc/passwd", rec["audio_sha256"], rec["scene_id"])
+
+
+def test_an_unchanged_project_is_not_read_again(client, narrated):
+    snaps = client.app.state.ctx.narration
+    url, _rec = _audio_url(client)
+    runs = snaps.runs
+    assert client.get(url).status_code == 200 and client.get(url).status_code == 200
+    assert snaps.runs == runs  # re-validated against the files, not re-run
+
+
+def test_a_changed_input_re_runs_the_snapshot(client, narrated, settings):
+    snaps = client.app.state.ctx.narration
+    url, _rec = _audio_url(client)
+    runs = snaps.runs
+    p = _root(settings) / "narration-settings.json"
+    p.write_text(p.read_text() + "\n")
+    client.get(url)
+    assert snaps.runs == runs + 1
+
+
+# --------------------------------------------------------------------------- argv
+
+
+def test_narrate_argv_is_allowlisted(tmp_path):
+    root = tmp_path.resolve()
+    argv = commands.narrate_args(root, expect_revision="a" * 64, scene_ids=["scene-001"])
+    commands.assert_allowlisted(argv)
+    assert argv[:2] == ["narrate", f"--project-root={root}"]
+    for flag in ("--replace-modified", "--force", "--replace-output", "--audio-dir=x",
+                 "--work-dir=x", "--storyboard=x", "--output=x", "--reset"):  # fmt: skip
+        with pytest.raises(commands.ArgumentError):
+            commands.assert_allowlisted([*argv, flag])
+
+
+@pytest.mark.parametrize(
+    ("changes", "ok"),
+    [
+        ({"speed": 1.0}, True),
+        ({"speed": 2.5}, False),
+        ({"pause_paragraph_ms": 5000}, True),
+        ({"pause_sentence_ms": 3001}, False),
+        ({"pause_comma_ms": 1.5}, False),
+        ({"voice": "--force"}, False),
+        ({"provider": "openai"}, False),
+        ({"bogus": 1}, False),
+        ({}, False),
+        ({"speed": True}, False),
+    ],  # fmt: skip
+)
+def test_settings_argv_validation(tmp_path, changes, ok):
+    root = tmp_path.resolve()
+    if ok:
+        argv = commands.narration_settings_args(root, changes, expect_revision="a" * 64)
+        commands.assert_allowlisted(argv)
+    else:
+        with pytest.raises(commands.ArgumentError):
+            commands.narration_settings_args(root, changes, expect_revision="a" * 64)
+
+
+def test_voices_dir_comes_from_configuration_only(tmp_path):
+    root = tmp_path.resolve()
+    argv = commands.narration_state_args(root, voices_dir=Path("/opt/voices"))
+    assert "--voices-dir=/opt/voices" in argv
+    with pytest.raises(commands.ArgumentError):
+        commands.narration_state_args(root, voices_dir=Path("relative"))
+    assert all(not a.startswith("--voices-dir") for a in commands.narrate_args(
+        root, expect_revision="a" * 64))  # fmt: skip
+
+
+@pytest.mark.parametrize("sid", ["../x", "a b", "", "x" * 81])
+def test_scene_ids_are_validated(tmp_path, sid):
+    with pytest.raises(commands.ArgumentError):
+        commands.narrate_args(tmp_path.resolve(), expect_revision="a" * 64, scene_ids=[sid])

@@ -1,0 +1,452 @@
+"""Narration API (M5 UI-A): the engine's narration snapshot and voice catalogue, the project's
+narration settings, the dry-run plan, narration as a job, and hash-addressed scene audio.
+
+Every mutation is one allowlisted engine command under the narration revision the page
+loaded (``--expect-revision``), refused first by the backend when the current snapshot reports
+a pending publication or another revision. The engine checks both again under its locks. The
+UI never writes, moves or deletes an engine file, never offers ``--force``,
+``--replace-modified`` or ``--replace-output`` (decision 6), and offers fixture voices only
+with ``YTA_ALLOW_FIXTURE_PROVIDER`` (decision 7).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import Response
+
+from app import narration as N
+from app.api.routes import _engine_json_error
+from app.artifacts import engine_revision
+from app.engine import commands
+from app.engine.errors import redact
+from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
+from app.errors import ApiError
+from app.narration_schemas import NarrateRequest, NarrationPlanRequest, NarrationSettingsRequest
+from app.projects import ProjectRow
+from app.schemas import JobCreated
+from app.state import AppState, get_state
+
+router = APIRouter(prefix="/api/v1")
+State = Annotated[AppState, Depends(get_state)]
+
+_AUDIO_READS = asyncio.Semaphore(2)  # scene WAVs can be large
+_AUDIO_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition": "inline",
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "Accept-Ranges": "bytes",
+}
+_VOICES_TTL = 60.0
+# (project id, provider) -> (time, catalogue). The catalogue hashes every installed voice's
+# weights, so it is not read on every page load; any narration write clears it.
+_voices_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def _providers(s: AppState) -> list[str]:
+    return ["local", "fixture"] if s.settings.allow_fixture_provider else ["local"]
+
+
+def _invalidate(s: AppState, project_id: str) -> None:
+    s.narration.invalidate(project_id)
+    s.engine.invalidate(project_id)
+    for key in [k for k in _voices_cache if k[0] == project_id]:
+        _voices_cache.pop(key, None)
+
+
+async def _supported(s: AppState) -> None:
+    supported, reason = await s.engine.narration_support()
+    if not supported:
+        raise ApiError(502, "engine_unsupported", reason or "Not supported by this engine.")
+
+
+async def _snapshot(s: AppState, row: ProjectRow, root, *, fresh: bool) -> dict:
+    try:
+        if fresh:
+            return await s.narration.fresh(row.id, root)
+        return await s.narration.current(row.id, root)
+    except Exception as exc:
+        pe = to_public(exc, operation="narration-state")
+        if pe.code == "engine_unsupported":
+            raise ApiError(502, pe.code, pe.message) from None
+        if pe.code == "invalid_input":
+            raise ApiError(
+                409,
+                "narration_unreadable",
+                f"The engine cannot read this project's narration: {pe.message}",
+            ) from None
+        raise ApiError(
+            503,
+            "state_unavailable",
+            f"The engine's narration state could not be read. {pe.message}",
+        ) from None
+
+
+async def _voices(s: AppState, row: ProjectRow, root, provider: str) -> dict:
+    key = (row.id, provider)
+    hit = _voices_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _VOICES_TTL:
+        return hit[1]
+    try:
+        data = await s.engine.voices(provider, root=root, voices_dir=s.settings.voices_dir)
+    except Exception as exc:
+        pe = to_public(exc, operation="voices")
+        return {"provider": provider, "error": pe.message, "voices": []}
+    out = {k: v for k, v in data.items() if k != "ok"}
+    _voices_cache[key] = (time.monotonic(), out)
+    return out
+
+
+async def _view(s: AppState, row: ProjectRow, root, snap: dict) -> dict:
+    active = s.jobs.active_for(row.id)
+    out = {k: v for k, v in snap.items() if k != "ok"}
+    out["voices"] = {p: await _voices(s, row, root, p) for p in _providers(s)}
+    out["fixture_allowed"] = s.settings.allow_fixture_provider
+    out["active_job_id"] = active.id if active else None
+    return out
+
+
+@router.get("/projects/{project_id}/narration")
+async def project_narration(project_id: str, s: State) -> dict:
+    """The narration studio: one engine ``narration-state`` run (scenes, settings, voice,
+    publication, timing, blockers, revision) and the voice catalogue. Nothing is written."""
+    await _supported(s)
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    return await _view(s, row, root, await _snapshot(s, row, root, fresh=True))
+
+
+def _recovery_error(snap: dict, checked_by: str) -> ApiError:
+    return ApiError(
+        409,
+        "recovery_required",
+        "An interrupted engine publication must be recovered in the CLI first "
+        "(`ytagent narrate --project-root <project>` or `ytagent resume`). Nothing was done.",
+        {"checked_by": checked_by, "tts_pending": list(snap.get("tts_pending") or [])[:10]},
+    )
+
+
+def _fixture_refused(s: AppState, provider: object) -> None:
+    if provider == "fixture" and not s.settings.allow_fixture_provider:
+        raise ApiError(
+            403,
+            "fixture_not_allowed",
+            "Fixture voices are test tones, never publishable; they are available only with "
+            "YTA_ALLOW_FIXTURE_PROVIDER=true.",
+        )
+
+
+async def _precheck(s: AppState, row: ProjectRow, root, expected_revision: str) -> dict:
+    """Refuse before any engine command when the current snapshot (re-validated against the
+    files) has a pending publication or is not at the reviewer's revision."""
+    snap = await _snapshot(s, row, root, fresh=False)
+    if snap.get("recovery_required"):
+        raise _recovery_error(snap, "backend")
+    if snap.get("revision") != expected_revision:
+        raise ApiError(
+            409,
+            "revision_conflict",
+            "The narration changed since you loaded it (another action, the CLI or a job). "
+            "Nothing was done. Reload, then try again.",
+            {"current_revision": snap.get("revision")},
+        )
+    return snap
+
+
+# ---------------------------------------------------------------------- engine failures
+
+
+def _first_line(message: str) -> str:
+    lines = [line for line in message.splitlines() if line.strip()]
+    return lines[0].removeprefix("error:").strip()[:MAX_ENGINE_MESSAGE] if lines else ""
+
+
+def _scene_ids(value: object) -> list[str]:
+    out = []
+    for item in value if isinstance(value, list) else []:
+        sid = item.get("scene_id") if isinstance(item, dict) else item
+        if isinstance(sid, str) and commands.SCENE_ID_RE.fullmatch(sid):
+            out.append(sid)
+    return out[:200]
+
+
+_PLAIN = {
+    "g1_not_current": "The draft approval (G1) is not current. Approve the draft again first.",
+    "voice_not_installed": None,  # the engine's message names the voice and how to install it
+    "provider_unavailable": None,
+    "ffmpeg_missing": None,
+}
+
+
+def _narration_failure(res, what: str) -> ApiError:
+    """Map a refused narration command (``--json`` error envelope, engine D-125)."""
+    jerr = _engine_json_error(res)
+    code = jerr.get("code")
+    first = _first_line(redact(str(jerr.get("message") or "")).strip())
+    details = jerr.get("details") if isinstance(jerr.get("details"), dict) else {}
+    if code == "revision_mismatch":
+        current = jerr.get("current_revision")
+        return ApiError(
+            409,
+            "revision_conflict",
+            "The narration changed since you loaded it (another action, the CLI or a job). "
+            "Nothing was done. Reload, then try again.",
+            {"current_revision": current if engine_revision({"revision": current}) else None},
+        )
+    if code == "recovery_required":
+        return _recovery_error({}, "engine")
+    if code == "audio_modified":
+        return ApiError(
+            409,
+            "audio_modified",
+            "Audio generated earlier was changed by hand. It is kept and never replaced from the "
+            "browser; resolve it in the CLI (`ytagent narrate --project-root <project> "
+            "--replace-modified`).",
+            {"scenes": _scene_ids(details.get("scenes"))},
+        )
+    if code in _PLAIN:
+        return ApiError(409, code, _PLAIN[code] or first or f"The engine refused to {what}.")
+    if code == "narration_superseded":
+        return ApiError(
+            409,
+            "narration_superseded",
+            "The draft or its visuals changed while narrating, so nothing was published. The "
+            "completed audio is kept and reused. Reload, then narrate again.",
+        )
+    if code == "concurrency":
+        return ApiError(
+            409,
+            "engine_conflict",
+            "Another engine run is using this project, or it changed while the engine was "
+            "reading it. Nothing was written. Reload, then try again.",
+        )
+    if code == "invalid_input":
+        return ApiError(422, "narration_refused", f"The engine refused to {what}: {first}")
+    if res.exit_code == 9:
+        return ApiError(409, "engine_conflict", "Another engine run is using this project.")
+    return ApiError(502, res.classification.code, first or res.classification.summary)
+
+
+def _ok_json(res) -> dict:
+    if res.timed_out:
+        raise ApiError(
+            504,
+            "engine_timeout",
+            "The engine did not finish in time. Reload the narration to see whether anything "
+            "was recorded before trying again.",
+        )
+    try:
+        data = json.loads(res.stdout)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        raise ApiError(502, "engine_bad_json", "The engine returned an unrecognised result.")
+    return data
+
+
+def _rev(value: object) -> str | None:
+    return value if engine_revision({"revision": value}) else None
+
+
+# ---------------------------------------------------------------------- settings
+
+
+@router.post("/projects/{project_id}/narration/settings")
+async def narration_settings(project_id: str, body: NarrationSettingsRequest, s: State) -> dict:
+    """The project's voice, speed, pauses and loudness through ``ytagent narration-settings``
+    (decision 4), under the loaded revision. The CLI and ``resume`` use the same settings."""
+    await _supported(s)
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    changes = body.changes()
+    _fixture_refused(s, changes.get("provider"))
+    with s.jobs.exclusive(row.id):
+        await _precheck(s, row, root, body.expected_revision)
+        try:
+            res = await s.engine.narration_settings(
+                root, changes, expect_revision=body.expected_revision,
+                voices_dir=s.settings.voices_dir,
+            )  # fmt: skip
+        except commands.ArgumentError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from None
+        except Exception as exc:
+            pe = to_public(exc, operation="narration-settings")
+            raise ApiError(pe.status, pe.code, pe.message) from None
+        finally:
+            _invalidate(s, row.id)
+            s.projects.touch(row.id)
+        if res.exit_code != 0 and not res.timed_out:
+            raise _narration_failure(res, "change the narration settings")
+        data = _ok_json(res)
+    result = {
+        "status": data.get("status"),
+        "settings": data.get("settings") if isinstance(data.get("settings"), dict) else None,
+        "previous_revision": _rev(data.get("previous_revision")),
+        "revision": _rev(data.get("revision")),
+        # D-125: a committed write whose state could not be read again afterwards.
+        "refresh_required": bool(data.get("refresh_required")),
+        "warnings": [redact(str(w))[:300] for w in data.get("warnings") or []][:10],
+    }
+    return {"result": result, "narration": await _fresh_view(s, row, root)}
+
+
+async def _fresh_view(s: AppState, row: ProjectRow, root) -> dict | None:
+    """The studio after a write. None when it cannot be read: the write stands, and the page
+    must reload before the next action (it never assumes a state it did not read)."""
+    try:
+        return await _view(s, row, root, await _snapshot(s, row, root, fresh=True))
+    except ApiError:
+        return None
+
+
+# ---------------------------------------------------------------------- plan and narrate
+
+
+async def _ready(s: AppState, row: ProjectRow, root, expected: str) -> dict:
+    snap = await _precheck(s, row, root, expected)
+    _fixture_refused(s, (snap.get("settings") or {}).get("provider"))
+    return snap
+
+
+@router.post("/projects/{project_id}/narration/plan")
+async def narration_plan(project_id: str, body: NarrationPlanRequest, s: State) -> dict:
+    """``narrate --dry-run``: which scenes a run would reuse and synthesise, and why. The
+    engine reads one snapshot and writes nothing (no lock, no file)."""
+    await _supported(s)
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    await _ready(s, row, root, body.expected_revision)
+    try:
+        res = await s.engine.narrate_plan(
+            root, expect_revision=body.expected_revision, scene_ids=list(body.scene_ids),
+            voices_dir=s.settings.voices_dir,
+        )  # fmt: skip
+    except commands.ArgumentError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from None
+    except Exception as exc:
+        pe = to_public(exc, operation="narrate --dry-run")
+        raise ApiError(pe.status, pe.code, pe.message) from None
+    if res.exit_code != 0 and not res.timed_out:
+        raise _narration_failure(res, "plan the narration")
+    data = _ok_json(res)
+    plan = [
+        {
+            "scene_id": p.get("scene_id"),
+            "action": p.get("action") if p.get("action") in ("reuse", "synthesise") else None,
+            "reasons": [redact(str(r))[:60] for r in p.get("reasons") or []][:12],
+        }
+        for p in data.get("plan") or []
+        if isinstance(p, dict) and isinstance(p.get("scene_id"), str)
+    ]
+    return {
+        "revision": _rev(data.get("revision")),
+        "plan": plan,
+        "would_synthesise": int(data.get("would_synthesise") or 0),
+        "would_reuse": int(data.get("would_reuse") or 0),
+        "scene_ids": list(body.scene_ids),
+    }
+
+
+@router.post("/projects/{project_id}/narration/narrate", response_model=JobCreated, status_code=202)
+async def narrate_job(project_id: str, body: NarrateRequest, s: State) -> JobCreated:
+    """``narrate --project-root --expect-revision --json [--scene …]`` as a job. The engine
+    narrates the approved draft with the project's settings, reusing unchanged scenes, and
+    refuses on any blocker before synthesising anything."""
+    await _supported(s)
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    snap = await _ready(s, row, root, body.expected_revision)
+    blockers = [b for b in snap.get("blockers") or [] if isinstance(b, dict)]
+    if blockers:
+        first = blockers[0]
+        raise ApiError(
+            409,
+            "not_narratable",
+            "The engine reports why it cannot narrate now. Nothing was started.",
+            {
+                "blockers": [
+                    {
+                        "code": str(b.get("code"))[:40],
+                        "message": redact(str(b.get("message")))[:500],
+                    }
+                    for b in blockers[:10]
+                ],
+                "first": str(first.get("code"))[:40],
+            },
+        )
+    try:
+        args = commands.narrate_args(
+            root, expect_revision=body.expected_revision, scene_ids=list(body.scene_ids),
+            voices_dir=s.settings.voices_dir,
+        )  # fmt: skip
+    except commands.ArgumentError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from None
+    job = s.jobs.submit(project_id, "narrate", args, {"scene_ids": list(body.scene_ids)})
+    _invalidate(s, row.id)
+    s.projects.touch(project_id)
+    return JobCreated(job_id=job.id, project_id=project_id, status=job.status)
+
+
+# ---------------------------------------------------------------------- audio
+
+
+@router.get("/projects/{project_id}/narration/scenes/{scene_id}/audio")
+async def scene_audio(
+    project_id: str,
+    scene_id: str,
+    request: Request,
+    s: State,
+    sha256: Annotated[str | None, Query()] = None,
+) -> Response:
+    """A scene's published WAV, by scene and expected hash, from a current snapshot's
+    published record judged intact by the engine, verified on the exact bytes served."""
+    if not isinstance(sha256, str) or not N.SHA_RE.fullmatch(sha256):
+        raise ApiError(400, "invalid_input", "sha256 must be 64 lowercase hexadecimal digits.")
+    if not commands.SCENE_ID_RE.fullmatch(scene_id):
+        raise ApiError(400, "invalid_input", "Not a scene ID.")
+    await _supported(s)
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    snap = await _snapshot(s, row, root, fresh=False)
+    sc = N.scene_record(snap, scene_id)
+    rec = sc.get("published") if sc else None
+    if not isinstance(rec, dict) or not rec.get("audio_path") or not rec.get("audio_sha256"):
+        raise ApiError(404, "not_found", "This scene has no published audio.")
+    if rec["audio_sha256"] != sha256:
+        raise ApiError(
+            409,
+            "audio_changed",
+            "This audio URL is outdated: the scene now has other audio. Reload.",
+            {"current_sha256": rec["audio_sha256"]},
+        )
+    if sc.get("published_file") != "ok":
+        raise ApiError(
+            409,
+            "audio_integrity",
+            "The engine reports this scene's audio file as missing or changed; nothing is served.",
+        )
+    async with _AUDIO_READS:
+        try:
+            data = await asyncio.to_thread(N.read_audio, root, rec["audio_path"], sha256, scene_id)
+        except N.NarrationError as exc:
+            raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
+    headers = {**_AUDIO_HEADERS, "ETag": f'"{sha256}"'}
+    try:
+        rng = N.byte_range(request.headers.get("range"), len(data))
+    except N.NarrationError:
+        return Response(
+            status_code=416,
+            headers={"Content-Range": f"bytes */{len(data)}", "Cache-Control": "no-store"},
+        )
+    if rng is None:
+        return Response(content=data, media_type="audio/wav", headers=headers)
+    start, end = rng
+    headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
+    return Response(
+        content=data[start : end + 1], status_code=206, media_type="audio/wav", headers=headers
+    )

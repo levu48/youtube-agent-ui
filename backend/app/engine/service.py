@@ -39,10 +39,16 @@ CAPABILITIES = [
     "visuals-import",
     "visuals-edit",
     "visuals-apply",
+    "narration-state",
+    "narration-settings",
+    "narrate",
+    "voices",
 ]
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
 EDITING_COMMANDS = ("visuals-edit", "visuals-apply")
+# The engine's narration contract (D-125, M5 N1): the studio needs all three commands.
+NARRATION_COMMANDS = ("narration-state", "narration-settings", "voices")
 _SUBCOMMANDS_TTL = 60.0
 _USAGE_GROUP = re.compile(r"\{([a-z0-9,-]+)\}")
 MAX_PATCH_BYTES = 1024 * 1024  # the engine's own limit for a draft-edit/research-edit patch
@@ -300,6 +306,65 @@ class EngineService:
             raise commands.ArgumentError(f"the edit is larger than {MAX_PATCH_BYTES} bytes")
         async with self._sem:
             return await self.cli.run(args, timeout=self.read_timeout, stdin=data)
+
+    async def narration_support(self) -> tuple[bool, str | None]:
+        """Whether the engine has the narration contract (D-125)."""
+        have = await self.subcommands()
+        missing = [c for c in NARRATION_COMMANDS if have is not None and c not in have]
+        if missing:
+            return False, (
+                f"This engine has no {', '.join(missing)} (the narration CLI contract, engine "
+                "D-125). Update youtube-agent to the pinned ENGINE_REF."
+            )
+        return True, None
+
+    async def narration_state(self, root: Path, *, voices_dir: Path | None) -> dict[str, Any]:
+        """``narration-state --json``: the engine's read-only narration snapshot (D-125)."""
+        data = await self._json(commands.narration_state_args(root, voices_dir=voices_dir))
+        if (
+            not isinstance(data, dict)
+            or data.get("scheme") != "m5-narration-state-1"
+            or not isinstance(data.get("revision"), str)
+            or not isinstance(data.get("inputs"), dict)
+        ):
+            raise EngineReadError(
+                "engine_unsupported",
+                "This engine has no narration-state snapshot (engine D-125). Update "
+                "youtube-agent to the pinned ENGINE_REF.",
+            )
+        return data
+
+    async def voices(
+        self, provider: str, *, root: Path | None, voices_dir: Path | None
+    ) -> dict[str, Any]:
+        """``voices --json``: the provider's fixed catalogue (rights, installed, weights)."""
+        data = await self._json(commands.voices_args(provider, root=root, voices_dir=voices_dir))
+        if not isinstance(data, dict) or not isinstance(data.get("voices"), list):
+            raise EngineReadError(
+                "engine_bad_json", "The engine returned an unrecognised voice list."
+            )
+        return data
+
+    async def narration_settings(
+        self, root: Path, changes: dict[str, Any], *, expect_revision: str,
+        voices_dir: Path | None,
+    ) -> EngineResult:  # fmt: skip
+        args = commands.narration_settings_args(
+            root, changes, expect_revision=expect_revision, voices_dir=voices_dir
+        )
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
+
+    async def narrate_plan(
+        self, root: Path, *, expect_revision: str, scene_ids: list[str], voices_dir: Path | None
+    ) -> EngineResult:
+        """``narrate --dry-run``: what a run would reuse and synthesise. Writes nothing."""
+        args = commands.narrate_args(
+            root, expect_revision=expect_revision, scene_ids=scene_ids, dry_run=True,
+            voices_dir=voices_dir,
+        )  # fmt: skip
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
 
     async def visuals_apply(
         self, root: Path, *, expect_revision: str, reviewer: str
