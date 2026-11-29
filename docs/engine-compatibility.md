@@ -343,7 +343,7 @@ A narrowing `plan.update` (search off) is `published` with `changed_files: ["vis
 
 ## Milestone 4: visuals V2b (engine D-124), verified at `26c608f` (2026-11-27)
 
-**Pinned engine:** `ENGINE_REF` is now `26c608f3347062faffb2ff1b015f0aa260758056`, the merge of `youtube-agent` PR #18 (D-124, owner decision 5, with one review-correction round). This is the minimum engine for M4 UI-B. Engine V1, V2a and V2b are all merged.
+**Pinned engine (for V2b):** `26c608f3347062faffb2ff1b015f0aa260758056` (pinned until the N1 bump below), the merge of `youtube-agent` PR #18 (D-124, owner decision 5, with one review-correction round). This is the minimum engine for M4 UI-B. Engine V1, V2a and V2b are all merged.
 
 **Required real-engine script.** `ENGINE_SOURCE=https://github.com/levu48/youtube-agent.git scripts/test-real-engine.sh` against a fresh clone at `26c608f`: integration 9 tests, 0 skipped, 0 failed; E2E as reported in the PR. The UI does not drive `visuals-edit` or apply yet, so this shows that M1–M3 and UI-A still work with the new G3.
 
@@ -383,6 +383,77 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Release.** After `draft-export`, `production-check --mode release --json` lists no `visuals`-stage, `image_not_releasable`, `fixture_image` or `credit_incomplete` blockers.
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
+
+## Milestone 5: narration N1 (engine D-125), verified at `32b4979` (2026-11-28)
+
+**Pinned engine:** `ENGINE_REF` is now `32b497935563a3916ea13c546c11756661f23b80`, the merge of `youtube-agent` PR #19 (D-125, UI M5 prerequisite N1, after three review-correction rounds). The merge's tree is identical to the PR head `de75230`, which the engine's results below were measured on. This is the minimum engine for M5 UI-A. N2 (single-scene preview, voice clearance by command) is not merged yet.
+
+**Nothing the UI already calls changed behaviour.** The UI does not run `narrate`, `resume` or `voices` before M5, and `narration-attest` / `narration-provenance-init` are unchanged. Two engine changes are visible only to a caller of those commands:
+- **`resume`:** an omitted `--tts-provider` now takes the provider in `narration-settings.json`.
+- **JSON error codes:** for a missing voice or missing ffmpeg, the code in other `--json` commands is now `voice_not_installed` / `ffmpeg_missing` instead of `invalid_input` / `error`. The exit codes are unchanged.
+
+`ytagent --help` lists two new commands, `narration-state` and `narration-settings`. The UI's capability detection (`subcommands()`) ignores commands it does not use.
+
+### Commands at `32b4979`
+| Command | Writes | Result (`--json`) |
+|---|---|---|
+| `narration-state --project-root P [--voices-dir D] --json` | nothing: no lock, directory, recovery or report | `{ok, scheme: "m5-narration-state-1", revision, revision_scheme, inputs, audio_inputs, image_inputs, pending_journals, tts_pending, recovery_required, manifest_problem, source, language, gates.g1, settings, settings_source, settings_problem, limits, provider, voice, voice_problem, tools, scenes[], publication, timing, narratable, blockers[], publication_note}` |
+| `narration-settings --project-root P [--provider local\|fixture] [--voice ID] [--speed S] [--pause-{sentence,paragraph,comma,semicolon}-ms N] [--loudness L] [--reset] [--expect-revision R] --json` | `narration-settings.json`, under the run lease | `{ok, status: written\|already_current, settings, previous_revision, revision, refresh_required, refresh_error, warnings}`. With no change option: `{ok, status: "unchanged", settings, settings_source, settings_problem, limits, revision}` |
+| `narrate --project-root P [--expect-revision R] [--dry-run] [--scene ID]… --json` | the narration: WAVs, `render/tts/manifest.json`, `render/production/preview/storyboard.json` and `storyboard.narrated.json`. The dry run writes nothing and takes no lock | dry run: `{ok, status: "dry_run", dry_run, plan[{scene_id, action, reasons}], would_synthesise, would_reuse, voice, settings, previous_revision, revision}`. Run: `{ok, status: published\|already_current, dry_run: false, plan, scenes[], generated, cached, total_duration_seconds, total_inserted_pause_seconds, removed_audio, voice, settings, warnings, publication_note, previous_revision, revision, refresh_required, refresh_error, run_id}` |
+| `voices --provider local\|fixture [--voices-dir D] [--project-root P] --json` | nothing; downloads nothing, loads no model | `{ok, provider, model_id, languages, default_voices, speed_range, synthetic_placeholder, provider_problem, voices[{id, provider, language, locale, description, default, installed, rights, licence, attribution, notes, synthetic_placeholder, model_id, model_weights_sha256, release?}]}` |
+
+The error envelope is the usual `{ok: false, error: {code, exit_code, message, current_revision?, details?}}`.
+
+**Refusals of `narrate --project-root`** come before anything is built or synthesised. `narration-state` lists each one in `blockers[{code, message}]`.
+
+| Code | Exit | Meaning |
+|---|---|---|
+| `revision_mismatch` | 9 | the state changed since it was read; `current_revision` is given |
+| `recovery_required` | 9 | a draft, research or TTS publication is pending; `details.journals`. With `--expect-revision`, any pending journal refuses |
+| `g1_not_current` | 12 | no approved draft (G1 must be `approved` or `stale_after_apply`) |
+| `invalid_input` | 2 | settings, voice, language or narration text; also an invalid `assets.json` / `applied.json`, which makes `narration-state` itself return this error |
+| `voice_not_installed` | 2 | the voice's model files are missing (never downloaded) |
+| `provider_unavailable` | 7 | Piper is not installed (`local`) |
+| `ffmpeg_missing` | 4 | ffmpeg or ffprobe is missing |
+| `audio_modified` | 8 | a generated WAV was changed by hand; `details.scenes`. Only `--replace-modified` overrides it, which the UI never sends (decision 6) |
+| `narration_superseded` | 9 | the draft, its review, the applied visuals or an image the source shows changed while synthesising. Nothing is published, and the audio is cached for the next run. `details`: `source_changed`, `images_changed`, `pending_journals` |
+| `concurrency` | 9 | the run lease is held (another `resume`, `narrate`, `narration-settings` or `production-review`), the draft lock was held too long at publication, or the project kept changing while it was read |
+| `tts_failed` | 8 | a scene failed to synthesise or verify; `details.scenes[{scene_id, code, message}]` |
+
+### Facts the UI relies on
+- **What is narrated (decision 1).** The preview adapter storyboard built from the approved draft (`source.storyboard`), published as `source.narrated_storyboard`. `source.sha256` is what `narrate` would narrate now.
+- **Settings (decision 4).** `narration-settings.json`, written only by `narration-settings`. `limits` gives the engine's ranges and defaults: speed 0.5–2.0, pauses 0–3000 ms (paragraph 0–5000), loudness −40 to −5 LUFS. Changing the provider without `--voice` selects its default voice.
+- **Scene states:** `current`, `stale`, `missing`, `modified`, `unknown` (voice or settings unusable) or `invalid` (text).
+  - **`reasons`:** `text`, `language`, `provider`, `voice`, `speed`, `model`, `pauses`, `loudness`, `pipeline`, `settings` (audio from an engine before D-125), `audio_missing`, `superseded` (a hand-changed WAV whose key is no longer current: shown, kept, and not blocking).
+  - **`next`:** `reuse`, `synthesise` or `blocked`.
+  - **The published record:** `audio_path`, full `audio_sha256`, `duration_seconds`, `samples`, `sample_rate`, `channels`, `integrated_lufs`, `true_peak_dbtp`, `segments`, `inserted_pause_seconds`, `voice_id`, `speed`, `rights`, `settings_facts`, …
+  - **Audio serving** must use the record's `audio_path` and `audio_sha256`.
+- **Publication**, two separate questions:
+  - **Is it fresh?** `status` is `none`, `current`, `stale` (`stale_reasons`: `audio`, `scenes`, `source`) or `output_changed`, with `audio_current` and `source_current`. A visuals-only change leaves every scene `current` and the publication `stale` (`source`); narrating then republishes with 0 syntheses.
+  - **Can it be used?** `eligible` and `ineligible_reasons` (`publication_<status>`, `g1_not_current`, `recovery_required`) say whether it may be used as the approved draft's narration. This is not release readiness: voice rights are in `voice.release`.
+  - Show both. Never present `status: current` alone as "ready".
+- **Narrate now:** `narratable` (no blockers) says whether `narrate` would run now. It is independent of `eligible`: an existing narration can be usable while a new one cannot be made, for example when ffmpeg is missing.
+- **Revision.** It covers the project records, the draft, every WAV and image judged, and the voice identity (including the weights hash). Pass it as `--expect-revision` to `narrate` and `narration-settings`.
+- **After a committed write**, `refresh_required: true` (`revision: null`) means the write happened but the state could not be read again. Show success, then read `narration-state` before the next write.
+- **`--scene`.** It forces the named scenes. Every other stale scene is synthesised too, because the publication covers the whole storyboard. The dry run's `plan` shows each scene's action and reasons, so the confirmation dialog must show the plan, not just the scene the user named.
+- **Timing (decision 5).**
+  - `timing.narration_verdict` (`within_soft_range`, `within_range`, `out_of_range`, or null unless every scene is current) applies the release duration windows to the measured narration audio.
+  - The release check itself measures the encoded video (`timing.basis`).
+  - Display the engine's values only.
+- **Voice.** `voice.rights`, `voice.release.basis` and `voice.release.findings` are `gates.voice` for the chosen voice. `vi_VN-vais1000-medium` (the Vietnamese default) is `manual_review`, giving `voice_rights_not_cleared` until a clearance exists (N2). Fixture voices give `voice_placeholder`.
+- **Polling.** `narration-state` hashes every WAV and image it judges, and Piper's weights. Read it after a job, on focus or on request, not on a fast timer. Its cost on a 30-minute project was not measured in N1; that is deferred to the start of N2, before the UI's refresh strategy is fixed.
+- **Progress.** One line per scene on stderr, from logger `youtube_agent.narration.progress`: `scene N/M <id>: reused|generated (12.3s)|FAILED: <code>`.
+- **Limitation (D-125).** Image files are written under no lock. A direct image change after the publication check is not caught by narration; rendering and release verify images again.
+
+### Verified at `32b4979` (2026-11-28)
+- **Real-engine script:** `ENGINE_SOURCE=https://github.com/levu48/youtube-agent.git scripts/test-real-engine.sh` against a fresh clone at the pin, with the existing UI tests: integration 11 passed (0 skipped); Playwright E2E 18 passed, 1 skipped (the same allowed skip as at `26c608f`).
+- **Engine, at the identical PR head `de75230`:**
+  - full offline suite 1698 passed, 14 deselected;
+  - `tests/test_narration_cli_contract.py` 74 passed;
+  - cache reuse of audio written by `26c608f`: 0 syntheses, every scene current;
+  - a real Piper smoke test (piper-tts 1.8.0, `vi_VN-vais1000-medium`): 3 scenes at −16.0 LUFS, 61.6 s for a 60 s target, `within_soft_range`.
+- **Offline CLI probe** at the pinned tree (a fixture-drafted English project with fixture settings): every command's `--json` keys match the table above. A stale `--expect-revision` gives `revision_mismatch` (exit 9) with `current_revision`.
+- **Engine CI:** blocked by the billing limit on the engine repository, as for PRs #17 and #18. It did not run.
 
 ## Milestone 2, editing: `draft-edit` (2026-11-22, engine `573ebdd`)
 
