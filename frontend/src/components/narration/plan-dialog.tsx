@@ -51,7 +51,9 @@ export function PlanDialog({
       }
     },
   });
-  const p = plan.data;
+  // Only a plan whose latest request succeeded may be confirmed: after a failed refetch React
+  // Query still holds the earlier plan, which no longer describes what the engine would do.
+  const p = plan.isError ? undefined : plan.data;
   const title = ids.length ? `Regenerate ${ids.join(", ")}` : "Narrate the approved draft";
   const err = (plan.error ?? start.error) as Error | null;
   return (
@@ -107,7 +109,7 @@ export function PlanDialog({
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => start.mutate()} disabled={!p || start.isPending || plan.isFetching}>
+          <Button onClick={() => start.mutate()} disabled={!p || plan.isError || start.isPending || plan.isFetching}>
             <Mic aria-hidden /> {start.isPending ? "Starting…" : p && p.would_synthesise === 0 ? "Publish (reuse all)" : "Narrate"}
           </Button>
         </DialogFooter>

@@ -21,16 +21,26 @@ import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import { ApiError, api, type NarrationStudio } from "@/lib/api";
+import { ApiError, api, isTerminal, type NarrationStudio } from "@/lib/api";
 import { publicationPresentation } from "@/lib/narration-status";
 import { qk } from "@/lib/queries";
 
 const G1_CURRENT = new Set(["approved", "stale_after_apply"]);
 
 /** Why no narration action is offered now (null: actions allowed). */
-function blockReason(v: NarrationStudio, activeJob: string | null): string | null {
+function blockReason(v: NarrationStudio, running: boolean): string | null {
   if (v.recovery_required) return "An interrupted publication must be recovered first.";
-  if (activeJob) return "A job is running for this project.";
+  if (running) return "A job is running for this project.";
+  return null;
+}
+
+/** Why narrating is refused while settings may still change (null: narration allowed). The
+ * fixture case leaves the settings form enabled: switching to Local is the way out. */
+function narrateBlockReason(v: NarrationStudio): string | null {
+  if (v.settings?.provider === "fixture" && !v.fixture_allowed) {
+    return "The project uses the fixture voice engine, which is not allowed here. Switch the voice engine to Local and save first.";
+  }
+  if (!v.narratable) return "The engine reports why it cannot narrate now (see above).";
   return null;
 }
 
@@ -43,8 +53,15 @@ export function NarrationView() {
   const [planFor, setPlanFor] = useState<string[] | null>(null);
   const failed = useRef(new Set<string>());
   const v = view.data;
-  const activeJob = jobId ?? v?.active_job_id ?? null;
-  const started = (id: string) => {
+  // The job card shows the job started here (kept after it finishes, for its outcome and
+  // logs) or the engine-side active one. Actions are blocked only while a job actually runs:
+  // the backend's active job, or the job started here until its record is terminal (the job
+  // card refetches it on completion). A finished job never keeps the page disabled.
+  const shownJob = jobId ?? v?.active_job_id ?? null;
+  const started = useQuery({ queryKey: qk.job(jobId ?? ""), queryFn: () => api.job(jobId!, 1), enabled: Boolean(jobId) });
+  const startedRunning = Boolean(jobId) && !(started.data && isTerminal(started.data.status));
+  const running = Boolean(v?.active_job_id) || startedRunning;
+  const onStarted = (id: string) => {
     setJobId(id);
     void qc.invalidateQueries({ queryKey: qk.studio(projectId) });
   };
@@ -60,8 +77,8 @@ export function NarrationView() {
   );
   const title = project.data?.display_name ?? projectId;
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
-  const block = v ? blockReason(v, activeJob) : null;
-  const narrateBlock = block ?? (v && !v.narratable ? "The engine reports why it cannot narrate now (see above)." : null);
+  const block = v ? blockReason(v, running) : null;
+  const narrateBlock = block ?? (v ? narrateBlockReason(v) : null);
 
   return (
     <>
@@ -99,9 +116,7 @@ export function NarrationView() {
       ) : v ? (
         <div className="space-y-5">
           <NarrationRecovery view={v} />
-          {activeJob ? (
-            <JobCard jobId={activeJob} title="Narration job" />
-          ) : null}
+          {shownJob ? <JobCard key={shownJob} jobId={shownJob} title="Narration job" /> : null}
           {!G1_CURRENT.has(v.gates.g1.status) ? (
             <EmptyState
               icon={Mic}
@@ -136,7 +151,7 @@ export function NarrationView() {
             onRegenerate={(sid) => setPlanFor([sid])}
             onAudioError={onAudioError}
           />
-          <PlanDialog view={v} projectId={projectId} sceneIds={planFor} onClose={() => setPlanFor(null)} onStarted={started} />
+          <PlanDialog view={v} projectId={projectId} sceneIds={planFor} onClose={() => setPlanFor(null)} onStarted={onStarted} />
         </div>
       ) : null}
     </>

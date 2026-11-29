@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarNav } from "@/components/sidebar-nav";
 import type { NarrationScene, NarrationStudio } from "@/lib/api";
 import { mockFetch, renderWithQuery } from "@/test/utils";
+import { PlanDialog } from "@/components/narration/plan-dialog";
 import { NarrationView } from "@/views/narration-view";
 
 vi.mock("next/navigation", () => ({
@@ -81,6 +82,13 @@ function setup(routes: Parameters<typeof mockFetch>[0] = {}, v: NarrationStudio 
   });
   renderWithQuery(<NarrationView />);
   return { calls, user: userEvent.setup() };
+}
+
+function renderPlan(routes: Parameters<typeof mockFetch>[0]) {
+  mockFetch(routes);
+  return renderWithQuery(
+    <PlanDialog view={studio()} projectId="p1" sceneIds={[]} onClose={() => undefined} onStarted={() => undefined} />,
+  );
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -170,6 +178,112 @@ describe("narration studio", () => {
     await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1/narration/narrate")).toBe(true));
     const post = calls.find((c) => c.path === "/projects/p1/narration/narrate")!;
     expect(post.body).toEqual({ expected_revision: REV, scene_ids: ["scene-001"] });
+  });
+
+  it("re-enables every action once the narration job it started has finished (no remount)", async () => {
+    // UI27-01: the job started here is shown until the page is left, but blocks actions only
+    // while its record is not terminal and the backend reports no active job.
+    let job = "running";
+    let v = studio({ active_job_id: null });
+    const plan = { revision: REV, would_synthesise: 1, would_reuse: 1, scene_ids: [], plan: [
+      { scene_id: "scene-001", action: "reuse", reasons: [] },
+      { scene_id: "scene-002", action: "synthesise", reasons: ["pauses"] },
+    ] };
+    let narrated = 0;
+    const { calls, user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "GET /jobs/job-1": () => ({ json: { id: "job-1", project_id: "p1", type: "narrate", status: job, events: [] } }),
+      "GET /jobs/job-1/events/page": () => ({ json: { events: [], has_more: false, status: job } }),
+      "GET /jobs/job-2": () => ({ json: { id: "job-2", project_id: "p1", type: "narrate", status: "queued", events: [] } }),
+      "GET /jobs/job-2/events/page": () => ({ json: { events: [], has_more: false, status: "queued" } }),
+      "POST /projects/p1/narration/plan": () => ({ json: plan }),
+      "POST /projects/p1/narration/narrate": () => {
+        narrated += 1;
+        v = studio({ active_job_id: `job-${narrated}` });
+        return { status: 202, json: { job_id: `job-${narrated}`, project_id: "p1", status: "queued" } };
+      },
+      "POST /projects/p1/narration/settings": () => ({
+        json: { result: { status: "written", settings: null, previous_revision: REV, revision: "c".repeat(64), refresh_required: false, warnings: [] },
+          narration: studio({ revision: "c".repeat(64) }) },
+      }),
+    });
+    await user.click(await screen.findByRole("button", { name: "Narrate…" }));
+    await user.click(await within(await screen.findByRole("dialog")).findByRole("button", { name: "Narrate" }));
+    expect(await screen.findByText("Narration job")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Narrate…" })).toBeDisabled());
+    expect(screen.getByLabelText("Speed (×)")).toBeDisabled();
+
+    // The job finishes: the job card's polling sees it terminal and refreshes the job record
+    // and the studio (which now reports no active job). No reload, no remount.
+    job = "succeeded";
+    v = studio({ active_job_id: null });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Narrate…" })).toBeEnabled(), { timeout: 6000 });
+    expect(screen.getByText("Narration job")).toBeInTheDocument(); // still shown, for its outcome
+
+    // Change a setting and narrate again, in the same mounted page.
+    const input = screen.getByLabelText("Pause after a sentence (ms)");
+    expect(input).toBeEnabled();
+    await user.clear(input);
+    await user.type(input, "600");
+    await user.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1/narration/settings")).toBe(true));
+    await user.click(await screen.findByRole("button", { name: "Narrate…" }));
+    await user.click(await within(await screen.findByRole("dialog")).findByRole("button", { name: "Narrate" }));
+    await waitFor(() => expect(narrated).toBe(2));
+  }, 15_000);
+
+  it("lets a fixture project move to Local when fixture voices are not allowed", async () => {
+    // UI27-03: the saved fixture engine is shown (disabled), nothing fixture can be saved or
+    // narrated, and switching to Local is offered and saved through the engine.
+    const { calls, user } = setup({
+      "POST /projects/p1/narration/settings": () => ({
+        json: { result: { status: "written", settings: null, previous_revision: REV, revision: REV, refresh_required: false, warnings: [] }, narration: studio() },
+      }),
+    }, studio({
+      fixture_allowed: false,
+      settings: { provider: "fixture", voice: "fixture-vi", speed: 1, pause_sentence_ms: 400, pause_paragraph_ms: 800,
+        pause_comma_ms: 50, pause_semicolon_ms: 0, target_lufs: -16 },
+    }));
+    const engine = (await screen.findByLabelText("Voice engine")) as HTMLSelectElement;
+    expect(engine.value).toBe("fixture");
+    const fixture = Array.from(engine.options).find((o) => o.value === "fixture")!;
+    expect(fixture.disabled).toBe(true);
+    const voice = screen.getByLabelText("Voice") as HTMLSelectElement;
+    expect(voice.value).toBe("fixture-vi");
+    expect(screen.getByRole("button", { name: "Narrate…" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(/fixture voice engine/);
+    // Still on fixture: a changed pause cannot be saved.
+    const input = screen.getByLabelText("Pause after a sentence (ms)");
+    await user.clear(input);
+    await user.type(input, "600");
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Switch to Local (Piper)" }));
+    expect(engine.value).toBe("local");
+    expect(voice.value).toBe("default");
+    await user.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({
+      expected_revision: REV, settings: { provider: "local", voice: "default", pause_sentence_ms: 600 },
+    });
+  });
+
+  it("refuses to confirm a plan whose latest request failed", async () => {
+    // UI27-05: React Query keeps the earlier plan after a failed refetch; it is not confirmable.
+    let fail = false;
+    const { client } = renderPlan({
+      "POST /projects/p1/narration/plan": () =>
+        fail
+          ? { status: 503, json: { error: { code: "state_unavailable", message: "The engine's narration state could not be read." } } }
+          : { json: { revision: REV, would_synthesise: 1, would_reuse: 1, scene_ids: [], plan: [
+            { scene_id: "scene-002", action: "synthesise", reasons: ["pauses"] }] } },
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("button", { name: "Narrate" })).toBeEnabled();
+    fail = true;
+    await client.refetchQueries().catch(() => undefined);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("could not be read");
+    expect(within(dialog).getByRole("button", { name: "Narrate" })).toBeDisabled();
+    expect(within(dialog).queryByRole("region", { name: "Narration plan" })).toBeNull();
   });
 
   it("shows the engine's blockers and offers no narration while it cannot narrate", async () => {

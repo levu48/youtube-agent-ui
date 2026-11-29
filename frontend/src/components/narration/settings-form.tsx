@@ -86,15 +86,23 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
       </p>
     );
   }
-  const providers = view.fixture_allowed ? ["local", "fixture"] : ["local"];
+  // A project saved with the fixture engine while fixture providers are now refused: the saved
+  // value is shown (disabled, so the select never holds a value it does not list), and saving
+  // is allowed only once the reviewer switches to Local. Nothing fixture can be run or chosen.
+  const fixtureRefused = !view.fixture_allowed;
+  const stuckOnFixture = fixtureRefused && current.provider === "fixture";
+  const providers = view.fixture_allowed || stuckOnFixture ? ["local", "fixture"] : ["local"];
   const voices = voicesFor(view, draft.provider);
+  const savedVoiceUnlisted = draft.voice !== "default" && !voices.some((v) => v.id === draft.voice);
+  const fixtureDraft = fixtureRefused && draft.provider === "fixture";
+  const useLocal = () => setDraft({ ...draft, provider: "local", voice: "default" });
   const changes: NarrationSettingChanges = {};
   for (const k of Object.keys(draft) as (keyof NarrationSettings)[]) {
     if (k in current && draft[k] !== current[k]) (changes as Record<string, unknown>)[k] = draft[k];
   }
   const dirty = Object.keys(changes).length > 0;
   const limit = (k: string) => view.limits[k]?.range ?? [null, null];
-  const invalid = NUMBERS.some(({ key }) => {
+  const invalid = fixtureDraft || NUMBERS.some(({ key }) => {
     const v = draft[key] as number;
     const [lo, hi] = limit(key);
     return !Number.isFinite(v) || (lo !== null && v < lo) || (hi !== null && v > hi);
@@ -119,6 +127,18 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
         Saved in the project for the engine; the CLI and <code>resume</code> narrate with the same settings.
         {view.settings_source === "default" ? " The engine's defaults are in use." : null}
       </p>
+      {fixtureDraft ? (
+        <div role="status" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <p>
+            This project is saved with the fixture voice engine (test tones), which this app does not allow
+            (<code>YTA_ALLOW_FIXTURE_PROVIDER</code> is off). Nothing can be narrated with it. Switch to Local and save to
+            narrate with Piper.
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={useLocal} disabled={Boolean(block) || save.isPending}>
+            Switch to Local (Piper)
+          </Button>
+        </div>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor={`${id}-provider`}>Voice engine</Label>
@@ -130,8 +150,12 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
             onChange={(e) => setDraft({ ...draft, provider: e.target.value as NarrationSettings["provider"], voice: "default" })}
           >
             {providers.map((p) => (
-              <option key={p} value={p}>
-                {p === "local" ? "Local (Piper, offline)" : "Fixture (test tones, never publishable)"}
+              <option key={p} value={p} disabled={p === "fixture" && fixtureRefused}>
+                {p === "local"
+                  ? "Local (Piper, offline)"
+                  : fixtureRefused
+                    ? "Fixture (saved; not allowed here)"
+                    : "Fixture (test tones, never publishable)"}
               </option>
             ))}
           </select>
@@ -147,6 +171,11 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
             onChange={(e) => set("voice", e.target.value)}
           >
             <option value="default">Default for the language</option>
+            {savedVoiceUnlisted ? (
+              <option value={draft.voice} disabled>
+                {draft.voice} (saved; not offered here)
+              </option>
+            ) : null}
             {voices.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.id}
@@ -205,7 +234,7 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
             Discard changes
           </Button>
         ) : null}
-        {invalid ? <span className="text-sm text-danger">A value is outside the engine&apos;s range.</span> : null}
+        {invalid && !fixtureDraft ? <span className="text-sm text-danger">A value is outside the engine&apos;s range.</span> : null}
       </div>
     </form>
   );

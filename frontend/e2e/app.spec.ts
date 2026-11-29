@@ -1088,5 +1088,21 @@ test("narration: settings, the engine's dry-run plan, narrate with live logs, li
   const outdated = await page.request.get(src!.replace(/sha256=[0-9a-f]{64}/, `sha256=${"0".repeat(64)}`));
   expect(outdated.status()).toBe(409);
   expect((await outdated.json()).error.code).toBe("audio_changed");
+
+  // UI27-01: the finished job no longer blocks anything. In the same mounted page, change a
+  // setting and narrate again; the scenes it affects are synthesised again.
+  await expect(page.getByRole("button", { name: "Narrate…" })).toBeEnabled();
+  await page.getByLabel("Pause after a sentence (ms)").fill("600");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByLabel("Pause after a sentence (ms)")).toHaveValue("600");
+  await expect(scenes.getByText("Out of date").first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Narrate…" }).click();
+  const again = page.getByRole("dialog", { name: "Narrate the approved draft" });
+  await expect(again.getByRole("region", { name: "Narration plan" })).toContainText("Synthesise", { timeout: 30_000 });
+  await again.getByRole("button", { name: "Narrate" }).click();
+  await expect(page.getByRole("log")).toContainText("scene 1/", { timeout: 90_000 });
+  await expect(page.getByText(/Narration published: [1-9]\d* scene\(s\) generated/).first()).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByRole("button", { name: "Narrate…" })).toBeEnabled({ timeout: 30_000 });
+  await expect(page.getByLabel("Speed (×)")).toBeEnabled();
   await axe(page);
 });
