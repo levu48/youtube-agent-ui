@@ -1244,7 +1244,9 @@ def test_narration_studio_with_real_engine(settings):
         view = c.get(f"{api}/narration").json()
         assert view["scheme"] == "m5-narration-state-1", view
         assert view["gates"]["g1"]["status"] == "approved"
-        assert {s["state"] for s in view["scenes"]} == {"missing"}
+        # The default local voice: "unknown" where no Piper voice is installed (CI), else
+        # "missing"; never narrated either way.
+        assert {s["state"] for s in view["scenes"]} <= {"missing", "unknown"}
         assert view["publication"]["status"] == "none" and not view["publication"]["eligible"]
         local = {v["id"]: v for v in view["voices"]["local"]["voices"]}
         assert local["vi_VN-vais1000-medium"]["rights"] == "manual_review"
@@ -1258,6 +1260,7 @@ def test_narration_studio_with_real_engine(settings):
         view = r.json()["narration"]
         assert view["settings"]["provider"] == "fixture" and view["settings_source"] == "file"
         assert view["voice"]["id"] == "fixture-vi-low" and view["narratable"], view["blockers"]
+        assert {s["state"] for s in view["scenes"]} == {"missing"}
 
         plan = c.post(f"{api}/narration/plan", json={"expected_revision": view["revision"]}).json()
         n = len(view["scenes"])
