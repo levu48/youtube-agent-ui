@@ -26,6 +26,8 @@ import hashlib
 import os
 import re
 import stat
+import threading
+import weakref
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -172,15 +174,36 @@ def _wav_ok(head: bytes) -> bool:
 
 class VerifiedAudio:
     """An open, verified published scene WAV: its descriptor (opened without following a
-    symlink), size and stat identity at verification. Close it with ``close()``."""
+    symlink), size and stat identity at verification.
+
+    Ownership: whoever holds it must call ``close()`` on every path (the audio response does,
+    in ``finally``). ``close()`` is idempotent and thread-safe; a read after it fails instead
+    of touching a reused descriptor number."""
 
     def __init__(self, fd: int, size: int, key: tuple) -> None:
         self.fd, self.size, self.key = fd, size, key
+        self._lock = threading.Lock()
+        # Last resort for an object dropped unclosed (a response never called): closes the
+        # descriptor when collected. Detached by close(), so it never closes a reused number.
+        self._finalizer = weakref.finalize(self, os.close, fd)
 
     def close(self) -> None:
-        if self.fd >= 0:
-            os.close(self.fd)
-            self.fd = -1
+        with self._lock:
+            fd, self.fd = self.fd, -1
+            if fd >= 0:
+                self._finalizer.detach()
+        if fd >= 0:
+            os.close(fd)
+
+    def _pread(self, n: int, pos: int) -> bytes:
+        with self._lock:  # never pread a descriptor number already closed (and maybe reused)
+            if self.fd < 0:
+                raise NarrationError(409, "audio_integrity", "The audio stream was closed.")
+            chunk = os.pread(self.fd, n, pos)
+            same = stat_key(os.fstat(self.fd)) == self.key
+        if len(chunk) != n or not same:
+            raise NarrationError(409, "audio_integrity", "The audio file changed.")
+        return chunk
 
     def chunks(self, start: int, end: int) -> Iterator[bytes]:
         """Bytes ``start..end`` (inclusive) in ``AUDIO_CHUNK`` pieces, read with ``pread`` from
@@ -191,10 +214,7 @@ class VerifiedAudio:
             pos = start
             while pos <= end:
                 n = min(AUDIO_CHUNK, end - pos + 1)
-                chunk = os.pread(self.fd, n, pos)
-                if len(chunk) != n or stat_key(os.fstat(self.fd)) != self.key:
-                    raise NarrationError(409, "audio_integrity", "The audio file changed.")
-                yield chunk
+                yield self._pread(n, pos)
                 pos += n
         finally:
             self.close()

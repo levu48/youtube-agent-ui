@@ -18,7 +18,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
-from starlette.background import BackgroundTask
 
 from app import narration as N
 from app.api.routes import _engine_json_error
@@ -442,28 +441,63 @@ async def scene_audio(
         )
     async with _AUDIO_READS:
         try:
-            audio = await asyncio.to_thread(
-                N.open_audio, root, rec["audio_path"], sha256, scene_id, s.narration.stats
+            audio = await open_audio_owned(
+                root, rec["audio_path"], sha256, scene_id, s.narration.stats
             )
         except N.NarrationError as exc:
             raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
-    size = audio.size
     try:
-        rng = N.byte_range(request.headers.get("range"), size)
-    except N.NarrationError:
-        audio.close()
-        return Response(
-            status_code=416,
-            headers={"Content-Range": f"bytes */{size}", "Cache-Control": "no-store"},
+        size = audio.size
+        try:
+            rng = N.byte_range(request.headers.get("range"), size)
+        except N.NarrationError:
+            audio.close()
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{size}", "Cache-Control": "no-store"},
+            )
+        start, end = rng if rng is not None else (0, size - 1)
+        headers = {**_AUDIO_HEADERS, "ETag": f'"{sha256}"', "Content-Length": str(end - start + 1)}
+        if rng is not None:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return AudioResponse(
+            audio, start, end, status_code=206 if rng is not None else 200, headers=headers
         )
-    start, end = rng if rng is not None else (0, size - 1)
-    headers = {**_AUDIO_HEADERS, "ETag": f'"{sha256}"', "Content-Length": str(end - start + 1)}
-    if rng is not None:
-        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    return StreamingResponse(
-        audio.chunks(start, end),
-        status_code=206 if rng is not None else 200,
-        media_type="audio/wav",
-        headers=headers,
-        background=BackgroundTask(audio.close),  # also when the stream never started
-    )
+    except BaseException:
+        audio.close()
+        raise
+
+
+async def open_audio_owned(*args) -> N.VerifiedAudio:
+    """``open_audio`` in a worker thread, without leaking its descriptor when the request is
+    cancelled meanwhile: the thread cannot be stopped, so its result, when it comes, is closed
+    by a done-callback instead of being dropped open."""
+    task = asyncio.ensure_future(asyncio.to_thread(N.open_audio, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(_close_result)
+        raise
+
+
+def _close_result(task: asyncio.Future) -> None:
+    if not task.cancelled() and task.exception() is None:
+        task.result().close()
+
+
+class AudioResponse(StreamingResponse):
+    """A verified scene WAV streamed from its descriptor; the response owns the descriptor and
+    closes it when the ASGI call ends, however it ends: completion, client disconnect, a
+    failed send (``ClientDisconnect``), cancellation, or a response that never starts. (In
+    Starlette 1.10 ``background`` runs only after a normal finish, and a suspended body
+    generator's ``finally`` only when it is collected; neither is relied on.)"""
+
+    def __init__(self, audio: N.VerifiedAudio, start: int, end: int, **kw) -> None:
+        self.audio = audio
+        super().__init__(audio.chunks(start, end), media_type="audio/wav", **kw)
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.audio.close()

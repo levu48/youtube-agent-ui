@@ -96,6 +96,9 @@ def _hash_fd(fd: int, limit: int) -> str:
 MAX_STAT_ENTRIES = 4096  # small JSON records (inputs and evidence) across every project
 
 
+HASH_ATTEMPTS = 2  # a file written while it is hashed is hashed once more, then refused
+
+
 @dataclass
 class _StatCache:
     """SHA-256 per file, keyed by its stat identity, so an unchanged file is not re-read.
@@ -120,7 +123,18 @@ class _StatCache:
             hit = self.known(root, rel, key)
             if hit is not None:
                 return hit
-            digest = _hash_fd(fd, limit)
+            for _attempt in range(HASH_ATTEMPTS):
+                digest = _hash_fd(fd, limit)
+                # A digest is recorded only for an identity that held for the whole read: a
+                # write during the hash changes mtime/ctime (size too, usually), and the bytes
+                # read may then be a mix of old and new. Hash again from the start, once.
+                after = stat_key(os.fstat(fd))
+                if after == key:
+                    break
+                key = after
+                os.lseek(fd, 0, os.SEEK_SET)
+            else:
+                return _UNREADABLE  # still being written: no digest, nothing cached
         except OSError:
             return _UNREADABLE
         finally:

@@ -596,3 +596,228 @@ def test_ffmpeg_is_passed_to_the_engine_as_absolute_paths(tmp_path):
     explicit = media_tools({"PATH": "", "FFMPEG_PATH": str(bin_dir / "ffmpeg")})
     assert explicit == {"FFMPEG_PATH": str(bin_dir / "ffmpeg")}  # ffprobe not found: left out
     assert media_tools({"PATH": str(tmp_path / "nothing"), "FFMPEG_PATH": "relative/ffmpeg"}) == {}
+
+
+# --------------------------------------------------------------------------- descriptor lifecycle
+# UI27-R2-01: at 2ee048c a send failure (ASGI 2.4), a cancelled response task and a request
+# cancelled during the threaded open left the WAV descriptor open (reproduced with GC off on
+# Starlette 1.10). The response now owns it. GC stays off in these tests so nothing passes by
+# collection.
+
+
+@pytest.fixture
+def wav(tmp_path):
+    from app import narration as N
+
+    (tmp_path / "assets/audio").mkdir(parents=True)
+    tmp = tmp_path / "assets/audio/tmp.wav"
+    sha = _big_wav(tmp, 3 * N.AUDIO_CHUNK)
+    rel = f"assets/audio/scene-001-{sha[:12]}.wav"
+    tmp.rename(tmp_path / rel)
+    return tmp_path, rel, sha
+
+
+@pytest.fixture
+def no_gc():
+    import gc
+
+    gc.disable()
+    yield
+    gc.enable()
+
+
+def _is_open(fd: int) -> bool:
+    import os
+
+    try:
+        os.fstat(fd)
+    except OSError:
+        return False
+    return True
+
+
+def _opened(wav):
+    from app import narration as N
+
+    root, rel, sha = wav
+    audio = N.open_audio(root, rel, sha, "scene-001", N._StatCache())
+    return audio, audio.fd
+
+
+def _response(audio):
+    from app.api.narration_routes import AudioResponse
+
+    return AudioResponse(audio, 0, audio.size - 1, headers={})
+
+
+async def _forever(*_a):
+    import asyncio
+
+    await asyncio.sleep(3600)
+
+
+@pytest.mark.parametrize("spec", ["2.4", "2.3"])
+def test_a_failed_send_closes_the_audio_descriptor(wav, no_gc, spec):
+    import asyncio
+
+    audio, fd = _opened(wav)
+    sent = 0
+
+    async def send(_msg):
+        nonlocal sent
+        sent += 1
+        if sent == 3:  # the start, one chunk, then the client is gone
+            raise OSError("broken pipe")
+
+    async def run():
+        with pytest.raises(Exception):  # noqa: B017 - ClientDisconnect (2.4) or the OSError
+            await _response(audio)({"type": "http", "asgi": {"spec_version": spec}}, _forever, send)
+
+    asyncio.run(run())
+    assert audio.fd == -1 and not _is_open(fd)
+
+
+def test_a_client_disconnect_closes_the_audio_descriptor(wav, no_gc):
+    import asyncio
+
+    audio, fd = _opened(wav)
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def run():
+        await _response(audio)({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, _forever)
+
+    asyncio.run(run())
+    assert audio.fd == -1 and not _is_open(fd)
+
+
+def test_a_cancelled_response_closes_the_audio_descriptor(wav, no_gc):
+    import asyncio
+
+    audio, fd = _opened(wav)
+
+    async def run():
+        task = asyncio.ensure_future(
+            _response(audio)({"type": "http", "asgi": {"spec_version": "2.4"}}, _forever, _forever)
+        )
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert audio.fd == -1 and not _is_open(fd)
+
+
+def test_a_completed_response_closes_the_audio_descriptor(wav, no_gc):
+    import asyncio
+
+    audio, fd = _opened(wav)
+    body = []
+
+    async def send(msg):
+        body.append(msg.get("body", b""))
+
+    asyncio.run(_response(audio)({"type": "http", "asgi": {"spec_version": "2.4"}}, _forever, send))
+    assert sum(map(len, body)) == audio.size and audio.fd == -1 and not _is_open(fd)
+
+
+def test_a_response_never_called_closes_the_descriptor_when_dropped(wav, no_gc):
+    audio, fd = _opened(wav)
+    resp = _response(audio)
+    del resp, audio  # no cycle: reference counting finalises it even with GC off
+    assert not _is_open(fd)
+
+
+def test_a_request_cancelled_during_the_open_closes_the_late_result(wav, no_gc, monkeypatch):
+    import asyncio
+    import threading
+
+    from app import narration as N
+    from app.api import narration_routes as R
+
+    gate, got = threading.Event(), []
+    real = N.open_audio
+
+    def slow(*args):
+        gate.wait(5)
+        got.append(real(*args))
+        return got[-1]
+
+    monkeypatch.setattr(N, "open_audio", slow)
+    root, rel, sha = wav
+
+    async def run():
+        task = asyncio.ensure_future(
+            R.open_audio_owned(root, rel, sha, "scene-001", N._StatCache())
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gate.set()  # the thread finishes after the request is gone
+        for _ in range(100):
+            if got and got[0].fd == -1:
+                break
+            await asyncio.sleep(0.02)
+
+    asyncio.run(run())
+    assert got and got[0].fd == -1
+
+
+def test_a_read_after_close_never_touches_the_descriptor_number(wav):
+    from app import narration as N
+
+    audio, _fd = _opened(wav)
+    stream = audio.chunks(0, audio.size - 1)
+    audio.close()
+    with pytest.raises(N.NarrationError):
+        next(stream)
+
+
+# --------------------------------------------------------------------------- stat cache
+
+
+def test_a_file_written_during_its_hash_is_hashed_again_before_caching(tmp_path, monkeypatch):
+    """UI27-R2-02: the identity is read again after the hash; a digest is cached only for an
+    identity that held during the whole read."""
+    from app import visuals as V
+
+    f = tmp_path / "inputs.json"
+    f.write_bytes(b"old")
+    real, calls = V._hash_fd, []
+
+    def hash_then_write(fd, limit):
+        digest = real(fd, limit)
+        if not calls:
+            f.write_bytes(b"new bytes")  # lands during the first hash, after its read
+        calls.append(digest)
+        return digest
+
+    monkeypatch.setattr(V, "_hash_fd", hash_then_write)
+    cache = V._StatCache()
+    digest = cache.sha(tmp_path, "inputs.json")
+    assert len(calls) == 2 and calls[0] == hashlib.sha256(b"old").hexdigest()
+    assert digest == hashlib.sha256(b"new bytes").hexdigest()
+    key, cached = cache.entries[(str(tmp_path), "inputs.json")]
+    assert cached == digest and key == V.stat_key(f.stat())
+
+
+def test_a_file_always_written_during_its_hash_is_refused_and_not_cached(tmp_path, monkeypatch):
+    from app import visuals as V
+
+    f = tmp_path / "inputs.json"
+    f.write_bytes(b"0")
+    real, n = V._hash_fd, [0]
+
+    def hash_then_write(fd, limit):
+        digest = real(fd, limit)
+        n[0] += 1
+        f.write_bytes(b"x" * n[0])
+        return digest
+
+    monkeypatch.setattr(V, "_hash_fd", hash_then_write)
+    cache = V._StatCache()
+    assert cache.sha(tmp_path, "inputs.json") == V._UNREADABLE
+    assert n[0] == V.HASH_ATTEMPTS and not cache.entries
