@@ -25,6 +25,7 @@ const CANCEL_COPY: Record<string, { title: string; confirm: string; after: strin
   "research-add-url": { title: "Stop adding this source?", confirm: "Stop adding", after: "you can add the URL again later" },
   "visuals-plan": { title: "Stop planning visuals?", confirm: "Stop planning", after: "you can plan the visuals again later" },
   "visuals-acquire": { title: "Stop this image search?", confirm: "Stop search", after: "scenes already searched stay recorded; you can search again later" },
+  narrate: { title: "Stop this narration?", confirm: "Stop narrating", after: "nothing is published; scenes already synthesised are kept and reused next time" },
 };
 const CANCEL_FALLBACK = { title: "Stop this job?", confirm: "Stop job", after: "you can start it again later" };
 
@@ -87,6 +88,7 @@ export async function refreshAfterJob(qc: QueryClient, jobId: string) {
     qc.invalidateQueries({ queryKey: qk.project(job.project_id) }),
     qc.invalidateQueries({ queryKey: qk.research(job.project_id) }),
     qc.invalidateQueries({ queryKey: qk.visuals(job.project_id) }),
+    qc.invalidateQueries({ queryKey: qk.studio(job.project_id) }),
     qc.invalidateQueries({ queryKey: ["jobs"] }),
     qc.invalidateQueries({ queryKey: qk.projects }),
   ]);

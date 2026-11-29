@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 
 const RESEARCH_PATH = /^\/projects\/([^/]+)\/research\/?$/;
 const VISUALS_PATH = /^\/projects\/([^/]+)\/visuals\/?$/;
+const NARRATION_PATH = /^\/projects\/([^/]+)\/narration\/?$/;
 const PROJECT_PATH = /^\/projects\/([^/]+)(?:\/|$)/;
 
 /** The project the current page belongs to, if any (not the "new project" form). */
@@ -21,7 +22,8 @@ function activeItems(pathname: string) {
       href: "/projects",
       label: "Projects",
       icon: FolderOpen,
-      match: (p: string) => p.startsWith("/projects") && !RESEARCH_PATH.test(p) && !VISUALS_PATH.test(p),
+      match: (p: string) =>
+        p.startsWith("/projects") && !RESEARCH_PATH.test(p) && !VISUALS_PATH.test(p) && !NARRATION_PATH.test(p),
     },
   ];
   if (project) {
@@ -39,6 +41,13 @@ function activeItems(pathname: string) {
       icon: Image,
       match: (p: string) => VISUALS_PATH.test(p),
     });
+    // M5: the narration studio, per project.
+    items.push({
+      href: `/projects/${project}/narration`,
+      label: "Narration",
+      icon: Mic,
+      match: (p: string) => NARRATION_PATH.test(p),
+    });
   }
   return items;
 }
@@ -48,7 +57,7 @@ const LATER = [
   { label: "Drafts", icon: FileText },
   { label: "Research", icon: Search, needsProject: true },
   { label: "Visuals", icon: Image, needsProject: true },
-  { label: "Narration", icon: Mic },
+  { label: "Narration", icon: Mic, needsProject: true },
   { label: "Production", icon: Clapperboard },
 ];
 
