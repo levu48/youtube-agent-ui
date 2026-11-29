@@ -13,6 +13,10 @@ judged:
 
 Any difference runs ``narration-state`` again, one run per project at a time. Audio is served
 only as the exact bytes verified against the published record of such a current snapshot.
+
+The kept snapshot does not see the voice model's weights (outside the project). It may decide
+reads (audio), never writes: every mutation's pre-check runs ``narration-state`` afresh, so it
+compares the reviewer's revision with the engine's own, voice identity included.
 """
 
 from __future__ import annotations
@@ -22,18 +26,27 @@ import hashlib
 import os
 import re
 import stat
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.visuals import _UNREADABLE, SHA_RE, _StatCache, open_nofollow
+from app.visuals import _UNREADABLE, SHA_RE, _StatCache, open_nofollow, stat_key
 
 MAX_AUDIO_BYTES = 512 * 1024 * 1024  # a scene WAV: 48 kHz stereo 16-bit is ~11.5 MB a minute
+AUDIO_CHUNK = 1 << 20  # the most audio held in memory per request
 # The engine's content-addressed scene audio (``tts_cache.audio_file_name``):
 # assets/audio/<scene id>-<first 12 hex of its SHA-256>.wav
 AUDIO_PATH = re.compile(r"^assets/audio/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})-([0-9a-f]{12})\.wav$")
 
-__all__ = ["SHA_RE", "NarrationError", "NarrationSnapshots", "read_audio", "scene_record"]
+__all__ = [
+    "SHA_RE",
+    "NarrationError",
+    "NarrationSnapshots",
+    "VerifiedAudio",
+    "open_audio",
+    "scene_record",
+]
 
 
 class NarrationError(Exception):
@@ -87,7 +100,7 @@ class NarrationSnapshots:
         self.voices_dir = voices_dir
         self._entries: dict[str, _Entry] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self._stats = _StatCache()
+        self.stats = _StatCache()  # shared with audio serving: a verified WAV is not re-hashed
         self.runs = 0  # engine narration-state runs (tests)
 
     def _lock(self, project_id: str) -> asyncio.Lock:
@@ -100,14 +113,14 @@ class NarrationSnapshots:
     def _current(self, entry: _Entry) -> bool:
         data, root = entry.data, entry.root
         for rel, want in (data.get("inputs") or {}).items():
-            if self._stats.sha(root, rel) != want:
+            if self.stats.sha(root, rel) != want:
                 return False
         for rel, want in (data.get("image_inputs") or {}).items():
-            if self._stats.sha(root, rel) != want:
+            if self.stats.sha(root, rel) != want:
                 return False
         hashed = _hashed_audio(data)
         for rel, want in hashed.items():
-            if self._stats.sha(root, rel, limit=MAX_AUDIO_BYTES) != want:
+            if self.stats.sha(root, rel, limit=MAX_AUDIO_BYTES) != want:
                 return False
         return all(_identity(root, rel) == ident for rel, ident in entry.identities.items())
 
@@ -157,12 +170,49 @@ def _wav_ok(head: bytes) -> bool:
     return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE"
 
 
-def read_audio(root: Path, rel: str, expected: str, scene_id: str) -> bytes:
-    """The exact bytes of a published scene WAV, verified:
+class VerifiedAudio:
+    """An open, verified published scene WAV: its descriptor (opened without following a
+    symlink), size and stat identity at verification. Close it with ``close()``."""
+
+    def __init__(self, fd: int, size: int, key: tuple) -> None:
+        self.fd, self.size, self.key = fd, size, key
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+    def chunks(self, start: int, end: int) -> Iterator[bytes]:
+        """Bytes ``start..end`` (inclusive) in ``AUDIO_CHUNK`` pieces, read with ``pread`` from
+        the verified descriptor. After each piece the file's identity is checked again; if the
+        file was written meanwhile the stream stops (the client sees a truncated response,
+        never other bytes under the verified hash). Closes the descriptor at the end."""
+        try:
+            pos = start
+            while pos <= end:
+                n = min(AUDIO_CHUNK, end - pos + 1)
+                chunk = os.pread(self.fd, n, pos)
+                if len(chunk) != n or stat_key(os.fstat(self.fd)) != self.key:
+                    raise NarrationError(409, "audio_integrity", "The audio file changed.")
+                yield chunk
+                pos += n
+        finally:
+            self.close()
+
+
+def open_audio(
+    root: Path, rel: str, expected: str, scene_id: str, cache: _StatCache
+) -> VerifiedAudio:
+    """Open a published scene WAV for serving, verified:
     - the path has the engine's content-addressed shape and names ``expected``;
     - every component is opened without following a symlink;
     - the file is regular and at most ``MAX_AUDIO_BYTES``;
-    - its bytes hash to ``expected`` and start with a RIFF/WAVE header."""
+    - its bytes hash to ``expected`` and start with a RIFF/WAVE header.
+
+    The hash is computed on this descriptor (streaming, ``AUDIO_CHUNK`` at a time) unless the
+    stat cache already holds ``expected`` for exactly this identity (dev, inode, size, mtime,
+    ctime), as it does after the snapshot re-validation. So repeated range requests for an
+    unchanged file hash nothing, and memory stays bounded by one chunk."""
     m = AUDIO_PATH.fullmatch(rel or "")
     if m is None or m.group(1) != scene_id or not expected.startswith(m.group(2)):
         raise NarrationError(409, "audio_integrity", "The audio record does not name its file.")
@@ -176,31 +226,39 @@ def read_audio(root: Path, rel: str, expected: str, scene_id: str) -> bytes:
         raise NarrationError(
             409, "audio_integrity", "The audio file is not a regular file.", {"path": rel}
         )
+    audio = VerifiedAudio(fd, 0, ())
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_AUDIO_BYTES:
             raise NarrationError(409, "audio_integrity", "The audio file is too large.")
-        chunks, total = [], 0
-        while chunk := os.read(fd, 1 << 20):
-            total += len(chunk)
-            if total > MAX_AUDIO_BYTES:
-                raise NarrationError(409, "audio_integrity", "The audio file is too large.")
-            chunks.append(chunk)
+        key = stat_key(st)
+        if cache.known(root, rel, key) != expected:
+            h, total = hashlib.sha256(), 0
+            while chunk := os.pread(fd, AUDIO_CHUNK, total):
+                total += len(chunk)
+                if total > MAX_AUDIO_BYTES:
+                    raise NarrationError(409, "audio_integrity", "The audio file is too large.")
+                h.update(chunk)
+            if stat_key(os.fstat(fd)) != key:
+                raise NarrationError(409, "audio_integrity", "The audio file changed.")
+            if h.hexdigest() != expected:
+                raise NarrationError(
+                    409,
+                    "audio_integrity",
+                    "The audio file's bytes do not match its recorded hash.",
+                    {"path": rel},
+                )
+            cache.remember(root, rel, key, expected)
+        if not _wav_ok(os.pread(fd, 12, 0)):
+            raise NarrationError(409, "audio_integrity", "The audio file is not a WAV file.")
     except OSError:
+        audio.close()
         raise NarrationError(409, "audio_integrity", "The audio file cannot be read.") from None
-    finally:
-        os.close(fd)
-    data = b"".join(chunks)
-    if hashlib.sha256(data).hexdigest() != expected:
-        raise NarrationError(
-            409,
-            "audio_integrity",
-            "The audio file's bytes do not match its recorded hash.",
-            {"path": rel},
-        )
-    if not _wav_ok(data[:12]):
-        raise NarrationError(409, "audio_integrity", "The audio file is not a WAV file.")
-    return data
+    except NarrationError:
+        audio.close()
+        raise
+    audio.size, audio.key = st.st_size, key
+    return audio
 
 
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")

@@ -135,7 +135,13 @@ def _voice_record(provider: str, info: dict, root: Path | None, requested: str |
         "notes": "" if info["installed"] else "Download it with piper",
         "synthetic_placeholder": synthetic,
         "model_id": f"fake;{info['id']}" if info["installed"] else None,
-        "model_weights_sha256": WEIGHTS.get(info["id"]) if info["installed"] else None,
+        # FAKE_VOICE_WEIGHTS: the installed model replaced outside the project (it changes the
+        # voice identity, hence the revision, with no project file changed).
+        "model_weights_sha256": (
+            os.environ.get("FAKE_VOICE_WEIGHTS") or WEIGHTS.get(info["id"], "4" * 64)
+        )
+        if info["installed"]
+        else None,
     }
     if root is not None:
         if synthetic:

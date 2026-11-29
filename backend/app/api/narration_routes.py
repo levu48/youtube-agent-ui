@@ -17,7 +17,8 @@ import time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from app import narration as N
 from app.api.routes import _engine_json_error
@@ -34,7 +35,9 @@ from app.state import AppState, get_state
 router = APIRouter(prefix="/api/v1")
 State = Annotated[AppState, Depends(get_state)]
 
-_AUDIO_READS = asyncio.Semaphore(2)  # scene WAVs can be large
+# Concurrent audio verifications (a hash of a whole WAV when its identity is new). Streaming
+# itself is not limited: it holds one chunk, and a paused media download must not block others.
+_AUDIO_READS = asyncio.Semaphore(2)
 _AUDIO_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -142,9 +145,13 @@ def _fixture_refused(s: AppState, provider: object) -> None:
 
 
 async def _precheck(s: AppState, row: ProjectRow, root, expected_revision: str) -> dict:
-    """Refuse before any engine command when the current snapshot (re-validated against the
-    files) has a pending publication or is not at the reviewer's revision."""
-    snap = await _snapshot(s, row, root, fresh=False)
+    """Refuse before any engine command when the engine's state, read now, has a pending
+    publication or is not at the reviewer's revision. Always a fresh ``narration-state`` run,
+    never the kept snapshot: the revision covers the voice model's identity, which lives
+    outside the project and which the kept snapshot's file checks cannot see (an installed
+    voice replaced between page load and the action). The engine checks again under its
+    locks; this run only spares a doomed engine command or job."""
+    snap = await _snapshot(s, row, root, fresh=True)
     if snap.get("recovery_required"):
         raise _recovery_error(snap, "backend")
     if snap.get("revision") != expected_revision:
@@ -266,7 +273,10 @@ async def narration_settings(project_id: str, body: NarrationSettingsRequest, s:
     changes = body.changes()
     _fixture_refused(s, changes.get("provider"))
     with s.jobs.exclusive(row.id):
-        await _precheck(s, row, root, body.expected_revision)
+        snap = await _precheck(s, row, root, body.expected_revision)
+        # A project saved with the fixture engine while fixture providers are refused: the
+        # only settings change allowed is the one that leaves it (to Local).
+        _fixture_refused(s, changes.get("provider") or (snap.get("settings") or {}).get("provider"))
         try:
             res = await s.engine.narration_settings(
                 root, changes, expect_revision=body.expected_revision,
@@ -432,21 +442,28 @@ async def scene_audio(
         )
     async with _AUDIO_READS:
         try:
-            data = await asyncio.to_thread(N.read_audio, root, rec["audio_path"], sha256, scene_id)
+            audio = await asyncio.to_thread(
+                N.open_audio, root, rec["audio_path"], sha256, scene_id, s.narration.stats
+            )
         except N.NarrationError as exc:
             raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
-    headers = {**_AUDIO_HEADERS, "ETag": f'"{sha256}"'}
+    size = audio.size
     try:
-        rng = N.byte_range(request.headers.get("range"), len(data))
+        rng = N.byte_range(request.headers.get("range"), size)
     except N.NarrationError:
+        audio.close()
         return Response(
             status_code=416,
-            headers={"Content-Range": f"bytes */{len(data)}", "Cache-Control": "no-store"},
+            headers={"Content-Range": f"bytes */{size}", "Cache-Control": "no-store"},
         )
-    if rng is None:
-        return Response(content=data, media_type="audio/wav", headers=headers)
-    start, end = rng
-    headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
-    return Response(
-        content=data[start : end + 1], status_code=206, media_type="audio/wav", headers=headers
+    start, end = rng if rng is not None else (0, size - 1)
+    headers = {**_AUDIO_HEADERS, "ETag": f'"{sha256}"', "Content-Length": str(end - start + 1)}
+    if rng is not None:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(
+        audio.chunks(start, end),
+        status_code=206 if rng is not None else 200,
+        media_type="audio/wav",
+        headers=headers,
+        background=BackgroundTask(audio.close),  # also when the stream never started
     )

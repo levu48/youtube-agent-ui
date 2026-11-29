@@ -246,6 +246,30 @@ def test_a_settings_file_naming_fixture_is_refused_without_the_setting(
     assert r.status_code == 403
 
 
+def test_a_fixture_project_can_move_to_local_after_fixture_mode_is_disabled(
+    client, fixture_voice, app, settings
+):
+    """UI27-03: the configuration changes under a project saved with the fixture engine. Every
+    fixture operation is refused (narrate, plan, any settings change that stays on fixture);
+    the one way out, switching to Local, is accepted and written by the engine."""
+    app.state.ctx.settings.allow_fixture_provider = False
+    v = _view(client)
+    assert v["settings"]["provider"] == "fixture" and v["fixture_allowed"] is False
+    assert list(v["voices"]) == ["local"]
+    writes = _writes(settings)
+    r = _set(client, pause_sentence_ms=600)  # still fixture: refused, nothing written
+    assert r.status_code == 403 and r.json()["error"]["code"] == "fixture_not_allowed"
+    r = _set(client, provider="fixture", speed=1.1)
+    assert r.status_code == 403
+    assert _writes(settings) == writes
+    r = _set(client, provider="local", voice="default")
+    assert r.status_code == 200, r.text
+    assert r.json()["narration"]["settings"]["provider"] == "local"
+    assert _writes(settings) == [*writes, "narration-settings"]
+    r = client.post(f"{API}/narration/plan", json={"expected_revision": _rev(client)})
+    assert r.status_code != 403
+
+
 @pytest.mark.parametrize(
     ("mode", "code"),
     [("narration_fail", "tts_failed"), ("narration_superseded", "narration_superseded")],
@@ -263,6 +287,26 @@ def test_progress_lines_reach_the_job_log(client, narrated):
     page = client.get(f"/api/v1/jobs/{narrated['id']}/events/page").json()
     lines = [str(e["data"].get("message", "")) for e in page["events"] if e["type"] == "log"]
     assert any("scene 1/8" in line for line in lines), lines[:5]
+
+
+def test_a_voice_model_replaced_outside_the_project_is_refused_before_the_engine(
+    client, fixture_voice, fake_cli, settings
+):
+    """UI27-02: the revision covers the voice model's identity, which no project file shows.
+    The kept snapshot cannot see it change, so every mutation pre-check reads the engine's
+    state afresh: the stale revision is refused by the backend and no job is started."""
+    rev = _rev(client)
+    client.get(f"{API}/narration/scenes/scene-001/audio?sha256={'0' * 64}")  # keep a snapshot
+    fake_cli.env["FAKE_VOICE_WEIGHTS"] = "9" * 64
+    for path in ("plan", "narrate"):
+        r = client.post(f"{API}/narration/{path}", json={"expected_revision": rev})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "revision_conflict", path
+    r = client.post(
+        f"{API}/narration/settings", json={"expected_revision": rev, "settings": {"speed": 1.1}}
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "revision_conflict"
+    assert _writes(settings) == ["narration-settings"]  # only the fixture's
+    assert not [a for a in _calls(settings) if a[0] == "narrate" and "--dry-run" in a]
 
 
 # --------------------------------------------------------------------------- recovery
@@ -360,21 +404,104 @@ def test_a_symlinked_wav_is_refused(client, narrated, settings, tmp_path):
     wav.unlink()
     wav.symlink_to(outside)
     with pytest.raises(N.NarrationError) as e:
-        N.read_audio(root, rec["audio_path"], rec["audio_sha256"], rec["scene_id"])
+        N.open_audio(root, rec["audio_path"], rec["audio_sha256"], rec["scene_id"], N._StatCache())
     assert e.value.code == "audio_integrity"
 
 
-def test_read_audio_checks_the_path_names_the_scene_and_hash(client, narrated, settings):
+def test_open_audio_checks_the_path_names_the_scene_and_hash(client, narrated, settings):
     from app import narration as N
 
     _url, rec = _audio_url(client)
-    root = _root(settings)
+    root, cache = _root(settings), N._StatCache()
     with pytest.raises(N.NarrationError):
-        N.read_audio(root, rec["audio_path"], rec["audio_sha256"], "scene-999")
+        N.open_audio(root, rec["audio_path"], rec["audio_sha256"], "scene-999", cache)
     with pytest.raises(N.NarrationError):
-        N.read_audio(root, rec["audio_path"], "f" * 64, rec["scene_id"])
+        N.open_audio(root, rec["audio_path"], "f" * 64, rec["scene_id"], cache)
     with pytest.raises(N.NarrationError):
-        N.read_audio(root, "assets/audio/../../etc/passwd", rec["audio_sha256"], rec["scene_id"])
+        N.open_audio(
+            root, "assets/audio/../../etc/passwd", rec["audio_sha256"], rec["scene_id"], cache
+        )
+
+
+def _big_wav(path: Path, size: int) -> str:
+    """A RIFF/WAVE file of ``size`` bytes, written in pieces; returns its SHA-256."""
+    h = hashlib.sha256()
+    with path.open("wb") as f:
+        head = b"RIFF" + (size - 8).to_bytes(4, "little") + b"WAVE"
+        f.write(head)
+        h.update(head)
+        piece = bytes(range(256)) * 4096  # 1 MiB
+        left = size - len(head)
+        while left > 0:
+            b = piece[: min(left, len(piece))]
+            f.write(b)
+            h.update(b)
+            left -= len(b)
+    return h.hexdigest()
+
+
+def test_a_large_wav_is_streamed_in_bounded_chunks_and_hashed_once(tmp_path, monkeypatch):
+    """UI27-04: a 64 MiB WAV. The first open hashes it (streaming); every later open of the
+    unchanged file (each range request) hashes nothing; a range reads only its own bytes, at
+    most one chunk at a time."""
+    from app import narration as N
+
+    size = 64 * 1024 * 1024
+    rel = "assets/audio/scene-001-{}.wav"
+    (tmp_path / "assets/audio").mkdir(parents=True)
+    tmp = tmp_path / "assets/audio/tmp.wav"
+    sha = _big_wav(tmp, size)
+    rel = rel.format(sha[:12])
+    tmp.rename(tmp_path / rel)
+
+    reads: list[int] = []
+    real_pread = N.os.pread
+    monkeypatch.setattr(N.os, "pread", lambda fd, n, off: reads.append(n) or real_pread(fd, n, off))
+    cache = N._StatCache()
+
+    audio = N.open_audio(tmp_path, rel, sha, "scene-001", cache)
+    first = sum(reads)
+    assert first >= size and max(reads) <= N.AUDIO_CHUNK  # one streaming hash pass
+    audio.close()
+
+    for start, end in ((0, 11), (size // 2, size // 2 + 3 * N.AUDIO_CHUNK), (size - 4, size - 1)):
+        reads.clear()
+        audio = N.open_audio(tmp_path, rel, sha, "scene-001", cache)
+        assert sum(reads) == 12  # the RIFF header only: the identity is already verified
+        reads.clear()
+        got = b"".join(audio.chunks(start, end))
+        assert len(got) == end - start + 1 and audio.fd == -1
+        assert sum(reads) == end - start + 1 and max(reads) <= N.AUDIO_CHUNK
+        with (tmp_path / rel).open("rb") as f:
+            f.seek(start)
+            assert got == f.read(end - start + 1)
+
+
+def test_a_wav_written_while_streaming_stops_the_stream(tmp_path):
+    from app import narration as N
+
+    (tmp_path / "assets/audio").mkdir(parents=True)
+    tmp = tmp_path / "assets/audio/tmp.wav"
+    sha = _big_wav(tmp, 3 * N.AUDIO_CHUNK)
+    rel = f"assets/audio/scene-001-{sha[:12]}.wav"
+    tmp.rename(tmp_path / rel)
+    audio = N.open_audio(tmp_path, rel, sha, "scene-001", N._StatCache())
+    stream = audio.chunks(0, audio.size - 1)
+    assert len(next(stream)) == N.AUDIO_CHUNK
+    with (tmp_path / rel).open("r+b") as f:  # same inode, same size: only mtime/ctime change
+        f.seek(N.AUDIO_CHUNK + 10)
+        f.write(b"\0")
+    with pytest.raises(N.NarrationError):
+        next(stream)
+    assert audio.fd == -1
+
+
+def test_full_and_range_responses_are_streamed_with_their_length(client, narrated):
+    url, rec = _audio_url(client)
+    r = client.get(url)
+    assert r.headers["content-length"] == str(len(r.content))
+    r = client.get(url, headers={"Range": "bytes=4-7"})
+    assert r.status_code == 206 and r.headers["content-length"] == "4"
 
 
 def test_an_unchanged_project_is_not_read_again(client, narrated):

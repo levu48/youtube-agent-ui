@@ -116,20 +116,34 @@ class _StatCache:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 return _UNREADABLE
-            key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-            hit = self.entries.get((str(root), rel))
-            if hit and hit[0] == key:
-                return hit[1]
+            key = stat_key(st)
+            hit = self.known(root, rel, key)
+            if hit is not None:
+                return hit
             digest = _hash_fd(fd, limit)
         except OSError:
             return _UNREADABLE
         finally:
             os.close(fd)
+        self.remember(root, rel, key, digest)
+        return digest
+
+    def known(self, root: Path, rel: str, key: tuple) -> str | None:
+        """The digest recorded for ``root/rel`` at exactly this stat identity, if any."""
+        hit = self.entries.get((str(root), rel))
+        return hit[1] if hit and hit[0] == key else None
+
+    def remember(self, root: Path, rel: str, key: tuple, digest: str) -> None:
         self.entries.pop((str(root), rel), None)
         self.entries[(str(root), rel)] = (key, digest)
         while len(self.entries) > MAX_STAT_ENTRIES:
             self.entries.pop(next(iter(self.entries)))
-        return digest
+
+
+def stat_key(st: os.stat_result) -> tuple:
+    """A file's identity for the stat cache: any write changes its size, mtime or ctime (ctime
+    cannot be set back from user space), a replacement changes its inode."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def evidence_sha(cache: _StatCache, root: Path, reference: str) -> str | None:
