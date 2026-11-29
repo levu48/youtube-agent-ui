@@ -386,6 +386,8 @@ A failed narrate job carries the engine code as `error_code`: `tts_failed`, `nar
 
 The hash is computed on the descriptor that serves the bytes, streaming 1 MiB at a time. It is skipped when the backend has already verified the expected hash for exactly this file identity (device, inode, size, mtime, ctime), as it has after the snapshot check. So a range request for an unchanged file hashes nothing and reads only its range. Responses are streamed in chunks of at most 1 MiB, each read with `pread` from the verified descriptor. The file's identity is checked again after each chunk; if the file was written meanwhile, the stream stops, so a client gets a truncated response, never other bytes under the verified hash. At most two verifications run at once; streaming is not limited.
 
+The response owns the descriptor and closes it when its ASGI call ends, however it ends: completion, client disconnect, a failed send, or cancellation. An open still running in its worker thread when the request is cancelled has its result closed when it arrives. An object dropped unclosed is closed when collected. The stat cache records a digest only for an identity that held for the whole hash. A file written while it is hashed is hashed once more, then refused and not cached.
+
 An outdated hash is `409 audio_changed` (with `current_sha256`). A missing or changed file is `409 audio_integrity`. Errors are `no-store`.
 
 **Snapshot freshness.** Before it authorises an audio read, the kept snapshot is checked again:

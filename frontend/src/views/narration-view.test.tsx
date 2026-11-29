@@ -232,6 +232,38 @@ describe("narration studio", () => {
     await waitFor(() => expect(narrated).toBe(2));
   }, 15_000);
 
+  it("shows a job started elsewhere after its own job has finished", async () => {
+    // UI27-R2-03: the backend's active job is preferred over the finished local one.
+    let job = "running";
+    let v = studio({ active_job_id: null });
+    const plan = { revision: REV, would_synthesise: 1, would_reuse: 1, scene_ids: [], plan: [
+      { scene_id: "scene-002", action: "synthesise", reasons: ["pauses"] }] };
+    const { calls: log, user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "GET /jobs/job-1": () => ({ json: { id: "job-1", project_id: "p1", type: "narrate", status: job, events: [] } }),
+      "GET /jobs/job-1/events/page": () => ({ json: { events: [], has_more: false, status: job } }),
+      "GET /jobs/job-9": () => ({ json: { id: "job-9", project_id: "p1", type: "visuals-acquire", status: "running", events: [] } }),
+      "GET /jobs/job-9/events/page": () => ({ json: { events: [], has_more: false, status: "running" } }),
+      "POST /projects/p1/narration/plan": () => ({ json: plan }),
+      "POST /projects/p1/narration/narrate": () => {
+        v = studio({ active_job_id: "job-1" });
+        return { status: 202, json: { job_id: "job-1", project_id: "p1", status: "queued" } };
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: "Narrate…" }));
+    await user.click(await within(await screen.findByRole("dialog")).findByRole("button", { name: "Narrate" }));
+    job = "succeeded";
+    v = studio({ active_job_id: null });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Narrate…" })).toBeEnabled(), { timeout: 6000 });
+
+    // Another job starts outside this page (the CLI-driven UI elsewhere, another tab).
+    v = studio({ active_job_id: "job-9" });
+    await user.click(screen.getByRole("button", { name: "Check narration" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Narrate…" })).toBeDisabled());
+    await waitFor(() => expect(log.some((c) => c.path === "/jobs/job-9")).toBe(true));
+    expect(screen.getAllByText("Narration job")).toHaveLength(1);
+  }, 15_000);
+
   it("lets a fixture project move to Local when fixture voices are not allowed", async () => {
     // UI27-03: the saved fixture engine is shown (disabled), nothing fixture can be saved or
     // narrated, and switching to Local is offered and saved through the engine.

@@ -53,11 +53,12 @@ export function NarrationView() {
   const [planFor, setPlanFor] = useState<string[] | null>(null);
   const failed = useRef(new Set<string>());
   const v = view.data;
-  // The job card shows the job started here (kept after it finishes, for its outcome and
-  // logs) or the engine-side active one. Actions are blocked only while a job actually runs:
+  // The job card shows the backend's active job first (one started elsewhere, by another tab
+  // or after ours finished, is never hidden), else the job started here, kept after it
+  // finishes for its outcome and logs. Actions are blocked only while a job actually runs:
   // the backend's active job, or the job started here until its record is terminal (the job
   // card refetches it on completion). A finished job never keeps the page disabled.
-  const shownJob = jobId ?? v?.active_job_id ?? null;
+  const shownJob = v?.active_job_id ?? jobId ?? null;
   const started = useQuery({ queryKey: qk.job(jobId ?? ""), queryFn: () => api.job(jobId!, 1), enabled: Boolean(jobId) });
   const startedRunning = Boolean(jobId) && !(started.data && isTerminal(started.data.status));
   const running = Boolean(v?.active_job_id) || startedRunning;
