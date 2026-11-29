@@ -349,6 +349,54 @@ Implemented in UI-B against engine `26c608f` (V2a D-123, V2b D-124). With an eng
 - `human_edit_conflict` → `409 human_edit_conflict` with `details.conflicts` (shots the engine did not write; never replaced);
 - `concurrency` → `409 engine_conflict` (the project changed during the command; reload and retry).
 
+## Milestone 5, UI-A: the narration studio (implemented)
+
+Against engine `32b4979` (N1, D-125). With an engine whose `ytagent --help` lacks `narration-state`, `narration-settings` or `voices`, every narration endpoint is refused with `502 engine_unsupported`.
+
+| Method and path | Engine command | Body | Response |
+|---|---|---|---|
+| `GET /projects/{id}/narration` | `narration-state --json`, plus `voices --provider local --json --project-root` (and `--provider fixture` when fixture providers are allowed), cached for 60 s and cleared by any narration write | — | the engine's snapshot (`revision`, scenes, settings, limits, voice, publication, timing, blockers, …) plus `voices {local, fixture?}`, `fixture_allowed`, `active_job_id` |
+| `POST /projects/{id}/narration/settings` | `narration-settings [--provider=…] [--voice=…] [--speed=…] [--pause-…-ms=…] [--loudness=…] --expect-revision=R --json`, while the project is held | `expected_revision`, `settings {provider?, voice?, speed?, pause_sentence_ms?, pause_paragraph_ms?, pause_comma_ms?, pause_semicolon_ms?, target_lufs?}` (strict; the engine's ranges) | `{result {status, settings, previous_revision, revision, refresh_required, warnings}, narration}` (`narration` is null if the studio could not be read again; the write still stands) |
+| `POST /projects/{id}/narration/plan` | `narrate --dry-run --expect-revision=R --json [--scene=…]` (no lock, nothing written) | `expected_revision`, `scene_ids` (0–200) | `{revision, plan [{scene_id, action, reasons}], would_synthesise, would_reuse, scene_ids}` |
+| `POST /projects/{id}/narration/narrate` | `narrate --project-root --expect-revision=R --json [--scene=…]` as job `narrate` | `expected_revision`, `scene_ids` | `202 {job_id}`. The job's message is the engine's counts ("Narration published: N scene(s) generated, M reused") |
+| `GET /projects/{id}/narration/scenes/{scene_id}/audio?sha256=H` | read, verified | — | the published WAV (`audio/wav`), immutable cache headers, `Accept-Ranges: bytes`, `206` for a single range, `416` for an unsatisfiable one |
+
+**Refused before any engine run:**
+- `409 recovery_required` while the current snapshot reports a pending TTS, draft or research publication (reads continue);
+- `409 revision_conflict` when the snapshot is at another revision;
+- `403 fixture_not_allowed` for a fixture provider (in the request or in the project's settings) unless `YTA_ALLOW_FIXTURE_PROVIDER=true`;
+- `409 not_narratable` (narrate) when the engine reports any blocker, with `details.blockers` and `details.first`;
+- `422` for a value outside the engine's ranges or an unknown field.
+
+**Engine refusals:**
+- `revision_mismatch` → `409 revision_conflict`;
+- `recovery_required` → `409`;
+- `audio_modified` → `409` (`details.scenes`; resolved in the CLI only);
+- `g1_not_current`, `voice_not_installed`, `provider_unavailable` and `ffmpeg_missing` → `409` with the engine's message;
+- `narration_superseded` → `409`;
+- `concurrency` → `409 engine_conflict`;
+- `invalid_input` → `422 narration_refused`.
+
+A failed narrate job carries the engine code as `error_code`: `tts_failed`, `narration_superseded`, `audio_modified`, …
+
+**Audio** is served only for a scene whose published record the engine judged intact (`published_file: "ok"`):
+- the path must be the engine's content-addressed `assets/audio/<scene>-<sha12>.wav` naming that scene and hash;
+- every component is opened with `O_NOFOLLOW`; the file must be a regular file of at most 512 MB;
+- the bytes must hash to the expected SHA-256 and start with `RIFF…WAVE`.
+
+An outdated hash is `409 audio_changed` (with `current_sha256`). A missing or changed file is `409 audio_integrity`. Errors are `no-store`.
+
+**Snapshot freshness.** Before it authorises an audio read or a write's pre-checks, the kept snapshot is checked again:
+- every file in `inputs` and `image_inputs`, by SHA-256;
+- every published WAV the engine judged intact, by its recorded SHA-256;
+- every other audio file the engine judged, by filesystem identity.
+
+Any difference runs `narration-state` again, one run per project at a time.
+
+**Never in argv:**
+- `--force`, `--replace-modified`, `--replace-output`, `--storyboard`, `--output`, `--audio-dir`, `--work-dir`, `--reset`;
+- a user-supplied `--voices-dir`. It comes only from the backend setting `YTA_VOICES_DIR`; without it, the engine uses its default folder.
+
 ## Milestone 3 (proposed): research and G2
 
 **Status: proposed, now implemented.** UI-A, UI-B and UI-C implemented the rows above; this table is kept as the original proposal. The endpoints need the engine additions E1–E3 ([milestone-3.md](milestones/milestone-3.md#critical-dependency--engine-capabilities-e1-e2-e3)). The UI never writes engine files: every mutation is one allowlisted engine command, and every mutation carries the `expected_revision` from `GET …/research` (the engine's `research-check --json` `revision`). The common rules match M2: CSRF and origin on mutations, the project held during the call (`409 job_conflict` / `project_busy`), and no absolute paths in responses.

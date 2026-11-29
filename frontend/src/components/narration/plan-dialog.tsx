@@ -64,7 +64,7 @@ export function PlanDialog({
             written yet.
           </DialogDescription>
         </DialogHeader>
-        {plan.isLoading ? <p className="text-sm text-muted">Asking the engine…</p> : null}
+        {plan.isLoading ? <p className="text-sm text-muted-foreground">Asking the engine…</p> : null}
         {err ? (
           <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-danger">
             {err.message}
@@ -83,7 +83,7 @@ export function PlanDialog({
             <div role="region" aria-label="Narration plan" tabIndex={0} className="max-h-72 overflow-auto rounded-lg border">
               <table className="w-full text-left text-sm">
                 <caption className="sr-only">What the engine would do for each scene</caption>
-                <thead className="bg-surface-muted text-xs text-muted">
+                <thead className="bg-surface-muted text-xs text-slate-700">
                   <tr>
                     <th scope="col" className="px-3 py-2">Scene</th>
                     <th scope="col" className="px-3 py-2">Action</th>
@@ -95,7 +95,7 @@ export function PlanDialog({
                     <tr key={item.scene_id} className="border-t">
                       <th scope="row" className="px-3 py-2 font-medium">{item.scene_id}</th>
                       <td className="px-3 py-2">{item.action ? NEXT_ACTION[item.action] : "—"}</td>
-                      <td className="px-3 py-2 text-muted">{item.reasons.map(reasonText).join("; ") || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{item.reasons.map(reasonText).join("; ") || "—"}</td>
                     </tr>
                   ))}
                 </tbody>

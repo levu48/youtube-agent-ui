@@ -115,7 +115,7 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
       <h2 id={`${id}-h`} className="text-base font-semibold">
         Voice and settings
       </h2>
-      <p className="text-sm text-muted">
+      <p className="text-sm text-muted-foreground">
         Saved in the project for the engine; the CLI and <code>resume</code> narrate with the same settings.
         {view.settings_source === "default" ? " The engine's defaults are in use." : null}
       </p>
@@ -154,7 +154,7 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
               </option>
             ))}
           </select>
-          <div id={`${id}-voice-facts`} className="flex flex-wrap items-center gap-2 text-xs text-muted">
+          <div id={`${id}-voice-facts`} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {chosen ? (
               <>
                 <StatusBadge presentation={rightsPresentation(chosen.rights)} prefix="Voice rights" />
@@ -183,7 +183,7 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
                 aria-describedby={`${id}-${key}-help`}
                 onChange={(e) => set(key, (e.target.value === "" ? Number.NaN : Number(e.target.value)) as never)}
               />
-              <p id={`${id}-${key}-help`} className="text-xs text-muted">
+              <p id={`${id}-${key}-help`} className="text-xs text-muted-foreground">
                 {help} Engine range {lo ?? "…"} to {hi ?? "…"}
                 {view.limits[key]?.default !== undefined ? `, default ${view.limits[key]?.default}` : ""}.
               </p>

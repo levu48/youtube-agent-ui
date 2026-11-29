@@ -55,7 +55,7 @@ export function Blockers({ view }: { view: NarrationStudio }) {
         {view.blockers.map((b, i) => (
           <li key={`${b.code}-${i}`} className="rounded-lg border bg-surface-muted p-3">
             <p className="font-medium">{blockerTitle(b.code)}</p>
-            <p className="mt-1 break-words text-muted">{b.message}</p>
+            <p className="mt-1 break-words text-slate-700">{b.message}</p>
           </li>
         ))}
       </ul>
@@ -83,12 +83,12 @@ export function PublicationPanel({ view }: { view: NarrationStudio }) {
         />
       </div>
       {p.stale_reasons?.length ? (
-        <p className="text-sm text-muted">Out of date because {p.stale_reasons.map((r) => PUBLICATION_STALE[r] ?? r).join("; ")}.</p>
+        <p className="text-sm text-muted-foreground">Out of date because {p.stale_reasons.map((r) => PUBLICATION_STALE[r] ?? r).join("; ")}.</p>
       ) : null}
       {!p.eligible && p.ineligible_reasons.length ? (
-        <p className="text-sm text-muted">Not usable because {p.ineligible_reasons.map((r) => INELIGIBLE[r] ?? r).join("; ")}.</p>
+        <p className="text-sm text-muted-foreground">Not usable because {p.ineligible_reasons.map((r) => INELIGIBLE[r] ?? r).join("; ")}.</p>
       ) : null}
-      <p className="text-xs text-muted">{view.publication_note}</p>
+      <p className="text-xs text-muted-foreground">{view.publication_note}</p>
     </section>
   );
 }
@@ -104,19 +104,19 @@ export function TimingPanel({ view }: { view: NarrationStudio }) {
       </h2>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
         <div>
-          <dt className="text-muted">Target</dt>
+          <dt className="text-muted-foreground">Target</dt>
           <dd className="font-medium">{duration(t.target_seconds)}</dd>
         </div>
         <div>
-          <dt className="text-muted">Estimated (script)</dt>
+          <dt className="text-muted-foreground">Estimated (script)</dt>
           <dd className="font-medium">{duration(t.estimated_seconds)}</dd>
         </div>
         <div>
-          <dt className="text-muted">Measured narration</dt>
+          <dt className="text-muted-foreground">Measured narration</dt>
           <dd className="font-medium">{duration(t.measured_narration_seconds)}</dd>
         </div>
         <div>
-          <dt className="text-muted">Allowed range</dt>
+          <dt className="text-muted-foreground">Allowed range</dt>
           <dd className="font-medium">
             {duration(t.acceptable_range_seconds[0])} to {duration(t.acceptable_range_seconds[1])}
           </dd>
@@ -124,9 +124,9 @@ export function TimingPanel({ view }: { view: NarrationStudio }) {
       </dl>
       <StatusBadge presentation={verdictPresentation(t)} prefix="Engine timing verdict" />
       {t.inserted_pause_seconds !== null ? (
-        <p className="text-sm text-muted">Of which {seconds(t.inserted_pause_seconds)} are inserted pauses.</p>
+        <p className="text-sm text-muted-foreground">Of which {seconds(t.inserted_pause_seconds)} are inserted pauses.</p>
       ) : null}
-      <p className="text-xs text-muted">The engine compares {t.basis}.</p>
+      <p className="text-xs text-muted-foreground">The engine compares {t.basis}.</p>
     </section>
   );
 }
@@ -157,9 +157,9 @@ export function VoicePanel({ view }: { view: NarrationStudio }) {
               />
             ) : null}
           </div>
-          <p className="text-sm text-muted">{v.licence}</p>
+          <p className="text-sm text-muted-foreground">{v.licence}</p>
           {v.release && !v.release.ok ? (
-            <p className="text-sm text-muted">
+            <p className="text-sm text-muted-foreground">
               Engine basis: {v.release.basis}.{" "}
               {v.rights === "manual_review"
                 ? "A named person's voice clearance is needed before release (recorded in the CLI for now)."
@@ -167,11 +167,11 @@ export function VoicePanel({ view }: { view: NarrationStudio }) {
             </p>
           ) : null}
           {v.model_weights_sha256 ? (
-            <p className="text-xs break-all text-muted">Model weights SHA-256: {v.model_weights_sha256}</p>
+            <p className="text-xs break-all text-muted-foreground">Model weights SHA-256: {v.model_weights_sha256}</p>
           ) : null}
         </>
       ) : (
-        <p className="text-sm text-muted">{view.voice_problem ?? "No voice can be resolved for this project."}</p>
+        <p className="text-sm text-muted-foreground">{view.voice_problem ?? "No voice can be resolved for this project."}</p>
       )}
     </section>
   );
@@ -181,7 +181,7 @@ function Audio({ projectId, scene, onError }: { projectId: string; scene: Narrat
   const rec = scene.published;
   const url = rec && scene.published_file === "ok" ? sceneAudioUrl(projectId, scene.scene_id, rec.audio_sha256) : null;
   const ref = useRef<HTMLAudioElement>(null);
-  if (!url) return <span className="text-xs text-muted">No playable audio</span>;
+  if (!url) return <span className="text-xs text-muted-foreground">No playable audio</span>;
   return (
     <audio
       ref={ref}
@@ -225,10 +225,10 @@ export function ScenesTable({
                 </h3>
                 <StatusBadge presentation={scenePresentation(s.state)} prefix={`Narration state of ${s.scene_id}`} />
               </div>
-              <p className="line-clamp-3 text-sm whitespace-pre-line text-muted">{s.narration}</p>
+              <p className="line-clamp-3 text-sm whitespace-pre-line text-muted-foreground">{s.narration}</p>
               {s.reasons.length ? (
                 <p className="text-sm">
-                  <span className="text-muted">Why: </span>
+                  <span className="text-muted-foreground">Why: </span>
                   {s.reasons.map(reasonText).join("; ")}
                 </p>
               ) : null}
@@ -241,19 +241,19 @@ export function ScenesTable({
               ) : null}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
                 <div>
-                  <dt className="text-muted">Estimated</dt>
+                  <dt className="text-muted-foreground">Estimated</dt>
                   <dd>{seconds(s.estimated_duration_seconds)}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted">Measured</dt>
+                  <dt className="text-muted-foreground">Measured</dt>
                   <dd>{seconds(rec?.duration_seconds)}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted">Loudness</dt>
+                  <dt className="text-muted-foreground">Loudness</dt>
                   <dd>{rec ? `${rec.integrated_lufs.toFixed(1)} LUFS` : "—"}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted">Next run</dt>
+                  <dt className="text-muted-foreground">Next run</dt>
                   <dd>{s.next ? NEXT_ACTION[s.next] : "—"}</dd>
                 </div>
               </dl>

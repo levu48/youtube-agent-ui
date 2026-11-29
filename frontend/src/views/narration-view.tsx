@@ -119,7 +119,7 @@ export function NarrationView() {
             <Button onClick={() => setPlanFor([])} disabled={Boolean(narrateBlock)} title={narrateBlock ?? undefined}>
               <Mic aria-hidden /> Narrate…
             </Button>
-            {narrateBlock ? <span className="text-sm text-muted">{narrateBlock}</span> : null}
+            {narrateBlock ? <span className="text-sm text-muted-foreground">{narrateBlock}</span> : null}
           </div>
           <div className="grid gap-5 lg:grid-cols-2">
             <PublicationPanel view={v} />

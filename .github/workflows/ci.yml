@@ -117,6 +117,9 @@ jobs:
         working-directory: youtube-agent-ui/frontend
       - run: npx playwright install --with-deps chromium
         working-directory: youtube-agent-ui/frontend
+      # M5: the engine narrates with its offline fixture voice, which needs ffmpeg (D-125).
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       # Verifies the pinned revision, then fails on any skipped or missing real-engine test.
       - name: Real-engine integration and E2E tests (required)
         run: ENGINE_DIR="$GITHUB_WORKSPACE/youtube-agent" youtube-agent-ui/scripts/test-real-engine.sh

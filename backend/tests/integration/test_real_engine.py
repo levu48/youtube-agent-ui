@@ -1184,3 +1184,136 @@ def test_clearance_evidence_lifecycle_with_real_engine(settings):
         assert asset() == (False, "clearance_invalid", {"applied_image_problem"})
         letter.write_bytes(original)  # the very bytes the clearance bound
         assert asset() == (True, None, set())
+
+
+def _cli_json(*args: str) -> dict:
+    out = subprocess.run(
+        ["uv", "run", "--no-sync", "ytagent", *args],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    return json.loads(out.stdout) if out.stdout.strip().startswith("{") else {}
+
+
+def test_narration_studio_with_real_engine(settings):
+    """M5 UI-A on the real engine (D-125, fixture voice, offline): the read-only snapshot and
+    catalogue, settings written by the engine, the dry-run plan, narration as a job with
+    progress lines, every scene current, one pause changed and only the scenes that use it
+    stale, narrating again with the others reused, audio served by scene and hash (an
+    outdated hash refused), and the same state and revision from the CLI, whose ``resume``
+    reuses the browser's narration."""
+    import hashlib
+
+    settings.allow_fixture_provider = True
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root_real / "hcm-demo"
+    with Client(create_app(settings)) as c:
+        assert (
+            c.post("/api/v1/projects", json={**PROJECT, "duration_seconds": 60}).status_code == 201
+        )
+        job_id = c.post(f"{api}/draft-jobs", json={"provider": "fixture"}).json()["job_id"]
+        wait_for(
+            lambda: c.get(f"/api/v1/jobs/{job_id}").json()["status"] == "succeeded", timeout=60
+        )
+        draft = c.get(f"{api}/draft").json()
+        r = c.post(
+            f"{api}/draft/approve",
+            json={
+                "reviewer": "Nguyễn Văn A",
+                "confirm": True,
+                "review_token": draft["review_token"],
+            },
+        )
+        assert r.status_code == 200, r.text
+
+        def job(resp) -> dict:
+            assert resp.status_code == 202, resp.text
+            jid = resp.json()["job_id"]
+            return wait_for(
+                lambda: (
+                    (j := c.get(f"/api/v1/jobs/{jid}").json())["status"] in ("succeeded", "failed")
+                    and j
+                ),
+                timeout=300,
+            )
+
+        view = c.get(f"{api}/narration").json()
+        assert view["scheme"] == "m5-narration-state-1", view
+        assert view["gates"]["g1"]["status"] == "approved"
+        assert {s["state"] for s in view["scenes"]} == {"missing"}
+        assert view["publication"]["status"] == "none" and not view["publication"]["eligible"]
+        local = {v["id"]: v for v in view["voices"]["local"]["voices"]}
+        assert local["vi_VN-vais1000-medium"]["rights"] == "manual_review"
+        assert "fixture" in view["voices"]
+
+        r = c.post(
+            f"{api}/narration/settings",
+            json={"expected_revision": view["revision"], "settings": {"provider": "fixture"}},
+        )
+        assert r.status_code == 200, r.text
+        view = r.json()["narration"]
+        assert view["settings"]["provider"] == "fixture" and view["settings_source"] == "file"
+        assert view["voice"]["id"] == "fixture-vi-low" and view["narratable"], view["blockers"]
+
+        plan = c.post(f"{api}/narration/plan", json={"expected_revision": view["revision"]}).json()
+        n = len(view["scenes"])
+        assert plan["would_synthesise"] == n and plan["would_reuse"] == 0, plan
+
+        done = job(c.post(f"{api}/narration/narrate", json={"expected_revision": view["revision"]}))
+        assert done["status"] == "succeeded", done
+        assert done["message"] == f"Narration published: {n} scene(s) generated, 0 reused"
+        page = c.get(f"/api/v1/jobs/{done['id']}/events/page", params={"limit": 1000}).json()
+        logs = " ".join(e["data"]["message"] for e in page["events"] if e["type"] == "log")
+        assert f"scene 1/{n}" in logs and f"scene {n}/{n}" in logs
+        view = c.get(f"{api}/narration").json()
+        assert {s["state"] for s in view["scenes"]} == {"current"}
+        assert view["publication"]["status"] == "current" and view["publication"]["eligible"]
+        assert view["timing"]["measured_narration_seconds"] is not None
+
+        # One pause: only the scenes whose text uses it become stale (D-116).
+        r = c.post(
+            f"{api}/narration/settings",
+            json={"expected_revision": view["revision"], "settings": {"pause_comma_ms": 400}},
+        )
+        assert r.status_code == 200, r.text
+        view = r.json()["narration"]
+        uses = {s["scene_id"] for s in view["scenes"]
+                if "comma" in ((s["pause_plan"] or {}).get("boundaries") or [])}  # fmt: skip
+        stale = {s["scene_id"] for s in view["scenes"] if s["state"] == "stale"}
+        assert stale == uses, (stale, uses)
+        assert all(s["reasons"] == ["pauses"] for s in view["scenes"] if s["state"] == "stale")
+        done = job(c.post(f"{api}/narration/narrate", json={"expected_revision": view["revision"]}))
+        assert done["status"] == "succeeded", done
+        assert done["message"] == (
+            f"Narration published: {len(uses)} scene(s) generated, {n - len(uses)} reused"
+        )
+        view = c.get(f"{api}/narration").json()
+        assert {s["state"] for s in view["scenes"]} == {"current"}
+
+        # Audio by scene and hash, verified on the bytes served; an outdated hash is refused.
+        sc = view["scenes"][0]
+        rec = sc["published"]
+        url = f"{api}/narration/scenes/{sc['scene_id']}/audio?sha256={rec['audio_sha256']}"
+        a = c.get(url)
+        assert a.status_code == 200 and a.content[:4] == b"RIFF"
+        assert hashlib.sha256(a.content).hexdigest() == rec["audio_sha256"]
+        assert c.get(url, headers={"Range": "bytes=0-43"}).status_code == 206
+        old = c.get(f"{api}/narration/scenes/{sc['scene_id']}/audio?sha256={'0' * 64}")
+        assert old.status_code == 409 and old.json()["error"]["code"] == "audio_changed"
+
+        # The CLI reports the same state, and resume (provider from the settings) reuses it.
+        cli = _cli_json("narration-state", f"--project-root={root}", "--json")
+        assert cli["revision"] == view["revision"]
+        assert {s["state"] for s in cli["scenes"]} == {"current"}
+        subprocess.run(
+            ["uv", "run", "--no-sync", "ytagent", "resume", f"--project-root={root}",
+             "--through", "narration", "--mode", "preview"],
+            cwd=REPO, capture_output=True, text=True, timeout=300, check=True,
+        )  # fmt: skip
+        after = c.get(f"{api}/narration").json()
+        assert {s["state"] for s in after["scenes"]} == {"current"}
+        assert after["publication"]["status"] == "current"

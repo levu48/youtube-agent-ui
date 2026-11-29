@@ -448,3 +448,24 @@ def test_voices_dir_comes_from_configuration_only(tmp_path):
 def test_scene_ids_are_validated(tmp_path, sid):
     with pytest.raises(commands.ArgumentError):
         commands.narrate_args(tmp_path.resolve(), expect_revision="a" * 64, scene_ids=[sid])
+
+
+def test_ffmpeg_is_passed_to_the_engine_as_absolute_paths(tmp_path):
+    """The engine runs with a minimal PATH; the backend resolves ffmpeg and ffprobe from its
+    own environment and passes FFMPEG_PATH / FFPROBE_PATH (the engine honours both)."""
+    from app.engine.runner import media_tools
+
+    bin_dir = tmp_path / "homebrew-bin"
+    bin_dir.mkdir()
+    for name in ("ffmpeg", "ffprobe"):
+        exe = bin_dir / name
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+    found = media_tools({"PATH": str(bin_dir)})
+    assert found == {
+        "FFMPEG_PATH": str(bin_dir / "ffmpeg"),
+        "FFPROBE_PATH": str(bin_dir / "ffprobe"),
+    }
+    explicit = media_tools({"PATH": "", "FFMPEG_PATH": str(bin_dir / "ffmpeg")})
+    assert explicit == {"FFMPEG_PATH": str(bin_dir / "ffmpeg")}  # ffprobe not found: left out
+    assert media_tools({"PATH": str(tmp_path / "nothing"), "FFMPEG_PATH": "relative/ffmpeg"}) == {}
