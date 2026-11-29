@@ -1047,7 +1047,9 @@ test("narration: settings, the engine's dry-run plan, narrate with live logs, li
   await page.goto(`/projects/${slug}/narration`);
   await expect(page.getByRole("heading", { level: 1, name: "Narration" })).toBeVisible();
   const scenes = page.getByRole("heading", { name: "Scenes" }).locator("xpath=..");
-  await expect(scenes.getByText("Not narrated").first()).toBeVisible({ timeout: 30_000 });
+  // The default local voice: "Cannot be judged" where no Piper voice is installed (CI), else
+  // "Not narrated"; never narrated either way.
+  await expect(scenes.getByText(/^(Not narrated|Cannot be judged)$/).first()).toBeVisible({ timeout: 30_000 });
 
   // Settings through the engine: the fixture voice (test tones) and a sentence pause.
   await page.getByLabel("Voice engine").selectOption("fixture");
@@ -1055,6 +1057,7 @@ test("narration: settings, the engine's dry-run plan, narrate with live logs, li
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByText("Narration settings saved")).toBeVisible();
   await expect(page.getByLabel("Pause after a sentence (ms)")).toHaveValue("500");
+  await expect(scenes.getByText("Not narrated").first()).toBeVisible();
 
   // The engine's dry run, then narration as a job with its progress lines.
   await page.getByRole("button", { name: "Narrate…" }).click();
