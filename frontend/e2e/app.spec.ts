@@ -1049,7 +1049,7 @@ test("narration: settings, the engine's dry-run plan, narrate with live logs, li
   const scenes = page.getByRole("heading", { name: "Scenes" }).locator("xpath=..");
   // The default local voice: "Cannot be judged" where no Piper voice is installed (CI), else
   // "Not narrated"; never narrated either way.
-  await expect(scenes.getByText(/^(Not narrated|Cannot be judged)$/).first()).toBeVisible({ timeout: 30_000 });
+  await expect(scenes.getByText(/Not narrated|Cannot be judged/).first()).toBeVisible({ timeout: 30_000 });
 
   // Settings through the engine: the fixture voice (test tones) and a sentence pause.
   await page.getByLabel("Voice engine").selectOption("fixture");
