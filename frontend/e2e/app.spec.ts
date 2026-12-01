@@ -107,6 +107,43 @@ async function axeVisuals(page: Page) {
   await expect(clr).toBeHidden();
 }
 
+const NA11Y = "narration-a11y";
+
+/** A fixture-drafted, G1-approved project for narration, set up through the API: fixture
+ * (test-tone) voice settings written by the engine, then (optionally) narrated once. */
+async function narrationProject(page: Page, slug: string, narrate: boolean) {
+  const p = `/projects/${slug}`;
+  if ((await page.request.get(`/api/v1${p}`)).ok()) return;
+  const api = await backend(page);
+  await api.post("/projects", { slug, idea: "Hồ Chí Minh đọc Tuyên ngôn Độc lập", language: "vi", duration_seconds: 60 });
+  await api.job(`${p}/draft-jobs`, { provider: "fixture" });
+  const { review_token } = await api.get(`${p}/draft`);
+  await api.post(`${p}/draft/approve`, { reviewer: "Nguyễn Văn A", confirm: true, review_token });
+  if (!narrate) return;
+  const set = await api.post(`${p}/narration/settings`, {
+    expected_revision: (await api.get(`${p}/narration`)).revision,
+    settings: { provider: "fixture" },
+  });
+  await api.job(`${p}/narration/narrate`, { expected_revision: set.narration.revision, scene_ids: [] });
+}
+
+/** WCAG 2.2 AA on the narration studio at the current viewport, and on its dry-run plan
+ * dialog (opened and closed without narrating), on the scans' own project. */
+async function axeNarration(page: Page) {
+  await narrationProject(page, NA11Y, true);
+  await page.goto(`/projects/${NA11Y}/narration`);
+  await expect(page.getByRole("heading", { level: 1, name: "Narration" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Scenes" })).toBeVisible({ timeout: 30_000 });
+  await axe(page);
+  await page.getByRole("button", { name: "Narrate…" }).click();
+  const dlg = page.getByRole("dialog", { name: "Narrate the approved draft" });
+  await expect(dlg.getByText(/scene\(s\) to synthesise/)).toBeVisible({ timeout: 30_000 });
+  await settled(dlg);
+  await axe(page);
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+}
+
 async function settled(dialog: Locator) {
   // Scan a dialog only after its open animation, not a half-faded frame.
   await expect(dialog).toBeVisible();
@@ -958,7 +995,8 @@ for (const [name, width, height] of [
   test(`responsive layout at ${name} (${width}px)`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await visualsA11yProject(page); // its own project: no dependency on other tests
-    for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`]) {
+    await narrationProject(page, NA11Y, true);
+    for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`, `/projects/${NA11Y}/narration`]) {
       await page.goto(path);
       await expect(page.locator("h1").first()).toBeVisible();
       await page.waitForLoadState("networkidle");
@@ -967,6 +1005,8 @@ for (const [name, width, height] of [
     // The visuals gallery and forms at this width (desktop is covered by the journey itself).
     if (width < 1440) {
       await axeVisuals(page);
+      await noHorizontalOverflow(page);
+      await axeNarration(page);
       await noHorizontalOverflow(page);
     }
     if (width < 1024) {
@@ -982,7 +1022,8 @@ test("200% zoom and reduced motion keep core flows usable", async ({ page }) => 
   // 200% zoom of a 1280px window is equivalent to a 640px CSS viewport.
   await page.setViewportSize({ width: 640, height: 450 });
   await visualsA11yProject(page);
-  for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`]) {
+  await narrationProject(page, NA11Y, true);
+  for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`, `/projects/${NA11Y}/narration`]) {
     await page.goto(path);
     await expect(page.locator("h1").first()).toBeVisible();
     await page.waitForLoadState("networkidle");
@@ -990,9 +1031,78 @@ test("200% zoom and reduced motion keep core flows usable", async ({ page }) => 
   }
   await axeVisuals(page); // 200% zoom with reduced motion
   await noHorizontalOverflow(page);
+  await axeNarration(page);
+  await noHorizontalOverflow(page);
   const duration = await page.evaluate(() => {
     const el = document.querySelector(".animate-spin, [class*='animate']");
     return el ? getComputedStyle(el).animationDuration : "0s";
   });
   expect(["0s", "1e-05s", "0.00001s"]).toContain(duration);
+});
+
+test("narration: settings, the engine's dry-run plan, narrate with live logs, listen by hash", async ({ page }) => {
+  test.setTimeout(240_000);
+  const slug = "narration-journey";
+  await narrationProject(page, slug, false);
+  await page.goto(`/projects/${slug}/narration`);
+  await expect(page.getByRole("heading", { level: 1, name: "Narration" })).toBeVisible();
+  const scenes = page.getByRole("heading", { name: "Scenes" }).locator("xpath=..");
+  // The default local voice: "Cannot be judged" where no Piper voice is installed (CI), else
+  // "Not narrated"; never narrated either way.
+  await expect(scenes.getByText(/Not narrated|Cannot be judged/).first()).toBeVisible({ timeout: 30_000 });
+
+  // Settings through the engine: the fixture voice (test tones) and a sentence pause.
+  await page.getByLabel("Voice engine").selectOption("fixture");
+  await page.getByLabel("Pause after a sentence (ms)").fill("500");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Narration settings saved")).toBeVisible();
+  await expect(page.getByLabel("Pause after a sentence (ms)")).toHaveValue("500");
+  await expect(scenes.getByText("Not narrated").first()).toBeVisible();
+
+  // The engine's dry run, then narration as a job with its progress lines.
+  await page.getByRole("button", { name: "Narrate…" }).click();
+  const dlg = page.getByRole("dialog", { name: "Narrate the approved draft" });
+  await expect(dlg.getByText(/scene\(s\) to synthesise/)).toBeVisible({ timeout: 30_000 });
+  await expect(dlg.getByRole("region", { name: "Narration plan" })).toContainText("Synthesise");
+  await dlg.getByRole("button", { name: "Narrate" }).click();
+  await expect(page.getByRole("log")).toContainText("scene 1/", { timeout: 90_000 });
+  await expect(page.getByText("Job status: Succeeded").first()).toBeAttached({ timeout: 120_000 });
+  await expect(page.getByText(/Narration published: \d+ scene\(s\) generated/).first()).toBeVisible();
+
+  // Every scene current, the publication current, and the audio served by its hash.
+  await page.getByRole("button", { name: "Check narration" }).click();
+  await expect(scenes.getByText("Not narrated")).toHaveCount(0, { timeout: 30_000 });
+  await expect(scenes.getByText("Current").first()).toBeVisible();
+  const pub = page.getByRole("heading", { name: "Published narration" }).locator("xpath=..");
+  await expect(pub.getByText("Published narration is up to date")).toBeVisible();
+  await expect(pub.getByText("Usable as the approved draft's narration")).toBeVisible();
+  const audio = page.getByLabel("Published narration of scene-001");
+  const src = await audio.getAttribute("src");
+  expect(src).toMatch(/\/narration\/scenes\/scene-001\/audio\?sha256=[0-9a-f]{64}$/);
+  expect(await audio.evaluate((a: HTMLAudioElement) => a.autoplay)).toBe(false);
+  const wav = await page.request.get(src!);
+  expect(wav.status()).toBe(200);
+  const bytes = await wav.body();
+  expect(bytes.subarray(0, 4).toString("latin1")).toBe("RIFF");
+  expect(bytes.subarray(8, 12).toString("latin1")).toBe("WAVE");
+  const outdated = await page.request.get(src!.replace(/sha256=[0-9a-f]{64}/, `sha256=${"0".repeat(64)}`));
+  expect(outdated.status()).toBe(409);
+  expect((await outdated.json()).error.code).toBe("audio_changed");
+
+  // UI27-01: the finished job no longer blocks anything. In the same mounted page, change a
+  // setting and narrate again; the scenes it affects are synthesised again.
+  await expect(page.getByRole("button", { name: "Narrate…" })).toBeEnabled();
+  await page.getByLabel("Pause after a sentence (ms)").fill("600");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByLabel("Pause after a sentence (ms)")).toHaveValue("600");
+  await expect(scenes.getByText("Out of date").first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Narrate…" }).click();
+  const again = page.getByRole("dialog", { name: "Narrate the approved draft" });
+  await expect(again.getByRole("region", { name: "Narration plan" })).toContainText("Synthesise", { timeout: 30_000 });
+  await again.getByRole("button", { name: "Narrate" }).click();
+  await expect(page.getByRole("log")).toContainText("scene 1/", { timeout: 90_000 });
+  await expect(page.getByText(/Narration published: [1-9]\d* scene\(s\) generated/).first()).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByRole("button", { name: "Narrate…" })).toBeEnabled({ timeout: 30_000 });
+  await expect(page.getByLabel("Speed (×)")).toBeEnabled();
+  await axe(page);
 });

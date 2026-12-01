@@ -929,7 +929,24 @@ export const api = {
     post<{ result: VisualsApplyResult; visuals: VisualsView }>(`/projects/${encodeURIComponent(id)}/visuals/apply`, body),
   eventsUrl: (id: string, after: number) =>
     `${BASE}/jobs/${encodeURIComponent(id)}/events?after=${after}`,
+  // M5 UI-A: the narration studio (engine D-125)
+  narrationStudio: (id: string) => request<NarrationStudio>(`/projects/${encodeURIComponent(id)}/narration`),
+  narrationSettings: (id: string, body: { expected_revision: string; settings: NarrationSettingChanges }) =>
+    post<{ result: NarrationSettingsResult; narration: NarrationStudio | null }>(
+      `/projects/${encodeURIComponent(id)}/narration/settings`,
+      body,
+    ),
+  narrationPlan: (id: string, body: { expected_revision: string; scene_ids: string[] }) =>
+    post<NarrationPlan>(`/projects/${encodeURIComponent(id)}/narration/plan`, body),
+  narrate: (id: string, body: { expected_revision: string; scene_ids: string[] }) =>
+    post<JobStarted>(`/projects/${encodeURIComponent(id)}/narration/narrate`, body),
 };
+
+/** A scene's published audio, by scene ID and the content hash of its WAV (never a path). */
+export function sceneAudioUrl(projectId: string, sceneId: string, sha256: string | null | undefined): string | null {
+  if (!sha256) return null;
+  return `${BASE}/projects/${encodeURIComponent(projectId)}/narration/scenes/${encodeURIComponent(sceneId)}/audio?sha256=${sha256}`;
+}
 
 /** A candidate's image, addressed by engine ID and its content hash (never a path). */
 export function candidateImageUrl(projectId: string, c: { id: string; sha256: string | null }): string | null {
@@ -945,6 +962,172 @@ export function assetImageUrl(projectId: string, a: { asset_id: string; sha256: 
 
 export function isTerminal(status: JobStatus): boolean {
   return TERMINAL_JOB_STATUSES.includes(status);
+}
+
+// ---------------------------------------------------------------------- narration (M5 UI-A)
+
+export type NarrationSceneState = "current" | "stale" | "missing" | "modified" | "unknown" | "invalid";
+
+export interface NarrationRecord {
+  audio_path: string;
+  audio_sha256: string;
+  duration_seconds: number;
+  integrated_lufs: number;
+  true_peak_dbtp: number;
+  inserted_pause_seconds?: number;
+  voice_id: string;
+  speed: number;
+  provider: string;
+  synthetic_placeholder?: boolean;
+  [k: string]: unknown;
+}
+
+export interface NarrationScene {
+  scene_id: string;
+  index: number;
+  narration: string;
+  characters: number;
+  estimated_duration_seconds: number | null;
+  problems: string[];
+  state: NarrationSceneState;
+  reasons: string[];
+  next: "reuse" | "synthesise" | "blocked" | null;
+  cached_audio_path: string | null;
+  pause_plan: { segments: number; boundaries: string[]; inserted_pause_seconds: number } | null;
+  published: NarrationRecord | null;
+  published_file: "ok" | "missing" | "modified" | null;
+}
+
+export interface NarrationSettings {
+  provider: "local" | "fixture";
+  voice: string;
+  speed: number;
+  pause_sentence_ms: number;
+  pause_paragraph_ms: number;
+  pause_comma_ms: number;
+  pause_semicolon_ms: number;
+  target_lufs: number;
+}
+
+export type NarrationSettingChanges = Partial<NarrationSettings>;
+
+export interface NarrationLimit {
+  range?: [number | null, number | null];
+  default?: number | string;
+  choices?: string[];
+}
+
+export interface VoiceRelease {
+  basis: string;
+  ok: boolean;
+  findings: { code: string; detail?: string; [k: string]: unknown }[];
+}
+
+export interface CatalogVoice {
+  id: string;
+  provider: string;
+  language: string;
+  locale: string;
+  description: string;
+  default: boolean;
+  installed: boolean;
+  rights: string;
+  licence: string;
+  attribution: string | null;
+  notes: string;
+  synthetic_placeholder: boolean;
+  model_id: string | null;
+  model_weights_sha256: string | null;
+  release?: VoiceRelease;
+  requested?: string;
+}
+
+export interface VoiceCatalog {
+  provider: string;
+  speed_range?: [number, number];
+  provider_problem?: string | null;
+  synthetic_placeholder?: boolean;
+  voices: CatalogVoice[];
+  error?: string;
+}
+
+export interface NarrationPublication {
+  status: "none" | "current" | "stale" | "output_changed";
+  stale_reasons?: string[];
+  audio_current?: boolean;
+  source_current?: boolean;
+  eligible: boolean;
+  ineligible_reasons: string[];
+  run_id?: string;
+  published_at?: string;
+}
+
+export interface NarrationTiming {
+  target_seconds: number;
+  acceptable_range_seconds: [number, number];
+  soft_range_seconds: [number, number];
+  estimated_seconds: number;
+  measured_narration_seconds: number | null;
+  published_narration_seconds: number | null;
+  inserted_pause_seconds: number | null;
+  narration_verdict: "within_soft_range" | "within_range" | "out_of_range" | null;
+  basis: string;
+  profile?: string;
+}
+
+export interface NarrationBlocker {
+  code: string;
+  message: string;
+  scenes?: string[];
+}
+
+export interface NarrationStudio {
+  scheme: string;
+  revision: string;
+  recovery_required: boolean;
+  tts_pending: string[];
+  language: string | null;
+  gates: { g1: { status: string; findings: { code: string; detail?: string }[] } };
+  settings: NarrationSettings | null;
+  settings_source: "file" | "default" | "invalid";
+  settings_problem: string | null;
+  limits: Record<string, NarrationLimit>;
+  provider: { name: string; ready: boolean; problem: string | null; synthetic_placeholder: boolean } | null;
+  voice: CatalogVoice | null;
+  voice_problem: string | null;
+  tools: { ffmpeg: boolean; problem: string | null };
+  scenes: NarrationScene[];
+  publication: NarrationPublication;
+  timing: NarrationTiming | null;
+  narratable: boolean;
+  blockers: NarrationBlocker[];
+  publication_note: string;
+  voices: Record<string, VoiceCatalog>;
+  fixture_allowed: boolean;
+  active_job_id: string | null;
+}
+
+export interface NarrationSettingsResult {
+  status: "written" | "already_current" | string;
+  settings: NarrationSettings | null;
+  previous_revision: string | null;
+  revision: string | null;
+  refresh_required: boolean;
+  warnings: string[];
+}
+
+export interface NarrationPlanItem {
+  scene_id: string;
+  action: "reuse" | "synthesise" | null;
+  reasons: string[];
+}
+
+export interface NarrationPlan {
+  revision: string | null;
+  plan: NarrationPlanItem[];
+  would_synthesise: number;
+  would_reuse: number;
+  scene_ids: string[];
 }
 
 // ---------------------------------------------------------------------- visuals (M4 UI-A)

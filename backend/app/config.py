@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     # "wikimedia", or "fixture" (offline placeholder images) together with
     # allow_fixture_provider, for tests and demos.
     visuals_search_provider: str = "wikimedia"
+    # Narration (M5): Piper voice models are read from the engine's default folder
+    # (~/.cache/youtube-agent/piper, or the engine's YTA_PIPER_VOICES_DIR) unless this names
+    # another one. Backend configuration only: never a request field. Nothing is downloaded.
+    voices_dir: Path | None = None
     read_timeout_seconds: float = 60.0
     cancel_grace_seconds: float = 10.0
 
@@ -82,6 +86,16 @@ class Settings(BaseSettings):
         v = _expand(v)
         if not v.is_absolute():
             raise ValueError("YTA_UV_PATH must be an absolute path")
+        return v
+
+    @field_validator("voices_dir", mode="after")
+    @classmethod
+    def _voices_absolute(cls, v: Path | None) -> Path | None:
+        if v is None:
+            return None
+        v = _expand(v)
+        if not v.is_absolute():
+            raise ValueError("YTA_VOICES_DIR must be an absolute path")
         return v
 
     @field_validator("ollama_base_url")

@@ -57,6 +57,10 @@ class EngineOp(StrEnum):
     VISUALS_IMPORT = "visuals-import"
     VISUALS_EDIT = "visuals-edit"
     VISUALS_APPLY = "visuals-apply"
+    NARRATION_STATE = "narration-state"
+    NARRATION_SETTINGS = "narration-settings"
+    NARRATE = "narrate"
+    VOICES = "voices"
 
 
 class ArgumentError(ValueError):
@@ -603,6 +607,110 @@ def visuals_apply_args(root: Path, *, expect_revision: str, reviewer: str) -> li
     ]
 
 
+# ---------------------------------------------------------------------- narration (M5, D-125)
+
+TTS_PROVIDERS = ("local", "fixture")
+VOICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+# narration-settings options: name -> (flag, kind, low, high). Ranges are the engine's
+# (NarrationSettings and the providers' speed range); the engine validates them again.
+NARRATION_SETTING_FLAGS = {
+    "speed": ("--speed", float, 0.5, 2.0),
+    "pause_sentence_ms": ("--pause-sentence-ms", int, 0, 3000),
+    "pause_paragraph_ms": ("--pause-paragraph-ms", int, 0, 5000),
+    "pause_comma_ms": ("--pause-comma-ms", int, 0, 3000),
+    "pause_semicolon_ms": ("--pause-semicolon-ms", int, 0, 3000),
+    "target_lufs": ("--loudness", float, -40.0, -5.0),
+}
+MAX_NARRATE_SCENES = 200
+
+
+def _voices_dir(voices_dir: Path | None) -> list[str]:
+    """``--voices-dir`` from backend configuration only, never from a request."""
+    if voices_dir is None:
+        return []
+    if not isinstance(voices_dir, Path) or not voices_dir.is_absolute():
+        raise ArgumentError("the voices directory must be an absolute path")
+    return [f"--voices-dir={voices_dir}"]
+
+
+def narration_state_args(root: Path, *, voices_dir: Path | None = None) -> list[str]:
+    """The engine's read-only narration snapshot (D-125): writes nothing, takes no lock."""
+    return [EngineOp.NARRATION_STATE.value, _root(root), *_voices_dir(voices_dir), "--json"]
+
+
+def voices_args(
+    provider: str, *, root: Path | None = None, voices_dir: Path | None = None
+) -> list[str]:
+    """The provider's fixed voice catalogue; downloads nothing, loads no model."""
+    if provider not in TTS_PROVIDERS:
+        raise ArgumentError("provider must be local or fixture")
+    argv = [EngineOp.VOICES.value, f"--provider={provider}", *_voices_dir(voices_dir), "--json"]
+    if root is not None:
+        argv.insert(2, _root(root))
+    return argv
+
+
+def narration_settings_args(
+    root: Path,
+    changes: dict[str, object],
+    *,
+    expect_revision: str,
+    voices_dir: Path | None = None,
+) -> list[str]:
+    """``narration-settings``: the project's voice, speed, pauses and loudness (decision 4).
+    Provider ``local`` or ``fixture``; a voice id from the catalogue or ``default``."""
+    argv = [EngineOp.NARRATION_SETTINGS.value, _root(root)]
+    if not changes:
+        raise ArgumentError("no narration setting to change")
+    for name, value in changes.items():
+        if name == "provider":
+            if value not in TTS_PROVIDERS:
+                raise ArgumentError("provider must be local or fixture")
+            argv.append(f"--provider={value}")
+        elif name == "voice":
+            if not isinstance(value, str) or not VOICE_ID_RE.fullmatch(value):
+                raise ArgumentError("voice must be a voice id or 'default'")
+            argv.append(f"--voice={value}")
+        elif name in NARRATION_SETTING_FLAGS:
+            flag, kind, lo, hi = NARRATION_SETTING_FLAGS[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ArgumentError(f"{name} must be a number")
+            if kind is int and (not isinstance(value, int) and not float(value).is_integer()):
+                raise ArgumentError(f"{name} must be a whole number")
+            num = kind(value)
+            if not lo <= num <= hi:
+                raise ArgumentError(f"{name} must be between {lo:g} and {hi:g}")
+            argv.append(f"{flag}={num}")
+        else:
+            raise ArgumentError(f"unknown narration setting: {name}")
+    return [*argv, *_voices_dir(voices_dir), _revision(expect_revision), "--json"]
+
+
+def narrate_args(
+    root: Path,
+    *,
+    expect_revision: str,
+    scene_ids: list[str] | tuple[str, ...] = (),
+    dry_run: bool = False,
+    voices_dir: Path | None = None,
+) -> list[str]:
+    """``narrate --project-root`` (project mode, D-125): the approved draft's narration
+    source with the project's settings. ``--scene`` regenerates those scenes (every other
+    stale scene is narrated too). Never ``--force``, ``--replace-modified``,
+    ``--replace-output``, ``--audio-dir``, ``--work-dir`` or ``--storyboard`` (decision 6)."""
+    ids = list(dict.fromkeys(scene_ids))
+    if len(ids) > MAX_NARRATE_SCENES:
+        raise ArgumentError(f"at most {MAX_NARRATE_SCENES} scenes")
+    for sid in ids:
+        if not isinstance(sid, str) or not SCENE_ID_RE.fullmatch(sid):
+            raise ArgumentError("not a scene id")
+    argv = [EngineOp.NARRATE.value, _root(root), _revision(expect_revision), "--json"]
+    argv += [f"--scene={sid}" for sid in ids]
+    if dry_run:
+        argv.append("--dry-run")
+    return [*argv, *_voices_dir(voices_dir)]
+
+
 ALLOWED_SUBCOMMANDS = frozenset(op.value for op in EngineOp if op is not EngineOp.VERSION)
 FORBIDDEN_FLAGS = (
     "--force",
@@ -616,6 +724,13 @@ FORBIDDEN_FLAGS = (
     "--max-generated",
     "--file",
     "--section",
+    # narration (M5, decision 6): never from the browser
+    "--replace-modified",
+    "--storyboard",
+    "--output",
+    "--audio-dir",
+    "--work-dir",
+    "--reset",
 )
 # Flags whose value is fixed in this UI: no generation provider, ever.
 FIXED_VALUES = {"--image-provider": "none"}

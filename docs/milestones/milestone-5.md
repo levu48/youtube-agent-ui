@@ -1,6 +1,9 @@
 # Milestone 5 — Narration studio: voices, pauses, per-scene preview, timing
 
-**Status:** specification (UI-0), drafted 2026-11-28. **All seven owner decisions were approved by the owner on 2026-11-28, as proposed.** The engine needs prerequisite PRs N1 and N2 before the UI can drive this stage.
+**Status:** specification (UI-0), drafted 2026-11-28. **All seven owner decisions were approved by the owner on 2026-11-28, as proposed.**
+- **N1 is merged:** engine PR #19 (D-125), merge commit `32b4979`, after three review-correction rounds. `ENGINE_REF` pins it (UI PR #26). Its contract is recorded in `docs/engine-compatibility.md`.
+- **UI-A is implemented** (this branch; draft PR, not merged): the studio on N1.
+- **N2 (single-scene preview, voice clearance) and UI-B are next.**
 - The baseline below was surveyed read-only at the pinned engine `26c608f`. The fixture provider was run in a throwaway folder. The local Piper voice was not exercised, because the `local-tts` extra is not installed in the survey environment.
 - Numbering: UI M5 is about the engine's narration, which is its Milestone 2 (TTS, D-116 pauses) and the narration stage of its Milestone 6. The engine's own "Milestone 5" is research, which is UI M3.
 
@@ -90,8 +93,8 @@ Nothing here renders video or releases anything (M6).
 | PR | Repository | Depends on | Content |
 |---|---|---|---|
 | UI-0 | UI | none | this specification and the roadmap update |
-| N1 | engine | UI-0 approved | the narration CLI contract above, with engine tests |
-| UI-A | UI | N1 | a read-only narration studio (`narration-state`, voices and rights); the settings form; narrate as a job, with a dry-run confirmation and live logs; per-scene table and timing; hash-addressed audio playback; the recovery banner; `ENGINE_REF` bump |
+| N1 (**merged**, engine PR #19, `32b4979`) | engine | UI-0 approved | the narration CLI contract above, with engine tests |
+| UI-A (**implemented**) | UI | N1 | a read-only narration studio (`narration-state`, voices and rights); the settings form; narrate as a job, with a dry-run confirmation and live logs; per-scene table and timing; hash-addressed audio playback; the recovery banner; `ENGINE_REF` bump |
 | N2 | engine | N1 | preview and voice clearance |
 | UI-B | UI | N2 | single-scene preview playback; the voice clearance dialog bound to the weights hash, with history and revocation; the real-engine test |
 
@@ -156,6 +159,23 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - Pronunciation overrides for `narrate` (`narrate-text` has them; a later milestone may add them).
 - Paid or network TTS providers.
 - Editing audio in the browser. Replacing hand-modified audio.
+
+## UI-A as implemented (against `32b4979`)
+- **Route** `/projects/[projectId]/narration`. The sidebar's **Narration** entry and the project page link to it.
+- **Layout and actions:**
+  - the engine's blockers;
+  - **Narrate…**, which shows the engine's whole dry-run plan before anything runs;
+  - the publication, shown two ways: freshness (`status`, `stale_reasons`) and, separately, eligibility (`eligible`);
+  - timing, with the engine's verdict only;
+  - the settings form, with the engine's ranges;
+  - voice rights and the release basis;
+  - one card per scene: the engine's state and reasons, estimated and measured seconds, loudness, the published audio (labelled, `preload="none"`, no autoplay), and **Regenerate this scene** (`--scene`; the plan shows every other scene that run narrates too).
+- **Never offered:** replacing audio changed by hand. A scene whose changed WAV `narrate` would reach is shown as **Changed by hand**, with no playable audio and no action.
+- **Fixture voices** are listed and accepted only with `YTA_ALLOW_FIXTURE_PROVIDER` (decision 7). A project saved with the fixture engine after that setting is turned off shows its saved engine and voice as disabled options, offers **Switch to Local (Piper)**, and accepts no other change and no narration until it is switched.
+- **Jobs:** the job card shows the backend's `active_job_id` first, else the narration job started from the page (kept for its outcome and logs). It is titled by the job's actual type ("Visuals job" for a visuals job started elsewhere). Actions are blocked only while a job runs: the backend's active job, or the started job's record until it is terminal.
+- **Writes are pre-checked against a fresh engine snapshot** (the voice model's identity is in the revision but outside the project). Audio reads use the kept snapshot, re-validated against the files.
+- **Audio** is streamed in chunks of at most 1 MiB from the verified descriptor; an unchanged file is hashed once, not on every range request.
+- **Not yet measured:** the 30-minute snapshot cost (deferred from the N1 review to the start of N2). The studio reads `narration-state` on load, on **Check narration**, after each write and after each job, never on a timer.
 
 ## Definition of done
 - [ ] N1 and N2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning the minimum.

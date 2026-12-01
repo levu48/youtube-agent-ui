@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -155,6 +156,28 @@ class EngineCLI:
             raise EngineUnavailable(f"cannot start engine: {exc.strerror or exc}") from exc
 
 
+def media_tools(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """``FFMPEG_PATH`` / ``FFPROBE_PATH`` for the engine (M5 narration needs both).
+
+    The engine runs with a minimal ``PATH``, which does not include Homebrew's folders, so the
+    backend resolves the binaries once from its own environment (an explicit
+    ``FFMPEG_PATH``/``FFPROBE_PATH`` first, then its ``PATH``) and passes absolute paths, which
+    the engine honours. A binary that cannot be found is left out; the engine then reports
+    ``ffmpeg_missing`` itself."""
+    environ = os.environ if environ is None else environ
+    out: dict[str, str] = {}
+    for name, var in (("ffmpeg", "FFMPEG_PATH"), ("ffprobe", "FFPROBE_PATH")):
+        given = environ.get(var)
+        found = (
+            given
+            if given and os.path.isabs(given)
+            else shutil.which(name, path=environ.get("PATH"))
+        )
+        if found and os.path.isabs(found) and os.access(found, os.X_OK):
+            out[var] = found
+    return out
+
+
 def build_env(settings, uv: Path | None) -> dict[str, str]:
     env = {k: os.environ[k] for k in _ENV_PASSTHROUGH if k in os.environ}
     path = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -166,6 +189,7 @@ def build_env(settings, uv: Path | None) -> dict[str, str]:
         PYTHONIOENCODING="utf-8",
         NO_COLOR="1",
         OLLAMA_BASE_URL=settings.ollama_base_url,
+        **media_tools(),
     )
     env.setdefault("LANG", "en_US.UTF-8")
     return env

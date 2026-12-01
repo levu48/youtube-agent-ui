@@ -96,6 +96,9 @@ def _hash_fd(fd: int, limit: int) -> str:
 MAX_STAT_ENTRIES = 4096  # small JSON records (inputs and evidence) across every project
 
 
+HASH_ATTEMPTS = 2  # a file written while it is hashed is hashed once more, then refused
+
+
 @dataclass
 class _StatCache:
     """SHA-256 per file, keyed by its stat identity, so an unchanged file is not re-read.
@@ -116,20 +119,45 @@ class _StatCache:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 return _UNREADABLE
-            key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-            hit = self.entries.get((str(root), rel))
-            if hit and hit[0] == key:
-                return hit[1]
-            digest = _hash_fd(fd, limit)
+            key = stat_key(st)
+            hit = self.known(root, rel, key)
+            if hit is not None:
+                return hit
+            for _attempt in range(HASH_ATTEMPTS):
+                digest = _hash_fd(fd, limit)
+                # A digest is recorded only for an identity that held for the whole read: a
+                # write during the hash changes mtime/ctime (size too, usually), and the bytes
+                # read may then be a mix of old and new. Hash again from the start, once.
+                after = stat_key(os.fstat(fd))
+                if after == key:
+                    break
+                key = after
+                os.lseek(fd, 0, os.SEEK_SET)
+            else:
+                return _UNREADABLE  # still being written: no digest, nothing cached
         except OSError:
             return _UNREADABLE
         finally:
             os.close(fd)
+        self.remember(root, rel, key, digest)
+        return digest
+
+    def known(self, root: Path, rel: str, key: tuple) -> str | None:
+        """The digest recorded for ``root/rel`` at exactly this stat identity, if any."""
+        hit = self.entries.get((str(root), rel))
+        return hit[1] if hit and hit[0] == key else None
+
+    def remember(self, root: Path, rel: str, key: tuple, digest: str) -> None:
         self.entries.pop((str(root), rel), None)
         self.entries[(str(root), rel)] = (key, digest)
         while len(self.entries) > MAX_STAT_ENTRIES:
             self.entries.pop(next(iter(self.entries)))
-        return digest
+
+
+def stat_key(st: os.stat_result) -> tuple:
+    """A file's identity for the stat cache: any write changes its size, mtime or ctime (ctime
+    cannot be set back from user space), a replacement changes its inode."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def evidence_sha(cache: _StatCache, root: Path, reference: str) -> str | None:

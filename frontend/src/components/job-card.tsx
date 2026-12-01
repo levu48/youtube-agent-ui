@@ -25,8 +25,24 @@ const CANCEL_COPY: Record<string, { title: string; confirm: string; after: strin
   "research-add-url": { title: "Stop adding this source?", confirm: "Stop adding", after: "you can add the URL again later" },
   "visuals-plan": { title: "Stop planning visuals?", confirm: "Stop planning", after: "you can plan the visuals again later" },
   "visuals-acquire": { title: "Stop this image search?", confirm: "Stop search", after: "scenes already searched stay recorded; you can search again later" },
+  narrate: { title: "Stop this narration?", confirm: "Stop narrating", after: "nothing is published; scenes already synthesised are kept and reused next time" },
 };
 const CANCEL_FALLBACK = { title: "Stop this job?", confirm: "Stop job", after: "you can start it again later" };
+
+/** A job's card title from its actual type (a page may show a job it did not start). */
+const JOB_TITLES: Record<string, string> = {
+  draft: "Draft job",
+  "research-plan": "Research job",
+  "research-collect": "Research job",
+  "research-add-url": "Research job",
+  "visuals-plan": "Visuals job",
+  "visuals-acquire": "Visuals job",
+  narrate: "Narration job",
+};
+
+export function jobTitle(type: string | undefined): string {
+  return (type && JOB_TITLES[type]) || "Job";
+}
 
 export function cancelCopy(type: string) {
   return CANCEL_COPY[type] ?? CANCEL_FALLBACK;
@@ -87,6 +103,7 @@ export async function refreshAfterJob(qc: QueryClient, jobId: string) {
     qc.invalidateQueries({ queryKey: qk.project(job.project_id) }),
     qc.invalidateQueries({ queryKey: qk.research(job.project_id) }),
     qc.invalidateQueries({ queryKey: qk.visuals(job.project_id) }),
+    qc.invalidateQueries({ queryKey: qk.studio(job.project_id) }),
     qc.invalidateQueries({ queryKey: ["jobs"] }),
     qc.invalidateQueries({ queryKey: qk.projects }),
   ]);
@@ -94,9 +111,19 @@ export async function refreshAfterJob(qc: QueryClient, jobId: string) {
 }
 
 /** Status, real logs and actions for one job; survives refresh (state comes from the API). */
-export function JobCard({ jobId, title = "Draft job" }: { jobId: string; title?: string }) {
+export function JobCard({
+  jobId,
+  title = "Draft job",
+  titleByType = false,
+}: {
+  jobId: string;
+  title?: string;
+  /** Title the card by the job's own type (for a page that shows any active project job). */
+  titleByType?: boolean;
+}) {
   const qc = useQueryClient();
   const jobQ = useQuery({ queryKey: qk.job(jobId), queryFn: () => api.job(jobId, 1) });
+  const heading = titleByType ? jobTitle(jobQ.data?.type) : title;
   const [announcement, setAnnouncement] = useState("");
 
   // One idempotent handler for both "already finished at load" and "finished while
@@ -105,9 +132,10 @@ export function JobCard({ jobId, title = "Draft job" }: { jobId: string; title?:
   const onCompleted = useCallback(
     async (info: CompletionInfo) => {
       const job = await refreshAfterJob(qc, jobId);
-      if (info.live) setAnnouncement(`${title} ${JOB_STATUS[job.status].label.toLowerCase()}.`);
+      const name = titleByType ? jobTitle(job.type) : title;
+      if (info.live) setAnnouncement(`${name} ${JOB_STATUS[job.status].label.toLowerCase()}.`);
     },
-    [jobId, qc, title],
+    [jobId, qc, title, titleByType],
   );
 
   const live = useJobEvents(jobId, onCompleted);
@@ -133,7 +161,7 @@ export function JobCard({ jobId, title = "Draft job" }: { jobId: string; title?:
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
-          <CardTitle className="text-lg">{title}</CardTitle>
+          <CardTitle className="text-lg">{heading}</CardTitle>
           {job.type === "draft" ? (
             <p className="text-sm text-muted-foreground">
               {job.provider === "fixture" ? "Offline fixture provider" : `Ollama · ${job.model ?? "default model"}`}
