@@ -37,6 +37,7 @@ from app.visuals import _UNREADABLE, SHA_RE, _StatCache, open_nofollow, stat_key
 
 MAX_AUDIO_BYTES = 512 * 1024 * 1024  # a scene WAV: 48 kHz stereo 16-bit is ~11.5 MB a minute
 AUDIO_CHUNK = 1 << 20  # the most audio held in memory per request
+AUDIO_VERIFICATIONS = 2  # audio-route verifications (whole-WAV hashes) running at once
 # The engine's content-addressed scene audio (``tts_cache.audio_file_name``):
 # assets/audio/<scene id>-<first 12 hex of its SHA-256>.wav
 AUDIO_PATH = re.compile(r"^assets/audio/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})-([0-9a-f]{12})\.wav$")
@@ -103,6 +104,11 @@ class NarrationSnapshots:
         self._entries: dict[str, _Entry] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self.stats = _StatCache()  # shared with audio serving: a verified WAV is not re-hashed
+        # Audio-route verifications (open_audio) running at once, held by each verification until
+        # its thread ends, even when its request was cancelled. Snapshot validation (_current)
+        # is not under it: it is single-flight per project (the project lock), not bounded across
+        # projects, and its WAV hashes are skipped while a file's identity is unchanged.
+        self.verify_slots = asyncio.Semaphore(AUDIO_VERIFICATIONS)
         self.runs = 0  # engine narration-state runs (tests)
 
     def _lock(self, project_id: str) -> asyncio.Lock:

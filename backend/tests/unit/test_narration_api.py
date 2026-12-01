@@ -692,14 +692,15 @@ def test_a_client_disconnect_closes_the_audio_descriptor(wav, no_gc):
     assert audio.fd == -1 and not _is_open(fd)
 
 
-def test_a_cancelled_response_closes_the_audio_descriptor(wav, no_gc):
+@pytest.mark.parametrize("spec", ["2.4", "2.3"])  # uvicorn 0.54 reports 2.3 for HTTP
+def test_a_cancelled_response_closes_the_audio_descriptor(wav, no_gc, spec):
     import asyncio
 
     audio, fd = _opened(wav)
 
     async def run():
         task = asyncio.ensure_future(
-            _response(audio)({"type": "http", "asgi": {"spec_version": "2.4"}}, _forever, _forever)
+            _response(audio)({"type": "http", "asgi": {"spec_version": spec}}, _forever, _forever)
         )
         await asyncio.sleep(0.1)
         task.cancel()
@@ -710,7 +711,8 @@ def test_a_cancelled_response_closes_the_audio_descriptor(wav, no_gc):
     assert audio.fd == -1 and not _is_open(fd)
 
 
-def test_a_completed_response_closes_the_audio_descriptor(wav, no_gc):
+@pytest.mark.parametrize("spec", ["2.4", "2.3"])
+def test_a_completed_response_closes_the_audio_descriptor(wav, no_gc, spec):
     import asyncio
 
     audio, fd = _opened(wav)
@@ -719,7 +721,7 @@ def test_a_completed_response_closes_the_audio_descriptor(wav, no_gc):
     async def send(msg):
         body.append(msg.get("body", b""))
 
-    asyncio.run(_response(audio)({"type": "http", "asgi": {"spec_version": "2.4"}}, _forever, send))
+    asyncio.run(_response(audio)({"type": "http", "asgi": {"spec_version": spec}}, _forever, send))
     assert sum(map(len, body)) == audio.size and audio.fd == -1 and not _is_open(fd)
 
 
@@ -750,7 +752,7 @@ def test_a_request_cancelled_during_the_open_closes_the_late_result(wav, no_gc, 
 
     async def run():
         task = asyncio.ensure_future(
-            R.open_audio_owned(root, rel, sha, "scene-001", N._StatCache())
+            R.open_audio_owned(asyncio.Semaphore(2), root, rel, sha, "scene-001", N._StatCache())
         )
         await asyncio.sleep(0.05)
         task.cancel()
@@ -821,3 +823,68 @@ def test_a_file_always_written_during_its_hash_is_refused_and_not_cached(tmp_pat
     cache = V._StatCache()
     assert cache.sha(tmp_path, "inputs.json") == V._UNREADABLE
     assert n[0] == V.HASH_ATTEMPTS and not cache.entries
+
+
+# --------------------------------------------------------------------------- verification limit
+
+
+def test_a_cancellation_storm_never_exceeds_the_verification_limit(client, narrated, monkeypatch):
+    """Round 4: the permit belongs to the verification, not the request. Requests for one WAV
+    are cancelled in waves while their verifications block; at most AUDIO_VERIFICATIONS (2)
+    verifications ever run at once, every late result is closed, and the route then serves
+    normally. Through the real route and app loop. (At 5dd74fd the request's permit was
+    released on cancellation while its thread kept hashing: every wave added two.)"""
+    import asyncio
+    import threading
+
+    import httpx
+
+    from app import narration as N
+
+    gate, lock = threading.Event(), threading.Lock()
+    state = {"now": 0, "max": 0, "calls": 0}
+    results: list = []
+    real = N.open_audio
+
+    def slow(*args):
+        with lock:
+            state["now"] += 1
+            state["calls"] += 1
+            state["max"] = max(state["max"], state["now"])
+        try:
+            gate.wait(10)
+            results.append(real(*args))
+            return results[-1]
+        finally:
+            with lock:
+                state["now"] -= 1
+
+    url, _rec = _audio_url(client)
+    monkeypatch.setattr(N, "open_audio", slow)
+
+    async def storm() -> int:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url=str(client.base_url), headers=dict(client.headers)
+        ) as ac:
+            for _wave in range(5):
+                tasks = [asyncio.ensure_future(ac.get(url)) for _ in range(3)]
+                await asyncio.sleep(0.15)
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            gate.set()
+            for _ in range(250):
+                if state["now"] == 0 and all(r.fd == -1 for r in results):
+                    break
+                await asyncio.sleep(0.02)
+            r = await ac.get(url)
+            return r.status_code
+
+    status = client.portal.call(storm)
+    assert state["max"] <= 2, state
+    # Requests cancelled while waiting for a permit never start a hash: at most the two of the
+    # first wave, plus the final request.
+    assert state["calls"] <= 3, state
+    assert status == 200
+    assert results and all(r.fd == -1 for r in results)  # late results closed, served one too

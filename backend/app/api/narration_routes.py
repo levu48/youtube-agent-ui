@@ -34,9 +34,6 @@ from app.state import AppState, get_state
 router = APIRouter(prefix="/api/v1")
 State = Annotated[AppState, Depends(get_state)]
 
-# Concurrent audio verifications (a hash of a whole WAV when its identity is new). Streaming
-# itself is not limited: it holds one chunk, and a paused media download must not block others.
-_AUDIO_READS = asyncio.Semaphore(2)
 _AUDIO_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -439,13 +436,12 @@ async def scene_audio(
             "audio_integrity",
             "The engine reports this scene's audio file as missing or changed; nothing is served.",
         )
-    async with _AUDIO_READS:
-        try:
-            audio = await open_audio_owned(
-                root, rec["audio_path"], sha256, scene_id, s.narration.stats
-            )
-        except N.NarrationError as exc:
-            raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
+    try:
+        audio = await open_audio_owned(
+            s.narration.verify_slots, root, rec["audio_path"], sha256, scene_id, s.narration.stats
+        )
+    except N.NarrationError as exc:
+        raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
     try:
         size = audio.size
         try:
@@ -468,15 +464,31 @@ async def scene_audio(
         raise
 
 
-async def open_audio_owned(*args) -> N.VerifiedAudio:
-    """``open_audio`` in a worker thread, without leaking its descriptor when the request is
-    cancelled meanwhile: the thread cannot be stopped, so its result, when it comes, is closed
-    by a done-callback instead of being dropped open."""
-    task = asyncio.ensure_future(asyncio.to_thread(N.open_audio, *args))
+async def open_audio_owned(slots: asyncio.Semaphore, *args) -> N.VerifiedAudio:
+    """``open_audio`` in a worker thread, under one of ``slots`` (the app's verification limit),
+    without leaking its descriptor or its permit when the request is cancelled meanwhile.
+
+    The permit belongs to the verification, not to the request: it is taken and released by
+    the verification task itself, around the thread. A request cancelled while its thread runs
+    (the thread cannot be stopped) leaves the permit held until the thread ends, and the late
+    result is closed by a done-callback. A request cancelled before its verification got a
+    permit cancels the verification, so nothing is hashed for it."""
+    started = False
+
+    async def verify() -> N.VerifiedAudio:
+        nonlocal started
+        async with slots:
+            started = True  # no await between this and the thread's start
+            return await asyncio.to_thread(N.open_audio, *args)
+
+    task = asyncio.ensure_future(verify())
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        task.add_done_callback(_close_result)
+        if started:
+            task.add_done_callback(_close_result)
+        else:
+            task.cancel()  # still waiting for a permit: never start the hash
         raise
 
 
