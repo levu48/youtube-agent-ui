@@ -261,8 +261,51 @@ describe("narration studio", () => {
     await user.click(screen.getByRole("button", { name: "Check narration" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Narrate…" })).toBeDisabled());
     await waitFor(() => expect(log.some((c) => c.path === "/jobs/job-9")).toBe(true));
-    expect(screen.getAllByText("Narration job")).toHaveLength(1);
+    expect(await screen.findByText("Visuals job")).toBeInTheDocument();
+    expect(screen.queryByText("Narration job")).toBeNull();
   }, 15_000);
+
+  it("never stays blocked by a local job whose completion was not processed before another job took over", async () => {
+    // Round 4, item 2: job-1 (started here) finishes, but before the job card processes its
+    // completion the backend reports an external job-9 active, so job-1's card unmounts with
+    // a stale "running" record. job-9 then finishes. The actions must come back.
+    let job1 = "running";
+    let job9 = "running";
+    let v = studio({ active_job_id: null });
+    const plan = { revision: REV, would_synthesise: 1, would_reuse: 1, scene_ids: [], plan: [
+      { scene_id: "scene-002", action: "synthesise", reasons: ["pauses"] }] };
+    const job1Events = { status: "running" };
+    const { user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "GET /jobs/job-1": () => ({ json: { id: "job-1", project_id: "p1", type: "narrate", status: job1, events: [] } }),
+      "GET /jobs/job-1/events/page": () => ({ json: { events: [], has_more: false, status: job1Events.status } }),
+      "GET /jobs/job-9": () => ({ json: { id: "job-9", project_id: "p1", type: "visuals-acquire", status: job9, events: [] } }),
+      "GET /jobs/job-9/events/page": () => ({ json: { events: [], has_more: false, status: job9 } }),
+      "POST /projects/p1/narration/plan": () => ({ json: plan }),
+      "POST /projects/p1/narration/narrate": () => {
+        v = studio({ active_job_id: "job-1" });
+        return { status: 202, json: { job_id: "job-1", project_id: "p1", status: "queued" } };
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: "Narrate…" }));
+    await user.click(await within(await screen.findByRole("dialog")).findByRole("button", { name: "Narrate" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Narrate…" })).toBeDisabled());
+
+    // job-1 finishes on the backend, but its card has not seen it yet (its events still say
+    // running), and job-9 is already active: the card switches to job-9.
+    job1 = "succeeded";
+    v = studio({ active_job_id: "job-9" });
+    await user.click(screen.getByRole("button", { name: "Check narration" }));
+    expect(await screen.findByText("Visuals job")).toBeInTheDocument(); // titled by its type
+    expect(screen.queryByText("Narration job")).toBeNull();
+    expect(screen.getByRole("button", { name: "Narrate…" })).toBeDisabled();
+
+    // job-9 finishes. Nothing is running: the actions come back without a reload.
+    job9 = "succeeded";
+    v = studio({ active_job_id: null });
+    await user.click(screen.getByRole("button", { name: "Check narration" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Narrate…" })).toBeEnabled(), { timeout: 8000 });
+  }, 20_000);
 
   it("lets a fixture project move to Local when fixture voices are not allowed", async () => {
     // UI27-03: the saved fixture engine is shown (disabled), nothing fixture can be saved or

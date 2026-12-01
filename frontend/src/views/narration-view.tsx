@@ -117,7 +117,7 @@ export function NarrationView() {
       ) : v ? (
         <div className="space-y-5">
           <NarrationRecovery view={v} />
-          {shownJob ? <JobCard key={shownJob} jobId={shownJob} title="Narration job" /> : null}
+          {shownJob ? <JobCard key={shownJob} jobId={shownJob} titleByType /> : null}
           {!G1_CURRENT.has(v.gates.g1.status) ? (
             <EmptyState
               icon={Mic}
