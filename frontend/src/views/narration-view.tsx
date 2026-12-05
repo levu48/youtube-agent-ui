@@ -8,6 +8,12 @@ import { useCallback, useRef, useState } from "react";
 
 import { JobCard } from "@/components/job-card";
 import {
+  RevokeClearanceDialog,
+  VoiceClearanceDialog,
+  voiceTarget,
+  type VoiceTarget,
+} from "@/components/narration/clearance-dialog";
+import {
   Blockers,
   NarrationRecovery,
   PublicationPanel,
@@ -16,6 +22,7 @@ import {
   VoicePanel,
 } from "@/components/narration/panels";
 import { PlanDialog } from "@/components/narration/plan-dialog";
+import { usePreview } from "@/components/narration/preview";
 import { SettingsForm } from "@/components/narration/settings-form";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
@@ -44,6 +51,17 @@ function narrateBlockReason(v: NarrationStudio): string | null {
   return null;
 }
 
+/** Why no preview is offered now (null: allowed). A preview needs the approved draft and a
+ * voice engine this app allows; the engine refuses anything else in its own words. */
+function previewBlockReason(v: NarrationStudio, block: string | null): string | null {
+  if (block) return block;
+  if (!G1_CURRENT.has(v.gates.g1.status)) return "Previews need the approved draft (G1).";
+  if (v.settings?.provider === "fixture" && !v.fixture_allowed) {
+    return "The project uses the fixture voice engine, which is not allowed here. Switch to Local and save first.";
+  }
+  return null;
+}
+
 export function NarrationView() {
   const { projectId } = useParams<{ projectId: string }>();
   const qc = useQueryClient();
@@ -51,6 +69,8 @@ export function NarrationView() {
   const view = useQuery({ queryKey: qk.studio(projectId), queryFn: () => api.narrationStudio(projectId) });
   const [jobId, setJobId] = useState<string | null>(null);
   const [planFor, setPlanFor] = useState<string[] | null>(null);
+  const [clearing, setClearing] = useState<VoiceTarget | null>(null);
+  const [revoking, setRevoking] = useState(false);
   const failed = useRef(new Set<string>());
   const v = view.data;
   // The job card shows the backend's active job first (one started elsewhere, by another tab
@@ -80,6 +100,9 @@ export function NarrationView() {
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
   const block = v ? blockReason(v, running) : null;
   const narrateBlock = block ?? (v ? narrateBlockReason(v) : null);
+  const preview = usePreview(projectId, v);
+  const previewOn = Boolean(v?.n2?.preview);
+  const previewBlock = v ? previewBlockReason(v, block) : null;
 
   return (
     <>
@@ -108,7 +131,7 @@ export function NarrationView() {
       />
       {view.isLoading ? (
         <LoadingSkeleton rows={3} label="Loading narration" />
-      ) : view.isError ? (
+      ) : view.isError && !v ? (
         view.error instanceof ApiError && view.error.status === 404 ? (
           <EmptyState title="Project not found" action={<Button asChild><Link href="/">Back to Dashboard</Link></Button>} />
         ) : (
@@ -116,6 +139,14 @@ export function NarrationView() {
         )
       ) : v ? (
         <div className="space-y-5">
+          {view.isError ? (
+            // UI-B-02: a failed re-read keeps the last state on screen (and any dialog with what
+            // was typed in it), but says it is no longer verified.
+            <div role="alert" className="rounded-[var(--radius-card)] border border-red-300 bg-red-50 p-4 text-sm text-danger">
+              The narration could not be read again ({(view.error as Error).message}). What is shown, including the voice
+              release status, is the last state read and has not been re-verified. Use Check narration to try again.
+            </div>
+          ) : null}
           <NarrationRecovery view={v} />
           {shownJob ? <JobCard key={shownJob} jobId={shownJob} titleByType /> : null}
           {!G1_CURRENT.has(v.gates.g1.status) ? (
@@ -142,16 +173,36 @@ export function NarrationView() {
             <TimingPanel view={v} />
           </div>
           <section className="rounded-[var(--radius-card)] border bg-surface p-4">
-            <SettingsForm key={v.revision} view={v} projectId={projectId} block={block} />
+            <SettingsForm
+              key={v.revision}
+              view={v}
+              projectId={projectId}
+              block={block}
+              preview={previewOn ? preview : null}
+              previewBlock={previewBlock}
+            />
           </section>
-          <VoicePanel view={v} />
+          <VoicePanel
+            view={v}
+            block={block}
+            onClear={() => setClearing(voiceTarget(v))}
+            onRevoke={() => setRevoking(true)}
+          />
           <ScenesTable
             view={v}
             projectId={projectId}
             block={narrateBlock}
             onRegenerate={(sid) => setPlanFor([sid])}
             onAudioError={onAudioError}
+            preview={previewOn ? preview : null}
+            previewBlock={previewBlock}
           />
+          {clearing ? (
+            <VoiceClearanceDialog target={clearing} view={v} projectId={projectId} block={block} onClose={() => setClearing(null)} />
+          ) : null}
+          {revoking ? (
+            <RevokeClearanceDialog view={v} projectId={projectId} block={block} onClose={() => setRevoking(false)} />
+          ) : null}
           <PlanDialog view={v} projectId={projectId} sceneIds={planFor} onClose={() => setPlanFor(null)} onStarted={onStarted} />
         </div>
       ) : null}

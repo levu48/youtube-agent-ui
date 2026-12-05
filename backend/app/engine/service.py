@@ -43,12 +43,16 @@ CAPABILITIES = [
     "narration-settings",
     "narrate",
     "voices",
+    "narrate-preview",
+    "voice-clearance",
 ]
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
 EDITING_COMMANDS = ("visuals-edit", "visuals-apply")
 # The engine's narration contract (D-125, M5 N1): the studio needs all three commands.
 NARRATION_COMMANDS = ("narration-state", "narration-settings", "voices")
+# Single-scene preview and voice clearance by command (D-126, M5 N2), offered only when present.
+PREVIEW_COMMAND, CLEARANCE_COMMAND = "narrate-preview", "voice-clearance"
 _SUBCOMMANDS_TTL = 60.0
 _USAGE_GROUP = re.compile(r"\{([a-z0-9,-]+)\}")
 MAX_PATCH_BYTES = 1024 * 1024  # the engine's own limit for a draft-edit/research-edit patch
@@ -61,6 +65,8 @@ class EngineService:
     def __init__(self, cli: EngineCLI, *, read_timeout: float = 60.0) -> None:
         self.cli = cli
         self.read_timeout = read_timeout
+        # One scene of speech with Piper may take a while; the request holds the project.
+        self.preview_timeout = read_timeout * 5
         self._status_cache: dict[str, tuple[float, StatusSummary]] = {}
         self._sem = asyncio.Semaphore(4)
         self._subcommands: tuple[float, frozenset[str] | None] | None = None
@@ -317,6 +323,33 @@ class EngineService:
                 "D-125). Update youtube-agent to the pinned ENGINE_REF."
             )
         return True, None
+
+    async def narration_n2(self) -> dict[str, bool]:
+        """Which N2 commands (D-126) this engine has: ``preview`` and ``clearance``. An
+        unreadable list assumes the pinned engine, as ``subcommands`` documents."""
+        have = await self.subcommands()
+        return {
+            "preview": have is None or PREVIEW_COMMAND in have,
+            "clearance": have is None or CLEARANCE_COMMAND in have,
+        }
+
+    async def narrate_preview(
+        self, root: Path, *, scene_id: str, expect_revision: str,
+        overrides: dict[str, Any], voices_dir: Path | None,
+    ) -> EngineResult:  # fmt: skip
+        """``narrate-preview --json``: one scene synthesised into the preview cache (D-126).
+        Publishes nothing; one scene of speech may take a while with Piper."""
+        args = commands.narrate_preview_args(
+            root, scene_id=scene_id, expect_revision=expect_revision, overrides=overrides,
+            voices_dir=voices_dir,
+        )  # fmt: skip
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.preview_timeout)
+
+    async def voice_clearance(self, args: list[str]) -> EngineResult:
+        """``voice-clearance set|revoke --json`` (D-126), argv from the builders."""
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
 
     async def narration_state(self, root: Path, *, voices_dir: Path | None) -> dict[str, Any]:
         """``narration-state --json``: the engine's read-only narration snapshot (D-125)."""
