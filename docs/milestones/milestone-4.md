@@ -44,7 +44,7 @@
 - Placeholder, mock and fixture images are never publishable.
 - Chart scenes are import only. Archival and document scenes are never generated.
 
-**UI.** M1–M3 are merged (UI `main`; their engine was `fb6bffc`, `ENGINE_REF` was `65c5f52`, the V1 merge, for UI-A, then `c089089` for V2a, then `26c608f`, the V2b merge, for UI-B; it is now `32b4979`, engine N1 for M5). M4 reuses:
+**UI.** M1–M3 are merged (UI `main`; their engine was `fb6bffc`, `ENGINE_REF` was `65c5f52`, the V1 merge, for UI-A, then `c089089` for V2a, then `26c608f`, the V2b merge, for UI-B; then `32b4979`, engine N1 for M5; it is now `9adbd1d`, engine N2). M4 reuses:
 - the job runner, SSE and cancellation;
 - `_engine_write` (project held, refusals mapped);
 - the preview-and-confirm-hosts pattern from research collection;

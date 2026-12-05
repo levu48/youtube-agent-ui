@@ -384,9 +384,46 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
+## Milestone 5: narration N2 (engine D-126), verified at `9adbd1d` (2026-12-04)
+
+**Pinned engine:** `ENGINE_REF` is now `9adbd1dc97bb157d5e235ce8db073621af8fd885`, the merge of `youtube-agent` PR #20 (D-126, UI M5 prerequisite N2, after three review-correction rounds). The merge's tree is identical to the PR head `fe00616`, which the engine results below were measured on. This is the minimum engine for M5 UI-B. UI-A runs unchanged on it.
+
+**Nothing UI-A calls changed behaviour.** `narrate`, its cache key and manifest, publication, recovery, `resume`, `narration-settings`, `voices` and every gate are unchanged. `gates.voice` is byte-identical to `32b4979` for 13 clearance cases (the engine's golden file `tests/data/n1_voice_gate_golden.json`). A project narrated with `32b4979` keeps every scene `current` and reusable (0 syntheses). What is visible to UI-A:
+- **`narration-state` gains three keys:** `previews`, `previews_problem` and `voice_clearance` (below). The backend passes the snapshot through as a dict, so the extra keys are harmless.
+- **The revision covers two more files:** `render/tts/voice-clearance-history.json` and `render/tts/voice-clearance.pending.json`. Both are in `inputs`, so the backend's snapshot cache (`NarrationSnapshots._current`) already notices a clearance written from the CLI. A project with no clearance history has the same files as before, but the revision is opaque to the UI in any case.
+- **New error codes**, all exit 2 unless noted: `target_changed` (exit 9), `clearance_invalid`, `not_clearable`, `history_tampered`, `pending_conflict`, `unknown_clearance`. A busy preview is `concurrency` (exit 9) with `details.reason: preview_running`. None can come from a command UI-A runs.
+
+`ytagent --help` lists two new commands, `narrate-preview` and `voice-clearance`; capability detection ignores commands it does not use.
+
+### Commands added at `9adbd1d`
+| Command | Writes | Result (`--json`) |
+|---|---|---|
+| `narrate-preview --project-root P --scene S --expect-revision R [--provider local\|fixture] [--voice ID] [--speed S] [--loudness L] [--pause-{sentence,paragraph,comma,semicolon}-ms N] [--voices-dir D] --json` | only `render/tts/preview/<sha256>.wav` and its `index.json` (`m5-narration-preview-index-1`), under `render/tts/preview/.lock`. No run lease, no draft lock; nothing published; not part of the revision | `{ok, status: synthesised\|cached, scene_id, revision, preview{…, cache_key, audio_sha256, …}, matches_project_settings, published: false, note}` |
+| `voice-clearance set --project-root P --expect-revision R --reviewer NAME --expected-weights-sha256 H --evidence E… --rationale T --acknowledgement A [--expires-at ISO] [--voices-dir D] --json` | `voice-clearance.json` (D-95 format, unchanged), the hash-chained history, through the journal `voice-clearance.pending.json`; under the run lease | `{ok, status: "recorded", action: set\|replaced, voice{id, provider, model_weights_sha256}, clearance, history_entry{id, seq, action}, observed_external_change, history_reset, history_committed, reconcile_required, reconcile_problem, superseded_pending, previous_revision, revision, refresh_required, refresh_error, release}` |
+| `voice-clearance revoke --project-root P --expect-revision R --reviewer NAME --reason T [--voices-dir D] --json` | as `set`; removes `voice-clearance.json` | as `set`, with `status` and `action` `"revoked"` and `clearance: null` |
+
+**`narration-state` additions:**
+- **`previews`:** every kept preview (at most 30), newest last, each with `current` (its key is what `narrate` would use for that scene now). `previews_problem` describes a damaged cache; nothing in the cache can make `narration-state` fail. Informative only: serve a preview WAV by its `audio_sha256`, verified, never by trusting the index.
+- **`voice_clearance`:** `{file, present, sha256, clearance, problem, source: none|voice_clearance|hand_written|changed_outside_tool, history_file, history_problems, history[{id, seq, action, at, by_reviewer, observed, reason, voice_id, …, history_reset?}], pending}`. The rights judgement stays `voice.release` (the gate); show both, never derive one from the other.
+
+### Facts UI-B relies on
+- **Preview refusals**, first failure wins, nothing written: `invalid_input`, `recovery_required`, `revision_mismatch`, `g1_not_current`, the scene, the effective settings, `provider_unavailable`, `voice_not_installed`, `ffmpeg_missing`, then `tts_failed` (exit 8). Errors in other scenes do not block a preview. Overrides are validated like `narration-settings` and are never saved. `narrate` never reuses a preview.
+- **The preview lock is waited for 1 s.** A second preview is refused (`concurrency`, `preview_running`). The UI must not queue previews behind it.
+- **Previews are not in `inputs`.** A preview made from the CLI does not invalidate the backend's kept snapshot; UI-B must read `narration-state` afresh after its own preview job, and on request.
+- **Clearance binding.** `set` clears the voice the project's settings resolve to, bound to `--expected-weights-sha256` (the dialog sends the `voice.model_weights_sha256` it showed). If the installed weights differ: `target_changed` (exit 9). `not_clearable` gives `details.reason`: `placeholder`, `accepted`, `rejected` or `unresolved`. `clearance_invalid` gives `details.problems` (the gate's own rules).
+- **Partial commit is a success.** `history_committed: false` with `reconcile_required: true` means the clearance is in effect and the history step is pending (`voice_clearance.pending` in `narration-state`); the next `voice-clearance` command completes it. Show it as done, with the pending note.
+- **Withdrawal is never blocked.** A damaged history or an unrecoverable journal refuses `set` (`history_tampered`, `pending_conflict`) but not `revoke`, which reports `history_reset` or `superseded_pending`.
+- **After a write**, `refresh_required: true` (`revision: null`) has the same meaning as for `narration-settings`: read `narration-state` before the next write.
+- **Polling (the deferred N1 measurement).** A 30-minute project (65 scenes, 1,747 s of audio): `narration-state` takes 3.6 s in process and 3.8 s as the CLI (309 KB of JSON), unchanged on repeat. The UI must not poll it: read it on load, on request, after a write and after a job, as UI-A already does.
+
+### Verified at `9adbd1d` (2026-12-04)
+- **Real-engine script:** `ENGINE_DIR=<fresh clone at the pin> scripts/test-real-engine.sh`, with the existing UI tests: integration 12 passed (0 skipped); Playwright E2E 19 passed, 1 skipped (the allowed slow-job cancel test), including the UI-A narration journey on the real engine.
+- **Engine, at the identical PR head `fe00616`:** engine CI run #65 passed (lint; tests on macOS 15 in 36 min and Ubuntu 24.04 in 51 min). N2 tests: `tests/test_narration_preview_clearance.py`, `test_narration_n2_review.py`, `test_narration_n2_round3.py`, `test_narration_n2_round4.py`.
+- **Not yet done:** a real Piper smoke test of `narrate-preview` and `voice-clearance set` with `vi_VN-vais1000-medium`. It is part of UI-B's acceptance.
+
 ## Milestone 5: narration N1 (engine D-125), verified at `32b4979` (2026-11-28)
 
-**Pinned engine:** `ENGINE_REF` is now `32b497935563a3916ea13c546c11756661f23b80`, the merge of `youtube-agent` PR #19 (D-125, UI M5 prerequisite N1, after three review-correction rounds). The merge's tree is identical to the PR head `de75230`, which the engine's results below were measured on. This is the minimum engine for M5 UI-A. N2 (single-scene preview, voice clearance by command) is not merged yet.
+**Pinned engine:** `ENGINE_REF` is now `32b497935563a3916ea13c546c11756661f23b80`, the merge of `youtube-agent` PR #19 (D-125, UI M5 prerequisite N1, after three review-correction rounds). The merge's tree is identical to the PR head `de75230`, which the engine's results below were measured on. This is the minimum engine for M5 UI-A. (N2 was merged later; see the section above.)
 
 **Nothing the UI already calls changed behaviour.** The UI does not run `narrate`, `resume` or `voices` before M5, and `narration-attest` / `narration-provenance-init` are unchanged. Two engine changes are visible only to a caller of those commands:
 - **`resume`:** an omitted `--tts-provider` now takes the provider in `narration-settings.json`.
