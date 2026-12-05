@@ -351,7 +351,7 @@ Implemented in UI-B against engine `26c608f` (V2a D-123, V2b D-124). With an eng
 
 ## Milestone 5, UI-A: the narration studio (implemented)
 
-Against engine `32b4979` (N1, D-125). With an engine whose `ytagent --help` lacks `narration-state`, `narration-settings` or `voices`, every narration endpoint is refused with `502 engine_unsupported`.
+Against engine `32b4979` (N1, D-125); unchanged at `9adbd1d` (N2, D-126), whose preview and clearance commands UI-B adds. With an engine whose `ytagent --help` lacks `narration-state`, `narration-settings` or `voices`, every narration endpoint is refused with `502 engine_unsupported`.
 
 | Method and path | Engine command | Body | Response |
 |---|---|---|---|

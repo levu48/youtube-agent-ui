@@ -2,8 +2,9 @@
 
 **Status:** specification (UI-0), drafted 2026-11-28. **All seven owner decisions were approved by the owner on 2026-11-28, as proposed.**
 - **N1 is merged:** engine PR #19 (D-125), merge commit `32b4979`, after three review-correction rounds. `ENGINE_REF` pins it (UI PR #26). Its contract is recorded in `docs/engine-compatibility.md`.
-- **UI-A is implemented** (this branch; draft PR, not merged): the studio on N1.
-- **N2 (single-scene preview, voice clearance) and UI-B are next.**
+- **UI-A is merged** (UI PR #27): the studio on N1.
+- **N2 is merged:** engine PR #20 (D-126), merge commit `9adbd1d`, after three review-correction rounds. `ENGINE_REF` pins it. Its contract is recorded in `docs/engine-compatibility.md`.
+- **UI-B is next.**
 - The baseline below was surveyed read-only at the pinned engine `26c608f`. The fixture provider was run in a throwaway folder. The local Piper voice was not exercised, because the `local-tts` extra is not installed in the survey environment.
 - Numbering: UI M5 is about the engine's narration, which is its Milestone 2 (TTS, D-116 pauses) and the narration stage of its Milestone 6. The engine's own "Milestone 5" is research, which is UI M3.
 
@@ -94,8 +95,8 @@ Nothing here renders video or releases anything (M6).
 |---|---|---|---|
 | UI-0 | UI | none | this specification and the roadmap update |
 | N1 (**merged**, engine PR #19, `32b4979`) | engine | UI-0 approved | the narration CLI contract above, with engine tests |
-| UI-A (**implemented**) | UI | N1 | a read-only narration studio (`narration-state`, voices and rights); the settings form; narrate as a job, with a dry-run confirmation and live logs; per-scene table and timing; hash-addressed audio playback; the recovery banner; `ENGINE_REF` bump |
-| N2 | engine | N1 | preview and voice clearance |
+| UI-A (**merged**, UI PR #27) | UI | N1 | a read-only narration studio (`narration-state`, voices and rights); the settings form; narrate as a job, with a dry-run confirmation and live logs; per-scene table and timing; hash-addressed audio playback; the recovery banner; `ENGINE_REF` bump |
+| N2 (**merged**, engine PR #20, `9adbd1d`) | engine | N1 | preview and voice clearance |
 | UI-B | UI | N2 | single-scene preview playback; the voice clearance dialog bound to the weights hash, with history and revocation; the real-engine test |
 
 ## UI design (summary; details in UI-A and UI-B)
