@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -406,5 +406,235 @@ describe("sidebar", () => {
     const link = screen.getByRole("link", { name: "Narration" });
     expect(link).toHaveAttribute("href", "/projects/p1/narration");
     expect(link).toHaveAttribute("aria-current", "page");
+  });
+});
+
+// ---------------------------------------------------------------------- UI-B (engine D-126)
+
+const PREV = "d".repeat(64);
+const ACK = "I understand this is my rights attestation, not tool-verified legal advice.";
+
+function kept(over: Partial<NonNullable<NarrationStudio["previews"]>[number]> = {}) {
+  return {
+    scene_id: "scene-001", audio_sha256: PREV, duration_seconds: 4.2, integrated_lufs: -16, true_peak_dbtp: -2,
+    settings: {}, overrides: {}, voice: { id: "vi_VN-vais1000-medium" }, created_at: "2026-12-05T00:00:00+00:00",
+    current: true, ...over,
+  };
+}
+
+function n2(over: Partial<NarrationStudio> = {}): NarrationStudio {
+  return studio({
+    n2: { preview: true, clearance: true }, voice_acknowledgement: ACK, previews: [], previews_problem: null,
+    voice_clearance: { file: "voice-clearance.json", present: false, sha256: null, clearance: null, problem: null,
+      source: "none", history_file: "render/tts/voice-clearance-history.json", history_problems: [], history: [],
+      pending: false },
+    ...over,
+  });
+}
+
+const previewOk = (v: NarrationStudio) => () => ({
+  json: { result: { status: "synthesised", scene_id: "scene-001", preview: kept(), matches_project_settings: true,
+    revision: REV }, narration: v },
+});
+
+describe("narration studio: single-scene preview (UI-B)", () => {
+  it("previews one scene with the saved settings, then plays it by hash, labelled and never autoplayed", async () => {
+    const after = n2({ previews: [kept()] });
+    const { calls, user } = setup({ "POST /projects/p1/narration/preview": previewOk(after) }, n2());
+    const first = (await screen.findByRole("heading", { name: "1. scene-001" })).closest("li")!;
+    await user.click(within(first).getByRole("button", { name: "Preview this scene" }));
+    await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1/narration/preview")).toBe(true));
+    expect(calls.find((c) => c.path === "/projects/p1/narration/preview")!.body).toEqual({
+      expected_revision: REV, scene_id: "scene-001",
+    });
+    const audio = (await within(first).findByLabelText("Preview of scene-001 (not published)")) as HTMLAudioElement;
+    expect(audio.getAttribute("src")).toBe(`/api/v1/projects/p1/narration/preview/${PREV}`);
+    expect(audio.autoplay).toBe(false);
+    expect(audio.getAttribute("preload")).toBe("none");
+    expect(within(first).getByText(/Narrating now would produce the same audio/)).toBeInTheDocument();
+    expect(within(first).getByText(/never used as narration/)).toBeInTheDocument();
+  });
+
+  it("is not offered by an engine before D-126", async () => {
+    setup({}, studio());
+    await screen.findByRole("heading", { name: "1. scene-001" });
+    expect(screen.queryByRole("button", { name: "Preview this scene" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Record voice clearance/ })).not.toBeInTheDocument();
+  });
+
+  it("is disabled while a job runs or a publication must be recovered", async () => {
+    setup({}, n2({ recovery_required: true }));
+    const first = (await screen.findByRole("heading", { name: "1. scene-001" })).closest("li")!;
+    expect(within(first).getByRole("button", { name: "Preview this scene" })).toBeDisabled();
+  });
+
+  it("shows the engine's refusal next to the scene", async () => {
+    const { user } = setup({
+      "POST /projects/p1/narration/preview": () => ({
+        status: 409, json: { error: { code: "preview_running", message: "Another preview of this project is being made." } },
+      }),
+    }, n2());
+    const first = (await screen.findByRole("heading", { name: "1. scene-001" })).closest("li")!;
+    await user.click(within(first).getByRole("button", { name: "Preview this scene" }));
+    expect(await within(first).findByRole("alert")).toHaveTextContent("Another preview of this project is being made.");
+  });
+
+  it("previews unsaved settings as overrides, without saving them", async () => {
+    const { calls, user } = setup({ "POST /projects/p1/narration/preview": previewOk(n2()) }, n2());
+    const input = await screen.findByLabelText("Pause at a comma (ms)");
+    await user.clear(input);
+    await user.type(input, "300");
+    await user.selectOptions(screen.getByLabelText("Scene"), "scene-002");
+    await user.click(screen.getByRole("button", { name: "Preview with these settings" }));
+    await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1/narration/preview")).toBe(true));
+    expect(calls.find((c) => c.path === "/projects/p1/narration/preview")!.body).toEqual({
+      expected_revision: REV, scene_id: "scene-002", overrides: { pause_comma_ms: 300 },
+    });
+    expect(calls.some((c) => c.path === "/projects/p1/narration/settings")).toBe(false);
+    expect(screen.getByLabelText("Pause at a comma (ms)")).toHaveValue(300); // the draft is kept
+  });
+
+  it("says when a kept preview no longer matches what narrating would produce", async () => {
+    setup({}, n2({ previews: [kept({ current: false, overrides: { speed: 1.5 } })] }));
+    const first = (await screen.findByRole("heading", { name: "1. scene-001" })).closest("li")!;
+    expect(await within(first).findByText(/Unsaved settings: speed 1.5/)).toBeInTheDocument();
+    expect(within(first).getByText(/Narrating now would differ/)).toBeInTheDocument();
+  });
+});
+
+describe("narration studio: voice clearance (UI-B)", () => {
+  const W = "1".repeat(64);
+  const RATIONALE =
+    "The VAIS-1000 corpus is licensed CC BY 4.0 and the base model's research licence was reviewed with counsel for us.";
+
+  async function fill(user: ReturnType<typeof userEvent.setup>) {
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Nguyễn Thị B");
+    await user.type(within(dialog).getByLabelText(/Licence and lineage evidence/), "https://huggingface.co/x/MODEL_CARD");
+    await user.type(within(dialog).getByLabelText(/Rights analysis/), RATIONALE);
+    return dialog;
+  }
+
+  it("records a clearance bound to the weights shown, with the engine's statement verbatim", async () => {
+    const after = n2({
+      voice: { ...studio().voice!, release: { basis: "human_attestation (voice-clearance.json)", ok: true, findings: [] } },
+    });
+    const { calls, user } = setup({
+      "POST /projects/p1/narration/voice-clearance": () => ({
+        json: { result: { status: "recorded", action: "set", history_committed: true, reconcile_required: false,
+          reconcile_problem: null, observed_external_change: false, history_reset: null, superseded_pending: false,
+          revision: REV, refresh_required: false, release: { basis: "human_attestation", ok: true } }, narration: after },
+      }),
+    }, n2());
+    await user.click(await screen.findByRole("button", { name: "Record voice clearance…" }));
+    const dialog = await fill(user);
+    expect(within(dialog).getByText(ACK)).toBeInTheDocument();
+    expect(within(dialog).getByText(W)).toBeInTheDocument();
+    const record = within(dialog).getByRole("button", { name: /Record clearance/ });
+    expect(record).toBeDisabled(); // the statement is not confirmed yet
+    await user.click(within(dialog).getByLabelText("I make this statement, as written above."));
+    await user.type(within(dialog).getByLabelText("Expires (optional)"), "2030-01-31");
+    await user.click(record);
+    await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1/narration/voice-clearance")).toBe(true));
+    expect(calls.find((c) => c.path === "/projects/p1/narration/voice-clearance")!.body).toEqual({
+      action: "set", expected_revision: REV, voice_id: "vi_VN-vais1000-medium", provider: "local",
+      expected_weights_sha256: W, reviewer: "Nguyễn Thị B", evidence: ["https://huggingface.co/x/MODEL_CARD"],
+      rationale: RATIONALE, acknowledgement: ACK, expires_at: "2030-01-31",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByText("Release: allowed")).toBeInTheDocument();
+  });
+
+  it("refuses a thin rights analysis before sending it", async () => {
+    const { calls, user } = setup({}, n2());
+    await user.click(await screen.findByRole("button", { name: "Record voice clearance…" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Nguyễn Thị B");
+    await user.type(within(dialog).getByLabelText(/Licence and lineage evidence/), "https://x.org/a");
+    await user.type(within(dialog).getByLabelText(/Rights analysis/), "Looks fine.");
+    await user.click(within(dialog).getByLabelText("I make this statement, as written above."));
+    expect(within(dialog).getByRole("button", { name: /Record clearance/ })).toBeDisabled();
+    expect(within(dialog).getByText(/^Explain the rights analysis/)).toBeInTheDocument();
+    expect(calls.some((c) => c.path === "/projects/p1/narration/voice-clearance")).toBe(false);
+  });
+
+  it("shows the engine's problems when it refuses the clearance", async () => {
+    const { user } = setup({
+      "POST /projects/p1/narration/voice-clearance": () => ({
+        status: 422, json: { error: { code: "clearance_invalid", message: "The engine would not accept this clearance.",
+          details: { problems: ["evidence 'https://example.com' is a placeholder"] } } },
+      }),
+    }, n2());
+    await user.click(await screen.findByRole("button", { name: "Record voice clearance…" }));
+    const dialog = await fill(user);
+    await user.click(within(dialog).getByLabelText("I make this statement, as written above."));
+    await user.click(within(dialog).getByRole("button", { name: /Record clearance/ }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("evidence 'https://example.com' is a placeholder");
+  });
+
+  it("locks the dialog when the installed model changes while it is open", async () => {
+    let v = n2();
+    const { user } = setup({ "GET /projects/p1/narration": () => ({ json: v }) }, v);
+    await user.click(await screen.findByRole("button", { name: "Record voice clearance…" }));
+    const dialog = await fill(user);
+    await user.click(within(dialog).getByLabelText("I make this statement, as written above."));
+    v = n2({ revision: "e".repeat(64), voice: { ...studio().voice!, model_weights_sha256: "9".repeat(64) } });
+    // The modal makes the page inert to the pointer: refresh the studio as a focus refetch would.
+    fireEvent.click(screen.getByRole("button", { name: /Check narration/, hidden: true }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/installed model changed since the dialog opened/);
+    expect(within(dialog).getByRole("button", { name: /Record clearance/ })).toBeDisabled();
+  });
+
+  it("offers no clearance for a voice that needs none or can never have one", async () => {
+    setup({}, n2({ voice: { ...studio().voice!, rights: "accepted" } }));
+    await screen.findByRole("heading", { name: "Voice rights" });
+    expect(screen.queryByRole("button", { name: /Record voice clearance/ })).not.toBeInTheDocument();
+  });
+
+  it("shows the clearance, its history (observed entries marked) and revokes it with a reason", async () => {
+    const vc = {
+      file: "voice-clearance.json", present: true, sha256: "f".repeat(64), source: "voice_clearance", problem: null,
+      clearance: { voice_id: "vi_VN-vais1000-medium", provider: "local", model_weights_sha256: W,
+        licence_and_lineage_evidence: ["https://huggingface.co/x/MODEL_CARD"], decision: "cleared_for_project_publication",
+        reviewer: "Nguyễn Thị B", reviewed_at: "2026-12-05T00:00:00+00:00", expires_at: null, rationale: RATIONALE },
+      history_file: "render/tts/voice-clearance-history.json", history_problems: [], pending: false,
+      history: [
+        { id: "h1", seq: 1, action: "external_change", at: "2026-12-04T00:00:00+00:00", by_reviewer: null, observed: true },
+        { id: "h2", seq: 2, action: "set", at: "2026-12-05T00:00:00+00:00", by_reviewer: "Nguyễn Thị B", observed: false },
+      ],
+    };
+    const { calls, user } = setup({
+      "POST /projects/p1/narration/voice-clearance": () => ({
+        json: { result: { status: "revoked", action: "revoked", history_committed: true, reconcile_required: false,
+          reconcile_problem: null, observed_external_change: false, history_reset: null, superseded_pending: false,
+          revision: REV, refresh_required: false, release: null }, narration: n2() },
+      }),
+    }, n2({ voice_clearance: vc }));
+    const panel = (await screen.findByRole("heading", { name: "Voice rights" })).closest("section")!;
+    expect(within(panel).getByText(/Recorded with the voice-clearance command/)).toBeInTheDocument();
+    expect(within(panel).getByText("No expiry")).toBeInTheDocument();
+    expect(within(panel).getByText("1. Change observed outside the tool")).toBeInTheDocument();
+    expect(within(panel).getByText(/observed, no reviewer/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Revoke clearance…" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Nguyễn Thị B");
+    const revoke = within(dialog).getByRole("button", { name: /Revoke clearance/ });
+    await user.type(within(dialog).getByLabelText(/Reason/), "Too short");
+    expect(revoke).toBeDisabled();
+    await user.type(within(dialog).getByLabelText(/Reason/), " because the base model's licence terms changed again.");
+    await user.click(revoke);
+    await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1/narration/voice-clearance")).toBe(true));
+    expect(calls.find((c) => c.path === "/projects/p1/narration/voice-clearance")!.body).toEqual({
+      action: "revoke", expected_revision: REV, reviewer: "Nguyễn Thị B",
+      reason: "Too short because the base model's licence terms changed again.",
+    });
+  });
+
+  it("explains a damaged history and a pending history entry", async () => {
+    setup({}, n2({ voice_clearance: { ...n2().voice_clearance!, pending: true,
+      history_problems: ["entry 2 does not chain to entry 1"] } }));
+    expect(await screen.findByText(/its history entry is not written yet/)).toBeInTheDocument();
+    expect(screen.getByText("entry 2 does not chain to entry 1")).toBeInTheDocument();
   });
 });
