@@ -5,6 +5,7 @@ import { useRef } from "react";
 
 import { latestPreview, PreviewPlayer, type PreviewControl } from "@/components/narration/preview";
 import { StatusBadge } from "@/components/status-badge";
+import { isAmbiguous, outcomeText, type Reread } from "@/lib/outcome";
 import { Button } from "@/components/ui/button";
 import { sceneAudioUrl, type NarrationScene, type NarrationStudio } from "@/lib/api";
 import {
@@ -261,8 +262,12 @@ function ClearanceFacts({ view }: { view: NarrationStudio }) {
       ) : null}
       {vc.problem ? <p className="text-sm text-danger">The clearance file cannot be read: {vc.problem}</p> : null}
       {vc.pending ? (
+        // UI-B-01: a journal's presence only. Whether its change took effect is not known from
+        // here; the release status above is the gate's judgement of the files as they are.
         <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
-          A clearance change is in effect but its history entry is not written yet. The next clearance command completes it.
+          An interrupted clearance change is pending recovery. Whether it took effect is not shown here: the release status
+          above is the engine&apos;s judgement of the files as they are now. The next clearance command completes the change or
+          refuses it, in its own words.
         </p>
       ) : null}
       {vc.history_problems.length ? (
@@ -319,6 +324,24 @@ function Audio({ projectId, scene, onError }: { projectId: string; scene: Narrat
 }
 
 /** One row per scene: the engine's state and reasons, its numbers, and its published audio. */
+/** A preview that failed (UI-B-04): a definite refusal says nothing was made; an ambiguous
+ * outcome (timeout, lost answer) says it may have been, and the list was read again. */
+export function PreviewFailure({ error, reread }: { error: Error; reread: Reread }) {
+  const ambiguous = isAmbiguous(error);
+  return (
+    <div role="alert" className="space-y-1 rounded-lg border border-red-300 bg-red-50 p-2 text-sm text-danger">
+      <p>{ambiguous ? `The preview request did not complete normally: ${error.message}` : `The preview was not made: ${error.message}`}</p>
+      {outcomeText(
+        error,
+        reread,
+        "the engine may have made the preview. A preview the engine kept appears under its scene once the state is read again.",
+      ).map((t) => (
+        <p key={t}>{t}</p>
+      ))}
+    </div>
+  );
+}
+
 export function ScenesTable({
   view,
   projectId,
@@ -432,11 +455,7 @@ export function ScenesTable({
                   </span>
                 ) : null}
               </div>
-              {failed ? (
-                <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm text-danger">
-                  The preview was not made: {failed.message}
-                </p>
-              ) : null}
+              {failed ? <PreviewFailure error={failed} reread={preview?.reread ?? null} /> : null}
               {kept ? <PreviewPlayer projectId={projectId} preview={kept} onError={onAudioError} /> : null}
             </li>
           );

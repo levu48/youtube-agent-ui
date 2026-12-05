@@ -12,16 +12,19 @@ import {
   type NarrationSettingChanges,
   type NarrationStudio,
 } from "@/lib/api";
-import { qk } from "@/lib/queries";
 import { seconds } from "@/lib/narration-status";
+import { useReread, type Reread } from "@/lib/outcome";
+import { qk } from "@/lib/queries";
 
 export interface PreviewControl {
   /** Synthesise one scene (D-126): the saved settings, or these overrides for this preview only. */
   run: (sceneId: string, overrides?: NarrationSettingChanges) => void;
   /** The scene being previewed now (one at a time: the engine refuses a second one). */
   pending: string | null;
-  /** The last refusal, with the scene it was for. */
+  /** The last failure, with the scene it was for. */
   error: { sceneId: string; error: ApiError | Error } | null;
+  /** Whether the state was read again after that failure. */
+  reread: Reread;
 }
 
 /** One preview at a time for the page, under the loaded revision. The engine publishes nothing
@@ -29,6 +32,7 @@ export interface PreviewControl {
 export function usePreview(projectId: string, view: NarrationStudio | undefined): PreviewControl {
   const qc = useQueryClient();
   const [error, setError] = useState<PreviewControl["error"]>(null);
+  const again = useReread(projectId);
   const m = useMutation({
     mutationFn: (v: { sceneId: string; overrides?: NarrationSettingChanges }) =>
       api.narrationPreview(projectId, {
@@ -36,7 +40,10 @@ export function usePreview(projectId: string, view: NarrationStudio | undefined)
         scene_id: v.sceneId,
         ...(v.overrides && Object.keys(v.overrides).length ? { overrides: v.overrides } : {}),
       }),
-    onMutate: () => setError(null),
+    onMutate: () => {
+      setError(null);
+      again.reset();
+    },
     onSuccess: (r, v) => {
       if (r.narration) qc.setQueryData(qk.studio(projectId), r.narration);
       else void qc.invalidateQueries({ queryKey: qk.studio(projectId) });
@@ -46,11 +53,11 @@ export function usePreview(projectId: string, view: NarrationStudio | undefined)
           : `Preview of ${v.sceneId} ready`,
       );
     },
+    // UI-B-04: the preview list (and the rest of the state) is read again after any failure:
+    // a timed-out or lost answer may hide a preview the engine kept.
     onError: (e, v) => {
       setError({ sceneId: v.sceneId, error: e as Error });
-      if (e instanceof ApiError && ["revision_conflict", "recovery_required"].includes(e.code)) {
-        void qc.invalidateQueries({ queryKey: qk.studio(projectId) });
-      }
+      void again.run();
     },
   });
   return {
@@ -60,6 +67,7 @@ export function usePreview(projectId: string, view: NarrationStudio | undefined)
     },
     pending: m.isPending ? (m.variables?.sceneId ?? null) : null,
     error,
+    reread: again.reread,
   };
 }
 

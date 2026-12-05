@@ -372,3 +372,82 @@ def test_clearance_argv_shapes():
             commands.assert_allowlisted(bad)
     with pytest.raises(commands.ArgumentError):
         commands.assert_allowlisted(["narrate", "set", "--json"])
+
+
+# --------------------------------------------------------------------------- round 1 (UI-B-01..04)
+
+
+def _revoke(client, rev=None):
+    reason = "The licence terms changed, so the review is withdrawn."
+    body = {"action": "revoke", "reviewer": "Nguyễn Thị B", "reason": reason}
+    return _clear(client, {**body, "expected_revision": rev or _rev(client)})
+
+
+def test_reconciliation_then_unknown_clearance_leaves_the_state_reread(
+    client, drafted, settings, fake_cli
+):
+    """UI-B-02: the engine completes an earlier interrupted revocation (the clearance goes),
+    then refuses this one (unknown_clearance). The refusal is not "nothing changed": the next
+    read shows the engine's state after the reconciliation, not the kept snapshot."""
+    v = _local_vi(client, settings)
+    assert _clear(client, _set_body(v)).status_code == 200
+    before = _view(client)
+    assert before["voice"]["release"]["ok"] is True
+    client.get(f"{API}/narration/scenes/scene-001/audio?sha256={'0' * 64}")  # keep a snapshot
+    fake_cli.env["FAKE_MODE"] = "clearance_reconcile_unknown"
+    r = _revoke(client, before["revision"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "unknown_clearance"
+    after = _view(client)
+    assert after["voice_clearance"]["present"] is False
+    assert after["voice"]["release"]["ok"] is False
+    assert after["revision"] != before["revision"]
+
+
+def test_a_clearance_that_outlives_the_timeout_is_ambiguous_and_reread(
+    client, drafted, settings, fake_cli
+):
+    """UI-B-02: the engine wrote the clearance but the backend stopped waiting: 504
+    engine_timeout (outcome unknown), and the next read reports what the engine did."""
+    v = _local_vi(client, settings)
+    client.app.state.ctx.engine.read_timeout = 2.5
+    fake_cli.env.update(FAKE_MODE="clearance_slow", FAKE_SLOW_SECONDS="5")
+    r = _clear(client, _set_body(v))
+    assert r.status_code == 504 and r.json()["error"]["code"] == "engine_timeout"
+    fake_cli.env["FAKE_MODE"] = "ok"
+    after = _view(client)
+    assert after["voice_clearance"]["present"] is True  # it was recorded after all
+
+
+def test_a_preview_that_outlives_the_timeout_is_ambiguous_and_listed_after(
+    client, fixture_voice, settings, fake_cli
+):
+    """UI-B-04: the engine kept the preview but the response was lost to the timeout."""
+    client.app.state.ctx.engine.preview_timeout = 1.0
+    fake_cli.env.update(FAKE_MODE="preview_slow", FAKE_SLOW_SECONDS="4")
+    r = _preview(client)
+    assert r.status_code == 504 and r.json()["error"]["code"] == "engine_timeout"
+    fake_cli.env["FAKE_MODE"] = "ok"
+    assert [p["scene_id"] for p in _view(client)["previews"]] == ["scene-001"]
+
+
+def test_recovery_outcomes_are_passed_on(client, drafted, settings, fake_cli):
+    """UI-B-03: a revocation that set an unrecoverable journal aside and replaced a damaged
+    history, with its history step still pending, is reported field by field."""
+    v = _local_vi(client, settings)
+    assert _clear(client, _set_body(v)).status_code == 200
+    fake_cli.env["FAKE_MODE"] = "clearance_superseded"
+    r = _revoke(client)
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    assert res["superseded_pending"] is True
+    assert res["history_reset"]["damaged_file"].startswith(
+        "render/tts/voice-clearance-history.damaged-"
+    )
+    assert res["history_committed"] is False and res["reconcile_required"] is True
+
+
+def test_a_pending_journal_is_reported_as_pending_only(client, drafted, settings, fake_cli):
+    fake_cli.env["FAKE_MODE"] = "clearance_pending"
+    v = _view(client)
+    assert v["voice_clearance"]["pending"] is True
+    assert v["voice"]["release"]["ok"] is False  # the gate's judgement, not the journal's

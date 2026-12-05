@@ -427,7 +427,14 @@ Against engine `9adbd1d` (N2, D-126). `GET …/narration` adds `n2 {preview, cle
 - `not_clearable` → `409` with `details.reason` (`placeholder`, `accepted`, `rejected`, `unresolved`);
 - `unknown_clearance`, `history_tampered`, `pending_conflict` → `409` with the engine's message.
 
-**A partial commit is a success.** `history_committed: false` with `reconcile_required: true` means the clearance is in effect and its history entry is pending; the next `voice-clearance` command completes it (`voice_clearance.pending` in the state).
+**A partial commit is a success.** In a successful result, `history_committed: false` with `reconcile_required: true` means the clearance change (grant or revocation) is in effect and its history entry is pending; the next `voice-clearance` command completes it. The state's `voice_clearance.pending` is different: it means only that a journal is present. Whether its change took effect is not known from it, so the UI describes it neutrally and shows `voice.release` (the gate) as the judgement.
+
+**Failures and unknown outcomes (review UI-B-02/04).** A clearance or preview command may change the project and still fail. For example, the engine completes an earlier interrupted revocation, then answers `unknown_clearance`; or the backend stops waiting (`504 engine_timeout`) after the engine wrote. So:
+- the backend drops its kept snapshot after every attempt, whatever the outcome;
+- the page reads the narration again after every failure, and says whether that worked. If the re-read fails, the page keeps the last state with a warning that it, including the release status, is not re-verified;
+- the page reports a timeout, a lost connection or another server-side failure as an unknown outcome. A preview is never reported as "not made" in that case. A 4xx refusal is reported as the engine's (or the backend's) refusal.
+
+**Browser disconnects.** A preview or clearance request runs to completion, or to its timeout (preview: `YTA_READ_TIMEOUT_SECONDS` × 5; clearance: × 1), even if the browser goes away. The ASGI server does not cancel the handler on disconnect, so the project stays held until the engine finishes. The runner stops the engine's whole process group only on timeout, or if the handler itself is cancelled (for example at server shutdown).
 
 **Preview audio** is served only for a hash the loaded snapshot's `previews` lists, at exactly `render/tts/preview/<sha256>.wav` (any other path the index names is refused, `409 audio_integrity`), with the same `O_NOFOLLOW`, size, hash and `RIFF…WAVE` checks as scene audio. The index is informative only. Previews are not in the snapshot's `inputs`, so after a preview the backend drops its kept snapshot; a preview made from the CLI appears after **Check narration**.
 

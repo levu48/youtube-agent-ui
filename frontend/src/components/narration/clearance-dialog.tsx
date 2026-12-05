@@ -15,10 +15,12 @@ import {
   ApiError,
   api,
   type NarrationStudio,
+  type VoiceClearanceResult,
   type VoiceClearanceRevoke,
   type VoiceClearanceSet,
 } from "@/lib/api";
 import { NOT_CLEARABLE } from "@/lib/narration-status";
+import { isAmbiguous, outcomeText, useReread, type Reread } from "@/lib/outcome";
 import { qk } from "@/lib/queries";
 
 /** What the dialog was opened on. It never follows a later view: if the voice, its model or
@@ -49,41 +51,61 @@ export function voiceTargetChange(t: VoiceTarget, view: NarrationStudio): string
   return null;
 }
 
+/** What a successful command result says, in words (UI-B-03). The command's own completion
+ * fields decide the wording: a step the engine has not completed is never described as done. */
+export function clearanceNotes(r: VoiceClearanceResult): string[] {
+  const out: string[] = [];
+  const what = r.status === "revoked" ? "The revocation" : "The clearance";
+  if (r.reconcile_required) {
+    out.push(
+      `${what} is in effect. Its history entry is not written yet${r.reconcile_problem ? ` (${r.reconcile_problem})` : ""}; the next clearance command completes it.`,
+    );
+  }
+  if (r.observed_external_change) out.push("A change made outside the tool was recorded in the history first, as observed.");
+  if (r.superseded_pending) {
+    out.push(
+      "An earlier clearance change that could not be completed was set aside, unapplied and kept as a copy, before this revocation.",
+    );
+  }
+  if (r.history_reset) {
+    out.push(
+      r.history_committed
+        ? `The damaged history was kept as ${r.history_reset.damaged_file}, and a new history was started with this entry.`
+        : `The damaged history is to be kept as ${r.history_reset.damaged_file} and a new history started; that step is not complete yet, and the next clearance command completes it.`,
+    );
+  }
+  return out;
+}
+
 function useClearance(projectId: string, onDone: () => void) {
   const qc = useQueryClient();
-  return useMutation({
+  const reread = useReread(projectId);
+  const m = useMutation({
     mutationFn: (body: VoiceClearanceSet | VoiceClearanceRevoke) => api.voiceClearance(projectId, body),
+    onMutate: () => reread.reset(),
     onSuccess: (r) => {
       if (r.narration) qc.setQueryData(qk.studio(projectId), r.narration);
       else void qc.invalidateQueries({ queryKey: qk.studio(projectId) });
       toast.success(r.result.status === "revoked" ? "Voice clearance revoked" : "Voice clearance recorded");
-      if (r.result.reconcile_required) {
-        toast.info("It is in effect. Its history entry is not written yet; the next clearance command completes it.");
-      }
-      if (r.result.observed_external_change) {
-        toast.info("A change made outside the tool was recorded in the history first.");
-      }
-      if (r.result.history_reset) {
-        toast.warning(`The damaged history was kept as ${r.result.history_reset.damaged_file}; a new one was started.`);
-      }
+      for (const note of clearanceNotes(r.result)) toast.info(note, { duration: 20_000 });
       onDone();
     },
-    onError: (e) => {
-      if (e instanceof ApiError && ["revision_conflict", "recovery_required", "voice_changed"].includes(e.code)) {
-        void qc.invalidateQueries({ queryKey: qk.studio(projectId) });
-      }
-    },
+    // UI-B-02: any failure may follow an engine change (an earlier interrupted transaction
+    // completed first, or a write whose answer was lost): read the state again, always.
+    onError: () => void reread.run(),
   });
+  return { ...m, reread: reread.reread };
 }
 
-function ClearanceError({ error }: { error: unknown }) {
+function ClearanceError({ error, reread }: { error: unknown; reread: Reread }) {
   if (!error) return null;
   const e = error as ApiError | Error;
   const problems = e instanceof ApiError && Array.isArray(e.details?.problems) ? (e.details.problems as string[]) : [];
   const reason = e instanceof ApiError && typeof e.details?.reason === "string" ? NOT_CLEARABLE[e.details.reason] : null;
+  const ambiguous = isAmbiguous(e);
   return (
     <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-danger">
-      <p>{e.message}</p>
+      <p>{ambiguous ? "The request did not complete normally." : "The engine refused."} {e.message}</p>
       {reason ? <p className="mt-1">The engine says {reason}.</p> : null}
       {problems.length ? (
         <ul className="mt-1 list-disc pl-5">
@@ -92,6 +114,15 @@ function ClearanceError({ error }: { error: unknown }) {
           ))}
         </ul>
       ) : null}
+      {outcomeText(
+        e,
+        reread,
+        "the engine may have recorded or withdrawn the clearance before the answer was lost. Check the voice rights, as read again, before trying again.",
+      ).map((t) => (
+        <p key={t} className="mt-1">
+          {t}
+        </p>
+      ))}
     </div>
   );
 }
@@ -103,7 +134,7 @@ const lines = (s: string) =>
     .filter(Boolean);
 
 export function VoiceClearanceDialog({
-  target,
+  target: opened,
   view,
   projectId,
   block,
@@ -117,6 +148,9 @@ export function VoiceClearanceDialog({
 }) {
   const id = useId();
   const save = useClearance(projectId, onClose);
+  // The binding: what the reviewer saw. Re-binding to the current state keeps what was typed
+  // but withdraws the statement, which must be confirmed again for the voice as shown now.
+  const [target, setTarget] = useState(opened);
   const ack = view.voice_acknowledgement ?? "";
   const [f, setF] = useState({ reviewer: "", evidence: "", rationale: "", expires: "" });
   const [agreed, setAgreed] = useState(false);
@@ -169,9 +203,22 @@ export function VoiceClearanceDialog({
           </p>
           {view.voice?.notes ? <p className="text-sm text-muted-foreground">{view.voice.notes}</p> : null}
           {changed ? (
-            <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-danger">
-              {changed}
-            </p>
+            <div role="alert" className="space-y-2 rounded border border-red-200 bg-red-50 p-2 text-sm text-danger">
+              <p>{changed}</p>
+              {voiceTarget(view) ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setTarget(voiceTarget(view)!);
+                    setAgreed(false);
+                    save.reset();
+                  }}
+                >
+                  Review the voice as it is now (keeps what you typed)
+                </Button>
+              ) : null}
+            </div>
           ) : null}
           <LineField label="Reviewer" value={f.reviewer} onChange={(v) => setF({ ...f, reviewer: v })} required hint={REVIEWER_HINT} />
           <div className="space-y-1">
@@ -231,7 +278,7 @@ export function VoiceClearanceDialog({
               </Label>
             </div>
           </div>
-          <ClearanceError error={save.error} />
+          <ClearanceError error={save.error} reread={save.reread} />
         </div>
         <DialogFooter>
           {reason ? <p className="mr-auto text-xs text-muted-foreground">{reason}</p> : null}
@@ -262,7 +309,7 @@ export function RevokeClearanceDialog({
   onClose: () => void;
 }) {
   const save = useClearance(projectId, onClose);
-  const [revision] = useState(view.revision);
+  const [revision, setRevision] = useState(view.revision);
   const [f, setF] = useState({ reviewer: "", reason: "" });
   const changed =
     view.revision !== revision
@@ -287,9 +334,23 @@ export function RevokeClearanceDialog({
         </DialogHeader>
         <div className="space-y-3">
           {changed ? (
-            <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-danger">
-              {changed}
-            </p>
+            <div role="alert" className="space-y-2 rounded border border-red-200 bg-red-50 p-2 text-sm text-danger">
+              <p>{changed}</p>
+              {view.voice_clearance?.present ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setRevision(view.revision);
+                    save.reset();
+                  }}
+                >
+                  Use the narration as it is now (keeps what you typed)
+                </Button>
+              ) : (
+                <p>There is no clearance to revoke any more.</p>
+              )}
+            </div>
           ) : null}
           <LineField label="Reviewer" value={f.reviewer} onChange={(v) => setF({ ...f, reviewer: v })} required hint={REVIEWER_HINT} />
           <TextField
@@ -299,7 +360,7 @@ export function RevokeClearanceDialog({
             required
             hint="Why the clearance is withdrawn (kept in the history)."
           />
-          <ClearanceError error={save.error} />
+          <ClearanceError error={save.error} reread={save.reread} />
         </div>
         <DialogFooter>
           {reason ? <p className="mr-auto text-xs text-muted-foreground">{reason}</p> : null}

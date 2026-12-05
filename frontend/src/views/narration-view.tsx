@@ -131,7 +131,7 @@ export function NarrationView() {
       />
       {view.isLoading ? (
         <LoadingSkeleton rows={3} label="Loading narration" />
-      ) : view.isError ? (
+      ) : view.isError && !v ? (
         view.error instanceof ApiError && view.error.status === 404 ? (
           <EmptyState title="Project not found" action={<Button asChild><Link href="/">Back to Dashboard</Link></Button>} />
         ) : (
@@ -139,6 +139,14 @@ export function NarrationView() {
         )
       ) : v ? (
         <div className="space-y-5">
+          {view.isError ? (
+            // UI-B-02: a failed re-read keeps the last state on screen (and any dialog with what
+            // was typed in it), but says it is no longer verified.
+            <div role="alert" className="rounded-[var(--radius-card)] border border-red-300 bg-red-50 p-4 text-sm text-danger">
+              The narration could not be read again ({(view.error as Error).message}). What is shown, including the voice
+              release status, is the last state read and has not been re-verified. Use Check narration to try again.
+            </div>
+          ) : null}
           <NarrationRecovery view={v} />
           {shownJob ? <JobCard key={shownJob} jobId={shownJob} titleByType /> : null}
           {!G1_CURRENT.has(v.gates.g1.status) ? (

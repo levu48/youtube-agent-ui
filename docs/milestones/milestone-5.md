@@ -205,7 +205,15 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - **What the backend refuses before the engine:** another voice or weights (`voice_changed`), and any other statement text.
 - **What the engine refuses:** a rule failure (`clearance_invalid`, with its problems), a voice that needs no clearance or can never have one (`not_clearable`), and a model replaced since the review (`target_changed`, shown as `voice_changed`).
 - **Revoke clearance…** needs the reviewer and a reason. Revoking is never blocked by a damaged history.
-- **A partial commit** (`reconcile_required`) is reported as done, with a note that the next clearance command completes the history.
+- **A partial commit** (`reconcile_required` in a successful result) is reported as in effect, with a note that the next clearance command completes the history. The notes follow the result's completion fields:
+  - a set-aside journal (`superseded_pending`) is reported;
+  - a history reset is described as done only when `history_committed` is true.
+- **A pending journal** in the state (`voice_clearance.pending`) is described neutrally, as a change pending recovery whose effect is not shown. The release status stays the gate's (review UI-B-01).
+- **After any failed clearance or preview,** the page reads the narration again (review UI-B-02/04):
+  - **A refusal** is the engine's. The re-read shows any change the engine made first, such as completing an earlier interrupted revocation.
+  - **A timeout or lost answer** is an unknown outcome. A preview the engine may have kept is not reported as "not made".
+  - **If the re-read fails,** the page keeps the last state with a warning that it, including the release status, is not re-verified.
+  - **The dialogs keep what was typed.** A dialog whose binding moved can be re-bound to the current state; the statement must then be confirmed again.
 - **Real-engine coverage (offline):**
   - **Backend test.** A clearance is recorded on a dummy installed `vi_VN-vais1000-medium` model (the engine hashes the weights file and loads no model). It is accepted by the gate, and the CLI agrees. A weak rationale is refused with the engine's problems. A replaced model is refused by revision. The clearance is then revoked, with history. A fixture preview publishes nothing, keeps the revision, is cached on repeat, is served by its hash, and appears in the CLI's state.
   - **E2E journey.** The same flow in the browser on both engines, with axe on both dialogs.

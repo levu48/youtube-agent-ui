@@ -65,6 +65,8 @@ class EngineService:
     def __init__(self, cli: EngineCLI, *, read_timeout: float = 60.0) -> None:
         self.cli = cli
         self.read_timeout = read_timeout
+        # One scene of speech with Piper may take a while; the request holds the project.
+        self.preview_timeout = read_timeout * 5
         self._status_cache: dict[str, tuple[float, StatusSummary]] = {}
         self._sem = asyncio.Semaphore(4)
         self._subcommands: tuple[float, frozenset[str] | None] | None = None
@@ -342,7 +344,7 @@ class EngineService:
             voices_dir=voices_dir,
         )  # fmt: skip
         async with self._sem:
-            return await self.cli.run(args, timeout=self.read_timeout * 5)
+            return await self.cli.run(args, timeout=self.preview_timeout)
 
     async def voice_clearance(self, args: list[str]) -> EngineResult:
         """``voice-clearance set|revoke --json`` (D-126), argv from the builders."""

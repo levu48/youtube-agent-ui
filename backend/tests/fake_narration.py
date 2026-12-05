@@ -16,7 +16,12 @@ fails: exit 8 ``tts_failed``), ``narration_superseded`` (exit 9 ``narration_supe
 ``narration_no_piper`` (the local provider is unavailable), ``narration_refresh_fails``
 (the result reports ``refresh_required``), ``narration_state_fail`` (narration-state exits 1),
 ``preview_busy`` (another preview holds the lock), ``clearance_partial`` (the history step is
-left to the next command).
+left to the next command). Representative recovery outcomes (results only; the engine's
+transaction is not reproduced): ``clearance_pending`` (a journal is reported pending),
+``clearance_reconcile_unknown`` (revoke: an earlier interrupted revocation is completed first,
+removing the clearance, then ``unknown_clearance``), ``clearance_superseded`` (revoke: an
+unrecoverable journal set aside, a damaged history replaced, the history step pending),
+``clearance_slow`` / ``preview_slow`` (the command writes, then outlives the backend's timeout).
 
 N2 (D-126): ``narrate-preview`` writes ``render/tts/preview/<sha256>.wav`` and its index (the
 newest 30 kept; never narration, not in the revision); ``voice-clearance set|revoke`` writes
@@ -44,6 +49,7 @@ PENDING = "render/tts/voice-clearance.pending.json"
 PREVIEW_DIR = "render/tts/preview"
 PREVIEW_INDEX = f"{PREVIEW_DIR}/index.json"
 MAX_PREVIEWS = 30
+DAMAGED = "render/tts/voice-clearance-history.damaged-20261205T000000Z-abcdef012345.json"
 VOICE_ACK = "I understand this is my rights attestation, not tool-verified legal advice."
 REVISION_FILES = (SETTINGS, MANIFEST, NARRATED, CLEARANCE, HISTORY, PENDING, "review.json",
                   "storyboard.draft.json", "input.json")  # fmt: skip
@@ -203,7 +209,7 @@ def _clearance_status(root: Path) -> dict:
                      "provider": e["provider"],
                      "model_weights_sha256": e.get("model_weights_sha256"),
                      "history_reset": None} for e in entries],
-        "pending": (root / PENDING).is_file(),
+        "pending": (root / PENDING).is_file() or os.environ.get("FAKE_MODE") == "clearance_pending",
     }  # fmt: skip
 
 
@@ -690,6 +696,8 @@ def _preview(root: Path, o: dict) -> int:  # noqa: C901
         status = "cached"
     index["entries"] = [e for e in index["entries"] if e is not hit][-(MAX_PREVIEWS - 1) :] + [hit]
     (root / PREVIEW_INDEX).write_text(json.dumps(index), "utf-8")
+    if mode == "preview_slow":
+        time.sleep(float(os.environ.get("FAKE_SLOW_SECONDS", "3")))  # kept; backend gave up
     return _out({"status": status, "scene_id": row["scene_id"], "revision": st["revision"],
                  "preview": hit, "matches_project_settings": key == project_key,
                  "published": False, "note": "A preview is never published."})  # fmt: skip
@@ -732,6 +740,15 @@ def _clearance(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0
         entries.append(e)
         return e
 
+    mode = os.environ.get("FAKE_MODE", "")
+    if action == "revoke" and mode == "clearance_reconcile_unknown" and before is not None:
+        # an earlier revocation's journal is completed first (the file goes), then this one
+        # finds nothing to revoke
+        (root / CLEARANCE).unlink()
+        entry("revoked", "Earlier Reviewer", None, reason="completed from the pending journal")
+        (root / HISTORY).parent.mkdir(parents=True, exist_ok=True)
+        (root / HISTORY).write_text(json.dumps(hist, ensure_ascii=False), "utf-8")
+        return _error("unknown_clearance", 2, f"there is no {CLEARANCE} to revoke")
     observed = False
     if entries and entries[-1]["clearance_file_sha256"] != before:
         entry("external_change", None, before)
@@ -786,19 +803,26 @@ def _clearance(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0
         (root / CLEARANCE).unlink()
         last = entry("revoked", who, None, reason=reason)
         status, kind = "revoked", "revoked"
-    partial = os.environ.get("FAKE_MODE") == "clearance_partial"
+    superseded = mode == "clearance_superseded" and action == "revoke"
+    partial = mode == "clearance_partial" or superseded
     (root / HISTORY).parent.mkdir(parents=True, exist_ok=True)
     (root / HISTORY).write_text(json.dumps(hist, ensure_ascii=False), "utf-8")
+    if mode == "clearance_slow":
+        time.sleep(float(os.environ.get("FAKE_SLOW_SECONDS", "3")))  # written; backend gave up
     after = _state(root)
     return _out({
         "status": status, "action": kind,
         "voice": {k: voice.get(k) for k in ("id", "provider", "model_weights_sha256")},
         "clearance": _load(root, CLEARANCE),
         "history_entry": {"id": last["id"], "seq": last["seq"], "action": last["action"]},
-        "observed_external_change": observed, "history_reset": None,
+        "observed_external_change": observed,
+        "history_reset": {"damaged_file": DAMAGED, "damaged_sha256": "e" * 64,
+                          "problems": ["entry 2 does not chain"]} if superseded else None,
         "history_committed": not partial, "reconcile_required": partial,
         "reconcile_problem": "history write refused" if partial else None,
-        "superseded_pending": None, "previous_revision": st["revision"],
+        "superseded_pending": {"archive": "render/tts/voice-clearance.pending.superseded-x.json"}
+        if superseded else None,
+        "previous_revision": st["revision"],
         "revision": after["revision"], "refresh_required": False, "refresh_error": None,
         "release": (after["voice"] or {}).get("release"),
     })  # fmt: skip

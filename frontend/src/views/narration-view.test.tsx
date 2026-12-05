@@ -631,10 +631,171 @@ describe("narration studio: voice clearance (UI-B)", () => {
     });
   });
 
-  it("explains a damaged history and a pending history entry", async () => {
-    setup({}, n2({ voice_clearance: { ...n2().voice_clearance!, pending: true,
-      history_problems: ["entry 2 does not chain to entry 1"] } }));
-    expect(await screen.findByText(/its history entry is not written yet/)).toBeInTheDocument();
-    expect(screen.getByText("entry 2 does not chain to entry 1")).toBeInTheDocument();
+  it("shows a damaged history", async () => {
+    setup({}, n2({ voice_clearance: { ...n2().voice_clearance!, history_problems: ["entry 2 does not chain to entry 1"] } }));
+    expect(await screen.findByText("entry 2 does not chain to entry 1")).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------- UI-B round 1 (review)
+
+describe("narration studio: pending recovery and ambiguous outcomes (UI-B round 1)", () => {
+  const W = "1".repeat(64);
+  const cleared = (over: Partial<NonNullable<NarrationStudio["voice_clearance"]>> = {}) => ({
+    ...n2().voice_clearance!,
+    present: true,
+    source: "voice_clearance",
+    clearance: { voice_id: "vi_VN-vais1000-medium", provider: "local", model_weights_sha256: W,
+      licence_and_lineage_evidence: ["https://x.org/a"], decision: "cleared_for_project_publication",
+      reviewer: "Nguyễn Thị B", reviewed_at: "2026-12-05T00:00:00+00:00", expires_at: null, rationale: "r" },
+    ...over,
+  });
+  const releaseOk = { ...studio().voice!, release: { basis: "human_attestation (voice-clearance.json)", ok: true, findings: [] } };
+
+  it.each([
+    ["a pending grant (clearance present)", { voice: releaseOk, voice_clearance: cleared({ pending: true }) }, "Release: allowed"],
+    ["a pending revocation (no clearance)", { voice_clearance: { ...n2().voice_clearance!, pending: true } }, "Release: not cleared"],
+    ["a conflicting journal (damaged history)",
+      { voice_clearance: cleared({ pending: true, history_problems: ["the journal does not continue the history"] }) },
+      "Release: not cleared"],
+  ])("UI-B-01: %s is described neutrally; the release status stays the gate's", async (_name, over, release) => {
+    setup({}, n2(over as Partial<NarrationStudio>));
+    const panel = (await screen.findByRole("heading", { name: "Voice rights" })).closest("section")!;
+    expect(within(panel).getByText(/An interrupted clearance change is pending recovery\. Whether it took effect is not shown here/))
+      .toBeInTheDocument();
+    expect(within(panel).queryByText(/is in effect/)).not.toBeInTheDocument();
+    expect(within(panel).getByText(release)).toBeInTheDocument();
+  });
+
+  it("UI-B-01/03: a successful command result's notes follow its completion fields", async () => {
+    const { clearanceNotes } = await import("@/components/narration/clearance-dialog");
+    const base = { status: "recorded" as const, action: "set", history_committed: true, reconcile_required: false,
+      reconcile_problem: null, observed_external_change: false, history_reset: null, superseded_pending: false,
+      revision: REV, refresh_required: false, release: null };
+    expect(clearanceNotes(base)).toEqual([]);
+    expect(clearanceNotes({ ...base, history_committed: false, reconcile_required: true, reconcile_problem: "disk full" })).toEqual([
+      "The clearance is in effect. Its history entry is not written yet (disk full); the next clearance command completes it.",
+    ]);
+    const revoked = { ...base, status: "revoked" as const, action: "revoked", superseded_pending: true,
+      history_reset: { damaged_file: "render/tts/h.damaged.json", problems: ["x"] } };
+    expect(clearanceNotes(revoked)).toEqual([
+      "An earlier clearance change that could not be completed was set aside, unapplied and kept as a copy, before this revocation.",
+      "The damaged history was kept as render/tts/h.damaged.json, and a new history was started with this entry.",
+    ]);
+    const pendingReset = clearanceNotes({ ...revoked, history_committed: false, reconcile_required: true });
+    expect(pendingReset[0]).toMatch(/^The revocation is in effect\. Its history entry is not written yet/);
+    expect(pendingReset[2]).toMatch(/is to be kept as render\/tts\/h\.damaged\.json and a new history started; that step is not complete yet/);
+    expect(pendingReset.join(" ")).not.toMatch(/was started/);
+  });
+
+  it("UI-B-02: a refusal after the engine reconciled an earlier change reads the state again", async () => {
+    let v = n2({ voice: releaseOk, voice_clearance: cleared() });
+    const { calls, user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "POST /projects/p1/narration/voice-clearance": () => {
+        // the engine completed an earlier interrupted revocation, then found nothing to revoke
+        v = n2({ revision: "e".repeat(64) });
+        return { status: 409, json: { error: { code: "unknown_clearance", message: "there is no voice-clearance.json to revoke" } } };
+      },
+    }, v);
+    const panel = (await screen.findByRole("heading", { name: "Voice rights" })).closest("section")!;
+    await user.click(within(panel).getByRole("button", { name: "Revoke clearance…" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Nguyễn Thị B");
+    await user.type(within(dialog).getByLabelText(/Reason/), "The base model's licence terms changed again this week.");
+    const gets = calls.filter((c) => c.method === "GET" && c.path === "/projects/p1/narration").length;
+    await user.click(within(dialog).getByRole("button", { name: /Revoke clearance/ }));
+    const alert = await within(dialog).findByText(/The engine refused\. there is no voice-clearance\.json to revoke/);
+    expect(alert).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByText(/The engine's state was read again/)).toBeInTheDocument());
+    expect(calls.filter((c) => c.method === "GET" && c.path === "/projects/p1/narration").length).toBeGreaterThan(gets);
+    expect(within(dialog).getByText("There is no clearance to revoke any more.")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/The outcome is not known/)).not.toBeInTheDocument();
+    expect(screen.getByText("Release: not cleared")).toBeInTheDocument();
+  });
+
+  it("UI-B-02: a timeout is an unknown outcome; the state is read again and the input kept for a re-bound retry", async () => {
+    let v = n2();
+    const { user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "POST /projects/p1/narration/voice-clearance": () => {
+        v = n2({ revision: "e".repeat(64), voice: releaseOk, voice_clearance: cleared() }); // it was recorded
+        return { status: 504, json: { error: { code: "engine_timeout", message: "The engine did not finish in time." } } };
+      },
+    }, v);
+    await user.click(await screen.findByRole("button", { name: "Record voice clearance…" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Nguyễn Thị B");
+    await user.type(within(dialog).getByLabelText(/Licence and lineage evidence/), "https://x.org/a");
+    await user.type(within(dialog).getByLabelText(/Rights analysis/),
+      "The VAIS-1000 corpus is licensed CC BY 4.0 and the base model's research licence was reviewed with counsel for us.");
+    await user.click(within(dialog).getByLabelText("I make this statement, as written above."));
+    await user.click(within(dialog).getByRole("button", { name: /Record clearance/ }));
+    expect(await within(dialog).findByText(/The outcome is not known: the engine may have recorded or withdrawn the clearance/))
+      .toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByText(/The engine's state was read again/)).toBeInTheDocument());
+    expect(screen.getByText("Release: allowed")).toBeInTheDocument(); // the engine's account, read again
+    // The revision moved: the dialog locks, and can be re-bound without losing the text.
+    await user.click(within(dialog).getByRole("button", { name: /Review the voice as it is now/ }));
+    expect(within(dialog).getByLabelText(/Reviewer/)).toHaveValue("Nguyễn Thị B");
+    expect(within(dialog).getByLabelText("I make this statement, as written above.")).not.toBeChecked();
+  });
+
+  it("UI-B-02: when the state cannot be read again, the page says the release status is not re-verified", async () => {
+    let fail = false;
+    const { user } = setup({
+      "GET /projects/p1/narration": () =>
+        fail ? { status: 503, json: { error: { code: "state_unavailable", message: "The engine's narration state could not be read." } } }
+          : { json: n2() },
+      "POST /projects/p1/narration/voice-clearance": () => {
+        fail = true;
+        return { status: 504, json: { error: { code: "engine_timeout", message: "The engine did not finish in time." } } };
+      },
+    }, n2());
+    await user.click(await screen.findByRole("button", { name: "Record voice clearance…" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Nguyễn Thị B");
+    await user.type(within(dialog).getByLabelText(/Licence and lineage evidence/), "https://x.org/a");
+    await user.type(within(dialog).getByLabelText(/Rights analysis/),
+      "The VAIS-1000 corpus is licensed CC BY 4.0 and the base model's research licence was reviewed with counsel for us.");
+    await user.click(within(dialog).getByLabelText("I make this statement, as written above."));
+    await user.click(within(dialog).getByRole("button", { name: /Record clearance/ }));
+    expect(await within(dialog).findByText(/could not be read again, so what the page shows \(including the release status\) has not been re-verified/,
+      {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Reviewer/)).toHaveValue("Nguyễn Thị B"); // input kept
+    expect(screen.getByText(/including the voice release status, is the last state read and has not been re-verified/))
+      .toBeInTheDocument();
+  });
+
+  it("UI-B-04: a preview timeout is not reported as nothing made; the list is read again", async () => {
+    let v = n2();
+    const { user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "POST /projects/p1/narration/preview": () => {
+        v = n2({ previews: [kept()] }); // the engine kept it; the answer was lost
+        return { status: 504, json: { error: { code: "engine_timeout", message: "The engine did not finish in time." } } };
+      },
+    }, v);
+    const first = (await screen.findByRole("heading", { name: "1. scene-001" })).closest("li")!;
+    await user.click(within(first).getByRole("button", { name: "Preview this scene" }));
+    const alert = await within(first).findByRole("alert");
+    expect(alert).toHaveTextContent("The preview request did not complete normally");
+    expect(alert).toHaveTextContent("The outcome is not known: the engine may have made the preview");
+    expect(alert).not.toHaveTextContent("The preview was not made");
+    expect(await within(first).findByLabelText("Preview of scene-001 (not published)")).toBeInTheDocument();
+  });
+
+  it("UI-B-04: a definite refusal says no preview was made", async () => {
+    setup({
+      "POST /projects/p1/narration/preview": () => ({
+        status: 409, json: { error: { code: "tts_failed", message: "scene scene-001: boom" } },
+      }),
+    }, n2());
+    const user = userEvent.setup();
+    const first = (await screen.findByRole("heading", { name: "1. scene-001" })).closest("li")!;
+    await user.click(within(first).getByRole("button", { name: "Preview this scene" }));
+    const alert = await within(first).findByRole("alert");
+    expect(alert).toHaveTextContent("The preview was not made: scene scene-001: boom");
+    expect(alert).not.toHaveTextContent("The outcome is not known");
   });
 });

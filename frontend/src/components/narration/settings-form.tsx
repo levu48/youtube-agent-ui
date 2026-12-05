@@ -5,6 +5,7 @@ import { Headphones, Save } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 
+import { PreviewFailure } from "@/components/narration/panels";
 import { overridesText, type PreviewControl } from "@/components/narration/preview";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -288,9 +289,7 @@ export function SettingsForm({
             </Button>
           </div>
           {preview.error && askedHere === preview.error.sceneId ? (
-            <p role="alert" className="text-sm text-danger">
-              The preview was not made: {preview.error.error.message}
-            </p>
+            <PreviewFailure error={preview.error.error} reread={preview.reread} />
           ) : null}
         </div>
       ) : null}
