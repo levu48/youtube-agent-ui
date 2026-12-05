@@ -405,6 +405,32 @@ Any difference runs `narration-state` again, one run per project at a time.
 - `--force`, `--replace-modified`, `--replace-output`, `--storyboard`, `--output`, `--audio-dir`, `--work-dir`, `--reset`;
 - a user-supplied `--voices-dir`. It comes only from the backend setting `YTA_VOICES_DIR`; without it, the engine uses its default folder.
 
+## Milestone 5, UI-B: single-scene preview and voice clearance (implemented)
+
+Against engine `9adbd1d` (N2, D-126). `GET …/narration` adds `n2 {preview, clearance}` (whether `ytagent --help` lists `narrate-preview` and `voice-clearance`; an unreadable list assumes the pinned engine) and `voice_acknowledgement` (the engine's statement, sent back verbatim). The engine's `previews`, `previews_problem` and `voice_clearance` pass through. With an engine before D-126, the endpoints below are refused with `502 engine_unsupported`, and the page offers neither feature.
+
+| Method and path | Engine command | Body | Response |
+|---|---|---|---|
+| `POST /projects/{id}/narration/preview` | `narrate-preview --project-root --scene=S --expect-revision=R [overrides] --json`, while the project is held; timeout 5 × the read timeout | `expected_revision`, `scene_id`, `overrides {provider?, voice?, speed?, pause_…_ms?, target_lufs?}` (strict; the settings' ranges; for this preview only, never saved) | `{result {status: synthesised\|cached, scene_id, preview {scene_id, audio_sha256, duration_seconds, integrated_lufs, true_peak_dbtp, inserted_pause_seconds, created_at, revision, synthetic_placeholder, settings, overrides, voice {id, provider, rights}}, matches_project_settings, revision}, narration}` |
+| `GET /projects/{id}/narration/preview/{sha256}` | read, verified | — | the preview WAV, as for scene audio (immutable, ranges) |
+| `POST /projects/{id}/narration/voice-clearance` | `voice-clearance set --project-root --expect-revision=R --reviewer=… --expected-weights-sha256=H --evidence=…… --rationale=… --acknowledgement=… [--expires-at=DT23:59:59Z] --json`, or `voice-clearance revoke … --reviewer=… --reason=… --json`, while the project is held | `set`: `action: "set"`, `expected_revision`, `voice_id`, `provider`, `expected_weights_sha256`, `reviewer`, `evidence` (1–20 single-line items), `rationale`, `acknowledgement`, `expires_at?` (a date: the end of that day, UTC). `revoke`: `action: "revoke"`, `expected_revision`, `reviewer`, `reason` | `{result {status: recorded\|revoked, action, voice, history_entry {id, seq, action}, observed_external_change, history_reset {damaged_file, problems}?, history_committed, reconcile_required, reconcile_problem, superseded_pending, previous_revision, revision, refresh_required, release {basis, ok}}, narration}` |
+
+**Refused before any engine run** (in addition to UI-A's `recovery_required` and `revision_conflict`, from a fresh `narration-state`):
+- preview: `403 fixture_not_allowed` for a fixture override, or a fixture project, without `YTA_ALLOW_FIXTURE_PROVIDER`; `404` for a scene the snapshot does not list;
+- clearance `set`: `409 voice_changed` unless the project's voice id, provider and installed weights are exactly the ones in the request (the reviewer's); `422` unless `acknowledgement` is the engine's sentence.
+
+**Engine refusals** (in addition to UI-A's):
+- `concurrency` with `details.reason: preview_running` → `409 preview_running` (the engine waits 1 s for another preview, then refuses; previews are never queued);
+- `tts_failed` → `409` (the preview's synthesis failed; nothing kept);
+- `target_changed` → `409 voice_changed`;
+- `clearance_invalid` → `422` with `details.problems` (the gate's own rules);
+- `not_clearable` → `409` with `details.reason` (`placeholder`, `accepted`, `rejected`, `unresolved`);
+- `unknown_clearance`, `history_tampered`, `pending_conflict` → `409` with the engine's message.
+
+**A partial commit is a success.** `history_committed: false` with `reconcile_required: true` means the clearance is in effect and its history entry is pending; the next `voice-clearance` command completes it (`voice_clearance.pending` in the state).
+
+**Preview audio** is served only for a hash the loaded snapshot's `previews` lists, at exactly `render/tts/preview/<sha256>.wav` (any other path the index names is refused, `409 audio_integrity`), with the same `O_NOFOLLOW`, size, hash and `RIFF…WAVE` checks as scene audio. The index is informative only. Previews are not in the snapshot's `inputs`, so after a preview the backend drops its kept snapshot; a preview made from the CLI appears after **Check narration**.
+
 ## Milestone 3 (proposed): research and G2
 
 **Status: proposed, now implemented.** UI-A, UI-B and UI-C implemented the rows above; this table is kept as the original proposal. The endpoints need the engine additions E1–E3 ([milestone-3.md](milestones/milestone-3.md#critical-dependency--engine-capabilities-e1-e2-e3)). The UI never writes engine files: every mutation is one allowlisted engine command, and every mutation carries the `expected_revision` from `GET …/research` (the engine's `research-check --json` `revision`). The common rules match M2: CSRF and origin on mutations, the project held during the call (`409 job_conflict` / `project_busy`), and no absolute paths in responses.

@@ -1,10 +1,11 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Save } from "lucide-react";
+import { Headphones, Save } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 
+import { overridesText, type PreviewControl } from "@/components/narration/preview";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,8 +59,23 @@ function voicesFor(view: NarrationStudio, provider: string): CatalogVoice[] {
  * a new revision (another tab, the CLI, a job) starts the form afresh, while a refetch of the
  * same revision keeps what the reviewer is typing.
  */
-export function SettingsForm({ view, projectId, block }: { view: NarrationStudio; projectId: string; block: string | null }) {
+export function SettingsForm({
+  view,
+  projectId,
+  block,
+  preview = null,
+  previewBlock = null,
+}: {
+  view: NarrationStudio;
+  projectId: string;
+  block: string | null;
+  /** Hear unsaved settings on one scene (engine D-126): sent as overrides, never saved. */
+  preview?: PreviewControl | null;
+  previewBlock?: string | null;
+}) {
   const id = useId();
+  const [previewScene, setPreviewScene] = useState(view.scenes[0]?.scene_id ?? "");
+  const [askedHere, setAskedHere] = useState<string | null>(null);
   const qc = useQueryClient();
   const current = view.settings;
   const [draft, setDraft] = useState<NarrationSettings | null>(current);
@@ -236,6 +252,48 @@ export function SettingsForm({ view, projectId, block }: { view: NarrationStudio
         ) : null}
         {invalid && !fixtureDraft ? <span className="text-sm text-danger">A value is outside the engine&apos;s range.</span> : null}
       </div>
+      {preview && dirty && !invalid && view.scenes.length ? (
+        <div className="space-y-2 rounded-lg border border-dashed p-3">
+          <p className="text-sm">
+            Hear these unsaved settings ({overridesText(changes)}) on one scene before saving. They are used for this preview
+            only and never saved; the preview appears under its scene.
+          </p>
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor={`${id}-pscene`}>Scene</Label>
+              <select
+                id={`${id}-pscene`}
+                className={`${selectClass} min-w-40`}
+                value={previewScene}
+                onChange={(e) => setPreviewScene(e.target.value)}
+              >
+                {view.scenes.map((sc) => (
+                  <option key={sc.scene_id} value={sc.scene_id}>
+                    {sc.index}. {sc.scene_id}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={Boolean(previewBlock) || preview.pending !== null || !previewScene}
+              title={previewBlock ?? undefined}
+              onClick={() => {
+                setAskedHere(previewScene);
+                preview.run(previewScene, changes);
+              }}
+            >
+              <Headphones aria-hidden /> {preview.pending && askedHere === preview.pending ? "Synthesising…" : "Preview with these settings"}
+            </Button>
+          </div>
+          {preview.error && askedHere === preview.error.sceneId ? (
+            <p role="alert" className="text-sm text-danger">
+              The preview was not made: {preview.error.error.message}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </form>
   );
 }

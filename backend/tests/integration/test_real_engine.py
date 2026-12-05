@@ -1320,3 +1320,151 @@ def test_narration_studio_with_real_engine(settings):
         after = c.get(f"{api}/narration").json()
         assert {s["state"] for s in after["scenes"]} == {"current"}
         assert after["publication"]["status"] == "current"
+
+
+def test_preview_and_voice_clearance_with_real_engine(settings, tmp_path):
+    """M5 UI-B on the real engine (D-126, offline). A fixture-voice preview publishes nothing,
+    keeps the revision, is cached on repeat and is served by its hash. A clearance of the
+    Vietnamese default voice (a dummy installed model: the engine binds the weights' hash and
+    loads no model) is recorded with the backend's copy of the engine's statement, the voice
+    gate accepts it (as the CLI reports too), and a revocation withdraws it, with history."""
+    import hashlib
+
+    from app.narration_schemas import VOICE_ACKNOWLEDGEMENT
+
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    model = voices / "vi_VN-vais1000-medium.onnx"
+    model.write_bytes(b"not a real onnx model, only its bytes are hashed\n" * 64)
+    (voices / "vi_VN-vais1000-medium.onnx.json").write_text(
+        json.dumps({"language": {"code": "vi_VN"}}), "utf-8"
+    )
+    weights = hashlib.sha256(model.read_bytes()).hexdigest()
+    settings.allow_fixture_provider = True
+    settings.voices_dir = voices
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root_real / "hcm-demo"
+    with Client(create_app(settings)) as c:
+        assert (
+            c.post("/api/v1/projects", json={**PROJECT, "duration_seconds": 60}).status_code == 201
+        )
+        job_id = c.post(f"{api}/draft-jobs", json={"provider": "fixture"}).json()["job_id"]
+        wait_for(
+            lambda: c.get(f"/api/v1/jobs/{job_id}").json()["status"] == "succeeded", timeout=60
+        )
+        draft = c.get(f"{api}/draft").json()
+        r = c.post(
+            f"{api}/draft/approve",
+            json={
+                "reviewer": "Nguyễn Văn A",
+                "confirm": True,
+                "review_token": draft["review_token"],
+            },
+        )
+        assert r.status_code == 200, r.text
+
+        # ---- clearance: the default local voice, manual_review, its exact weights
+        view = c.get(f"{api}/narration").json()
+        assert view["n2"] == {"preview": True, "clearance": True}
+        voice = view["voice"]
+        assert (voice["id"], voice["rights"], voice["installed"]) == (
+            "vi_VN-vais1000-medium", "manual_review", True,
+        )  # fmt: skip
+        assert voice["model_weights_sha256"] == weights
+        assert voice["release"]["ok"] is False
+        assert view["voice_clearance"]["present"] is False
+        body = {
+            "action": "set",
+            "expected_revision": view["revision"],
+            "voice_id": voice["id"],
+            "provider": "local",
+            "expected_weights_sha256": weights,
+            "reviewer": "Nguyễn Thị B",
+            "evidence": ["https://huggingface.co/rhasspy/piper-voices/blob/main/vi/MODEL_CARD"],
+            "rationale": (
+                "The VAIS-1000 corpus is licensed CC BY 4.0 and the base model's research "
+                "licence was reviewed with counsel, who confirmed publication with attribution."
+            ),
+            "acknowledgement": VOICE_ACKNOWLEDGEMENT,
+        }
+        weak = c.post(f"{api}/narration/voice-clearance", json={**body, "rationale": "Fine."})
+        assert weak.status_code == 422 and weak.json()["error"]["code"] == "clearance_invalid"
+        assert weak.json()["error"]["details"]["problems"]
+        r = c.post(f"{api}/narration/voice-clearance", json=body)
+        assert r.status_code == 200, r.text
+        res = r.json()["result"]
+        assert res["status"] == "recorded" and res["action"] == "set", res
+        assert res["history_committed"] is True and res["release"]["ok"] is True
+        view = r.json()["narration"]
+        assert view["voice"]["release"]["ok"] is True
+        assert view["voice_clearance"]["source"] == "voice_clearance"
+        assert [e["action"] for e in view["voice_clearance"]["history"]] == ["set"]
+        cli = _cli_json(
+            "narration-state", f"--project-root={root}", f"--voices-dir={voices}", "--json"
+        )
+        assert cli["revision"] == view["revision"] and cli["voice"]["release"]["ok"] is True
+
+        # The model replaced after the page loaded: refused (the revision binds the weights).
+        model.write_bytes(model.read_bytes() + b"changed")
+        stale = c.post(
+            f"{api}/narration/voice-clearance",
+            json={"action": "revoke", "expected_revision": view["revision"],
+                  "reviewer": "Nguyễn Thị B", "reason": "x"},
+        )  # fmt: skip
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "revision_conflict"
+        view = c.get(f"{api}/narration").json()
+        assert view["voice"]["release"]["ok"] is False  # bound to the old weights
+        r = c.post(
+            f"{api}/narration/voice-clearance",
+            json={
+                "action": "revoke",
+                "expected_revision": view["revision"],
+                "reviewer": "Nguyễn Thị B",
+                "reason": "The installed model changed, so the earlier review no longer applies.",
+            },
+        )
+        assert r.status_code == 200, r.text
+        view = r.json()["narration"]
+        assert view["voice_clearance"]["present"] is False
+        assert [e["action"] for e in view["voice_clearance"]["history"]] == ["set", "revoked"]
+
+        # ---- preview: fixture voice (as an override, then saved), nothing published
+        r = c.post(
+            f"{api}/narration/settings",
+            json={"expected_revision": view["revision"], "settings": {"provider": "fixture"}},
+        )
+        assert r.status_code == 200, r.text
+        view = r.json()["narration"]
+        sid = view["scenes"][0]["scene_id"]
+        r = c.post(
+            f"{api}/narration/preview",
+            json={"expected_revision": view["revision"], "scene_id": sid,
+                  "overrides": {"pause_comma_ms": 300}},
+        )  # fmt: skip
+        assert r.status_code == 200, r.text
+        res = r.json()["result"]
+        assert res["status"] == "synthesised" and res["preview"]["overrides"] == {
+            "pause_comma_ms": 300
+        }
+        after = r.json()["narration"]
+        assert after["revision"] == view["revision"]
+        assert after["publication"]["status"] == "none"
+        assert after["settings"]["pause_comma_ms"] == view["settings"]["pause_comma_ms"]
+        assert {s["state"] for s in after["scenes"]} == {"missing"}
+        sha = res["preview"]["audio_sha256"]
+        assert [p["audio_sha256"] for p in after["previews"]] == [sha]
+        a = c.get(f"{api}/narration/preview/{sha}")
+        assert a.status_code == 200 and a.content[:4] == b"RIFF"
+        assert hashlib.sha256(a.content).hexdigest() == sha
+        again = c.post(
+            f"{api}/narration/preview",
+            json={"expected_revision": after["revision"], "scene_id": sid,
+                  "overrides": {"pause_comma_ms": 300}},
+        )  # fmt: skip
+        assert again.json()["result"]["status"] == "cached"
+        assert c.get(f"{api}/narration/preview/{'0' * 64}").status_code == 404
+        cli = _cli_json(
+            "narration-state", f"--project-root={root}", f"--voices-dir={voices}", "--json"
+        )
+        assert cli["revision"] == after["revision"]
+        assert [p["audio_sha256"] for p in cli["previews"]] == [sha]

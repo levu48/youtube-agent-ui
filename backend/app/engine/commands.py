@@ -61,6 +61,8 @@ class EngineOp(StrEnum):
     NARRATION_SETTINGS = "narration-settings"
     NARRATE = "narrate"
     VOICES = "voices"
+    NARRATE_PREVIEW = "narrate-preview"
+    VOICE_CLEARANCE = "voice-clearance"
 
 
 class ArgumentError(ValueError):
@@ -659,30 +661,10 @@ def narration_settings_args(
 ) -> list[str]:
     """``narration-settings``: the project's voice, speed, pauses and loudness (decision 4).
     Provider ``local`` or ``fixture``; a voice id from the catalogue or ``default``."""
-    argv = [EngineOp.NARRATION_SETTINGS.value, _root(root)]
     if not changes:
         raise ArgumentError("no narration setting to change")
-    for name, value in changes.items():
-        if name == "provider":
-            if value not in TTS_PROVIDERS:
-                raise ArgumentError("provider must be local or fixture")
-            argv.append(f"--provider={value}")
-        elif name == "voice":
-            if not isinstance(value, str) or not VOICE_ID_RE.fullmatch(value):
-                raise ArgumentError("voice must be a voice id or 'default'")
-            argv.append(f"--voice={value}")
-        elif name in NARRATION_SETTING_FLAGS:
-            flag, kind, lo, hi = NARRATION_SETTING_FLAGS[name]
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ArgumentError(f"{name} must be a number")
-            if kind is int and (not isinstance(value, int) and not float(value).is_integer()):
-                raise ArgumentError(f"{name} must be a whole number")
-            num = kind(value)
-            if not lo <= num <= hi:
-                raise ArgumentError(f"{name} must be between {lo:g} and {hi:g}")
-            argv.append(f"{flag}={num}")
-        else:
-            raise ArgumentError(f"unknown narration setting: {name}")
+    argv = [EngineOp.NARRATION_SETTINGS.value, _root(root)]
+    argv += _setting_flags(changes, allowed=PREVIEW_OVERRIDE_FLAGS)
     return [*argv, *_voices_dir(voices_dir), _revision(expect_revision), "--json"]
 
 
@@ -711,7 +693,128 @@ def narrate_args(
     return [*argv, *_voices_dir(voices_dir)]
 
 
+# ---------------------------------------------------------------------- narration N2 (M5, D-126)
+
+PREVIEW_OVERRIDE_FLAGS = {"provider": "--provider", "voice": "--voice", **{
+    k: v[0] for k, v in NARRATION_SETTING_FLAGS.items()}}  # fmt: skip
+# voice-clearance limits (agents/voice_clearance.py): the engine checks them again.
+MAX_CLEARANCE_EVIDENCE = 20
+CLEARANCE_TEXT_LIMITS = {"reviewer": 200, "evidence": 2000, "rationale": 4000,
+                         "acknowledgement": 500, "reason": 4000}  # fmt: skip
+_ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$")
+
+
+def _setting_flags(changes: dict[str, object], *, allowed: dict[str, str]) -> list[str]:
+    """``--provider``, ``--voice`` and the numeric settings, validated as for
+    ``narration-settings`` (the engine validates them again)."""
+    out = []
+    for name, value in changes.items():
+        if name not in allowed:
+            raise ArgumentError(f"unknown narration setting: {name}")
+        if name == "provider":
+            if value not in TTS_PROVIDERS:
+                raise ArgumentError("provider must be local or fixture")
+            out.append(f"--provider={value}")
+        elif name == "voice":
+            if not isinstance(value, str) or not VOICE_ID_RE.fullmatch(value):
+                raise ArgumentError("voice must be a voice id or 'default'")
+            out.append(f"--voice={value}")
+        else:
+            flag, kind, lo, hi = NARRATION_SETTING_FLAGS[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ArgumentError(f"{name} must be a number")
+            if kind is int and (not isinstance(value, int) and not float(value).is_integer()):
+                raise ArgumentError(f"{name} must be a whole number")
+            num = kind(value)
+            if not lo <= num <= hi:
+                raise ArgumentError(f"{name} must be between {lo:g} and {hi:g}")
+            out.append(f"{flag}={num}")
+    return out
+
+
+def narrate_preview_args(
+    root: Path,
+    *,
+    scene_id: str,
+    expect_revision: str,
+    overrides: dict[str, object] | None = None,
+    voices_dir: Path | None = None,
+) -> list[str]:
+    """``narrate-preview`` (D-126): one scene into the preview cache; publishes nothing.
+    Overrides apply to this preview only and are never saved."""
+    if not isinstance(scene_id, str) or not SCENE_ID_RE.fullmatch(scene_id):
+        raise ArgumentError("not a scene id")
+    flags = _setting_flags(overrides or {}, allowed=PREVIEW_OVERRIDE_FLAGS)
+    return [
+        EngineOp.NARRATE_PREVIEW.value, _root(root), f"--scene={scene_id}",
+        _revision(expect_revision), *flags, *_voices_dir(voices_dir), "--json",
+    ]  # fmt: skip
+
+
+def _clearance_text(name: str, value: object, *, multiline: bool = False) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ArgumentError(f"{name} is required")
+    value = value.strip()
+    bad = _CONTROL_RE if multiline else re.compile(r"[\x00-\x1f\x7f]")
+    if bad.search(value):
+        raise ArgumentError(f"{name} contains control characters")
+    if len(value) > CLEARANCE_TEXT_LIMITS[name]:
+        raise ArgumentError(f"{name} is longer than {CLEARANCE_TEXT_LIMITS[name]} characters")
+    return value
+
+
+def voice_clearance_set_args(
+    root: Path,
+    *,
+    expect_revision: str,
+    reviewer: str,
+    expected_weights_sha256: str,
+    evidence: list[str],
+    rationale: str,
+    acknowledgement: str,
+    expires_at: str | None = None,
+    voices_dir: Path | None = None,
+) -> list[str]:
+    """``voice-clearance set`` (D-126): clears the voice the project's settings resolve to,
+    bound to the weights the reviewer saw. Python fills the voice, decision and dates."""
+    if not isinstance(expected_weights_sha256, str) or not REVISION_RE.fullmatch(
+        expected_weights_sha256
+    ):
+        raise ArgumentError("expected_weights_sha256 must be 64 lowercase hex digits")
+    if not isinstance(evidence, list) or not 1 <= len(evidence) <= MAX_CLEARANCE_EVIDENCE:
+        raise ArgumentError(f"give 1 to {MAX_CLEARANCE_EVIDENCE} evidence items")
+    argv = [
+        EngineOp.VOICE_CLEARANCE.value, "set", _root(root), _revision(expect_revision),
+        f"--reviewer={_clearance_text('reviewer', reviewer)}",
+        f"--expected-weights-sha256={expected_weights_sha256}",
+        *[f"--evidence={_clearance_text('evidence', e)}" for e in evidence],
+        f"--rationale={_clearance_text('rationale', rationale, multiline=True)}",
+        f"--acknowledgement={_clearance_text('acknowledgement', acknowledgement)}",
+    ]  # fmt: skip
+    if expires_at is not None:
+        if not isinstance(expires_at, str) or not _ISO_UTC.fullmatch(expires_at):
+            raise ArgumentError("expires_at must be an ISO 8601 time with a time zone")
+        argv.append(f"--expires-at={expires_at}")
+    return [*argv, *_voices_dir(voices_dir), "--json"]
+
+
+def voice_clearance_revoke_args(
+    root: Path, *, expect_revision: str, reviewer: str, reason: str,
+    voices_dir: Path | None = None,
+) -> list[str]:  # fmt: skip
+    """``voice-clearance revoke`` (D-126): withdraws the clearance; never blocked by a
+    damaged history or an unrecoverable journal."""
+    return [
+        EngineOp.VOICE_CLEARANCE.value, "revoke", _root(root), _revision(expect_revision),
+        f"--reviewer={_clearance_text('reviewer', reviewer)}",
+        f"--reason={_clearance_text('reason', reason, multiline=True)}",
+        *_voices_dir(voices_dir), "--json",
+    ]  # fmt: skip
+
+
 ALLOWED_SUBCOMMANDS = frozenset(op.value for op in EngineOp if op is not EngineOp.VERSION)
+# The only positional engine arguments: a subcommand's action, directly after it.
+ALLOWED_ACTIONS = {EngineOp.VOICE_CLEARANCE.value: ("set", "revoke")}
 FORBIDDEN_FLAGS = (
     "--force",
     "--replace-edits",
@@ -742,7 +845,12 @@ def assert_allowlisted(argv: list[str]) -> None:
         return
     if not argv or argv[0] not in ALLOWED_SUBCOMMANDS:
         raise ArgumentError("subcommand not allowlisted")
-    for a in argv[1:]:
+    rest = argv[1:]
+    if argv[0] in ALLOWED_ACTIONS:
+        if not rest or rest[0] not in ALLOWED_ACTIONS[argv[0]]:
+            raise ArgumentError(f"{argv[0]} needs one of {', '.join(ALLOWED_ACTIONS[argv[0]])}")
+        rest = rest[1:]
+    for a in rest:
         if not a.startswith("--"):
             raise ArgumentError("positional engine arguments are not allowed")
         flag, _, value = a.partition("=")

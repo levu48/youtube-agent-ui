@@ -4,7 +4,7 @@
 - **N1 is merged:** engine PR #19 (D-125), merge commit `32b4979`, after three review-correction rounds. `ENGINE_REF` pins it (UI PR #26). Its contract is recorded in `docs/engine-compatibility.md`.
 - **UI-A is merged** (UI PR #27): the studio on N1.
 - **N2 is merged:** engine PR #20 (D-126), merge commit `9adbd1d`, after three review-correction rounds. `ENGINE_REF` pins it. Its contract is recorded in `docs/engine-compatibility.md`.
-- **UI-B is next.**
+- **UI-B is implemented** (this branch; draft PR, not merged): single-scene preview and the voice clearance, against N2.
 - The baseline below was surveyed read-only at the pinned engine `26c608f`. The fixture provider was run in a throwaway folder. The local Piper voice was not exercised, because the `local-tts` extra is not installed in the survey environment.
 - Numbering: UI M5 is about the engine's narration, which is its Milestone 2 (TTS, D-116 pauses) and the narration stage of its Milestone 6. The engine's own "Milestone 5" is research, which is UI M3.
 
@@ -97,7 +97,7 @@ Nothing here renders video or releases anything (M6).
 | N1 (**merged**, engine PR #19, `32b4979`) | engine | UI-0 approved | the narration CLI contract above, with engine tests |
 | UI-A (**merged**, UI PR #27) | UI | N1 | a read-only narration studio (`narration-state`, voices and rights); the settings form; narrate as a job, with a dry-run confirmation and live logs; per-scene table and timing; hash-addressed audio playback; the recovery banner; `ENGINE_REF` bump |
 | N2 (**merged**, engine PR #20, `9adbd1d`) | engine | N1 | preview and voice clearance |
-| UI-B | UI | N2 | single-scene preview playback; the voice clearance dialog bound to the weights hash, with history and revocation; the real-engine test |
+| UI-B (**implemented**) | UI | N2 | single-scene preview playback; the voice clearance dialog bound to the weights hash, with history and revocation; the real-engine test |
 
 ## UI design (summary; details in UI-A and UI-B)
 - **Route:** `/projects/[projectId]/narration`. The sidebar's **Narration** entry becomes live. The project page's next step leads here once G1 is approved.
@@ -177,6 +177,39 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - **Writes are pre-checked against a fresh engine snapshot** (the voice model's identity is in the revision but outside the project). Audio reads use the kept snapshot, re-validated against the files.
 - **Audio** is streamed in chunks of at most 1 MiB from the verified descriptor; an unchanged file is hashed once, not on every range request.
 - **Not yet measured:** the 30-minute snapshot cost (deferred from the N1 review to the start of N2). The studio reads `narration-state` on load, on **Check narration**, after each write and after each job, never on a timer.
+
+## UI-B as implemented (against `9adbd1d`)
+- **Offered only by an engine with N2.** The studio reads `n2 {preview, clearance}` from the backend (from `ytagent --help`). With an older engine, neither control appears, and the voice panel says a clearance is recorded in the CLI.
+- **Preview this scene** (one button per scene card): `narrate-preview` with the saved settings.
+  - **One preview at a time** for the page. The engine waits 1 s for another running preview, then refuses (`preview_running`); the UI never queues.
+  - **The button reads "Synthesising…"** while the engine works, with no percentage.
+  - **Refusals** are shown under the scene, in the engine's words.
+  - **Disabled** while a job runs, while a publication must be recovered, without the approved draft, or for a fixture project when fixture voices are not allowed.
+- **Hear unsaved settings.** While the settings form has unsaved, valid changes, it offers **Preview with these settings** on a chosen scene. The changes are sent as overrides for that preview only: nothing is saved, and the form keeps the draft (the revision does not change).
+- **The kept preview** of each scene (the newest the engine lists) appears under it:
+  - labelled "Preview of <scene> (not published)", `preload="none"`, never autoplayed, served by its hash;
+  - its duration, loudness and voice, and which unsaved settings it used;
+  - the engine's `current`: whether narrating now would produce the same audio for that scene.
+- **Voice rights** shows the gate's basis (`voice.release`) and, separately, the clearance as the engine reports it:
+  - the source (recorded by the command, hand-written, changed outside the tool);
+  - the reviewer, dates, expiry, evidence and weights;
+  - a pending history step;
+  - a damaged history (granting is refused, revoking still works);
+  - the history, newest first, with observed entries marked "no reviewer".
+- **Record voice clearance…** is offered only for an installed `manual_review` voice with a weights hash. The dialog is bound to the voice id, provider, weights and revision at opening and locks if any changes. It needs:
+  - the reviewer's name;
+  - 1–20 evidence lines (https links or project documents);
+  - a rights analysis, with the engine's 12-word / 80-character rule shown as guidance;
+  - an optional expiry date;
+  - confirmation of the engine's exact statement.
+- **What the backend refuses before the engine:** another voice or weights (`voice_changed`), and any other statement text.
+- **What the engine refuses:** a rule failure (`clearance_invalid`, with its problems), a voice that needs no clearance or can never have one (`not_clearable`), and a model replaced since the review (`target_changed`, shown as `voice_changed`).
+- **Revoke clearance…** needs the reviewer and a reason. Revoking is never blocked by a damaged history.
+- **A partial commit** (`reconcile_required`) is reported as done, with a note that the next clearance command completes the history.
+- **Real-engine coverage (offline):**
+  - **Backend test.** A clearance is recorded on a dummy installed `vi_VN-vais1000-medium` model (the engine hashes the weights file and loads no model). It is accepted by the gate, and the CLI agrees. A weak rationale is refused with the engine's problems. A replaced model is refused by revision. The clearance is then revoked, with history. A fixture preview publishes nothing, keeps the revision, is cached on repeat, is served by its hash, and appears in the CLI's state.
+  - **E2E journey.** The same flow in the browser on both engines, with axe on both dialogs.
+- **Not in CI:** a real Piper preview, recorded in `docs/m5-verification.md`.
 
 ## Definition of done
 - [ ] N1 and N2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning the minimum.

@@ -940,7 +940,23 @@ export const api = {
     post<NarrationPlan>(`/projects/${encodeURIComponent(id)}/narration/plan`, body),
   narrate: (id: string, body: { expected_revision: string; scene_ids: string[] }) =>
     post<JobStarted>(`/projects/${encodeURIComponent(id)}/narration/narrate`, body),
+  // M5 UI-B (engine D-126)
+  narrationPreview: (id: string, body: { expected_revision: string; scene_id: string; overrides?: NarrationSettingChanges }) =>
+    post<{ result: NarrationPreviewResult; narration: NarrationStudio | null }>(
+      `/projects/${encodeURIComponent(id)}/narration/preview`,
+      body,
+    ),
+  voiceClearance: (id: string, body: VoiceClearanceSet | VoiceClearanceRevoke) =>
+    post<{ result: VoiceClearanceResult; narration: NarrationStudio | null }>(
+      `/projects/${encodeURIComponent(id)}/narration/voice-clearance`,
+      body,
+    ),
 };
+
+/** A single-scene preview's audio, by the content hash of its WAV (never a path). */
+export function previewAudioUrl(projectId: string, sha256: string): string {
+  return `${BASE}/projects/${encodeURIComponent(projectId)}/narration/preview/${sha256}`;
+}
 
 /** A scene's published audio, by scene ID and the content hash of its WAV (never a path). */
 export function sceneAudioUrl(projectId: string, sceneId: string, sha256: string | null | undefined): string | null {
@@ -1105,6 +1121,117 @@ export interface NarrationStudio {
   voices: Record<string, VoiceCatalog>;
   fixture_allowed: boolean;
   active_job_id: string | null;
+  // M5 UI-B (engine D-126); absent from an engine before it
+  n2?: { preview: boolean; clearance: boolean };
+  voice_acknowledgement?: string;
+  previews?: NarrationPreview[];
+  previews_problem?: string | null;
+  voice_clearance?: VoiceClearanceStatus;
+}
+
+// ---------------------------------------------------------------------- narration N2 (M5 UI-B)
+
+/** A kept single-scene preview (engine D-126): never published, never reused as narration. */
+export interface NarrationPreview {
+  scene_id: string;
+  cache_key?: string;
+  audio_path?: string;
+  audio_sha256: string;
+  duration_seconds: number;
+  integrated_lufs: number;
+  true_peak_dbtp: number;
+  inserted_pause_seconds?: number | null;
+  settings: Partial<NarrationSettings>;
+  overrides: NarrationSettingChanges;
+  voice: { id?: string; provider?: string; rights?: string; [k: string]: unknown };
+  synthetic_placeholder?: boolean;
+  revision?: string;
+  created_at: string;
+  /** Its key is what `narrate` would use for that scene now (only in `previews`). */
+  current?: boolean;
+}
+
+export interface NarrationPreviewResult {
+  status: "synthesised" | "cached" | null;
+  scene_id: string;
+  preview: NarrationPreview;
+  matches_project_settings: boolean;
+  revision: string | null;
+}
+
+export interface VoiceClearanceRecord {
+  voice_id: string;
+  provider: string;
+  model_weights_sha256: string;
+  licence_and_lineage_evidence: string[];
+  decision: string;
+  reviewer: string;
+  reviewed_at: string;
+  expires_at: string | null;
+  rationale: string;
+  [k: string]: unknown;
+}
+
+export interface VoiceClearanceHistoryEntry {
+  id: string;
+  seq: number;
+  action: "set" | "replaced" | "revoked" | "external_change" | string;
+  at: string;
+  by_reviewer: string | null;
+  observed: boolean;
+  reason?: string | null;
+  voice_id?: string | null;
+  history_reset?: { damaged_file?: string; problems?: string[] } | null;
+  [k: string]: unknown;
+}
+
+/** The engine's account of `voice-clearance.json` and its history (D-126). The rights
+ * judgement is `voice.release` (the gate), never derived from this. */
+export interface VoiceClearanceStatus {
+  file: string;
+  present: boolean;
+  sha256: string | null;
+  clearance: VoiceClearanceRecord | null;
+  problem: string | null;
+  source: "none" | "voice_clearance" | "hand_written" | "changed_outside_tool" | string;
+  history_file: string;
+  history_problems: string[];
+  history: VoiceClearanceHistoryEntry[];
+  pending: unknown;
+}
+
+export interface VoiceClearanceSet {
+  action: "set";
+  expected_revision: string;
+  voice_id: string;
+  provider: string;
+  expected_weights_sha256: string;
+  reviewer: string;
+  evidence: string[];
+  rationale: string;
+  acknowledgement: string;
+  expires_at?: string;
+}
+
+export interface VoiceClearanceRevoke {
+  action: "revoke";
+  expected_revision: string;
+  reviewer: string;
+  reason: string;
+}
+
+export interface VoiceClearanceResult {
+  status: "recorded" | "revoked" | null;
+  action: string | null;
+  history_committed: boolean;
+  reconcile_required: boolean;
+  reconcile_problem: string | null;
+  observed_external_change: boolean;
+  history_reset: { damaged_file: string; problems: string[] } | null;
+  superseded_pending: boolean;
+  revision: string | null;
+  refresh_required: boolean;
+  release: { basis: string; ok: boolean } | null;
 }
 
 export interface NarrationSettingsResult {

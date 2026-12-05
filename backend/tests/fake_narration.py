@@ -1,4 +1,4 @@
-"""Narration commands of the fake engine (mirrors engine D-125 at 32b4979, simplified).
+"""Narration commands of the fake engine (mirrors engines D-125 and D-126 at 9adbd1d, simplified).
 
 ``narration-state --json`` prints the snapshot shape of the real engine
 (``m5-narration-state-1``): revision, inputs, audio_inputs, image_inputs, tts_pending,
@@ -14,7 +14,13 @@ settings it uses; the stale reasons compare the record's own fields, as the engi
 Modes (FAKE_MODE): ``narration_slow`` (each scene takes 0.3 s), ``narration_fail`` (a scene
 fails: exit 8 ``tts_failed``), ``narration_superseded`` (exit 9 ``narration_superseded``),
 ``narration_no_piper`` (the local provider is unavailable), ``narration_refresh_fails``
-(the result reports ``refresh_required``), ``narration_state_fail`` (narration-state exits 1).
+(the result reports ``refresh_required``), ``narration_state_fail`` (narration-state exits 1),
+``preview_busy`` (another preview holds the lock), ``clearance_partial`` (the history step is
+left to the next command).
+
+N2 (D-126): ``narrate-preview`` writes ``render/tts/preview/<sha256>.wav`` and its index (the
+newest 30 kept; never narration, not in the revision); ``voice-clearance set|revoke`` writes
+``voice-clearance.json`` and a chained history, which the voice's release basis then reflects.
 Every argv is appended to ``narration-calls.jsonl``.
 """
 
@@ -32,7 +38,14 @@ SETTINGS = "narration-settings.json"
 MANIFEST = "render/tts/manifest.json"
 NARRATED = "render/production/preview/storyboard.narrated.json"
 SOURCE = "render/production/preview/storyboard.json"
-REVISION_FILES = (SETTINGS, MANIFEST, NARRATED, "voice-clearance.json", "review.json",
+CLEARANCE = "voice-clearance.json"
+HISTORY = "render/tts/voice-clearance-history.json"
+PENDING = "render/tts/voice-clearance.pending.json"
+PREVIEW_DIR = "render/tts/preview"
+PREVIEW_INDEX = f"{PREVIEW_DIR}/index.json"
+MAX_PREVIEWS = 30
+VOICE_ACK = "I understand this is my rights attestation, not tool-verified legal advice."
+REVISION_FILES = (SETTINGS, MANIFEST, NARRATED, CLEARANCE, HISTORY, PENDING, "review.json",
                   "storyboard.draft.json", "input.json")  # fmt: skip
 DEFAULTS = {
     "schema_version": "m5-narration-settings-1", "provider": "local", "voice": "default",
@@ -150,6 +163,8 @@ def _voice_record(provider: str, info: dict, root: Path | None, requested: str |
             basis, findings = "catalog_accepted", []
         elif info["rights"] == "rejected":
             basis, findings = "not_cleared (rejected)", [{"code": "voice_rights_rejected"}]
+        elif _cleared(root, provider, info["id"], rec["model_weights_sha256"]):
+            basis, findings = f"human_attestation ({CLEARANCE})", []
         else:
             basis, findings = "not_cleared (manual_review)", [{"code": "voice_rights_not_cleared"}]
         rec["release"] = {"basis": basis, "ok": not findings, "findings": [
@@ -158,6 +173,43 @@ def _voice_record(provider: str, info: dict, root: Path | None, requested: str |
     if requested is not None:
         rec["requested"] = requested
     return rec
+
+
+def _cleared(root: Path, provider: str, voice_id: str, weights: str | None) -> bool:
+    vc = _load(root, CLEARANCE)
+    return bool(vc) and (vc.get("provider"), vc.get("voice_id"), vc.get("model_weights_sha256"),
+                         vc.get("decision")) == (provider, voice_id, weights,
+                                                 "cleared_for_project_publication")  # fmt: skip
+
+
+def _clearance_status(root: Path) -> dict:
+    path = root / CLEARANCE
+    vc = _load(root, CLEARANCE)
+    sha = _sha(path)
+    entries = (_load(root, HISTORY) or {}).get("entries") or []
+    last = entries[-1] if entries else None
+    if last is None:
+        source = "none" if vc is None else "hand_written"
+    elif sha == last.get("clearance_file_sha256"):
+        source = "none" if vc is None else "voice_clearance"
+    else:
+        source = "changed_outside_tool"
+    return {
+        "file": CLEARANCE, "present": vc is not None, "sha256": sha, "clearance": vc,
+        "problem": None, "source": source, "history_file": HISTORY, "history_problems": [],
+        "history": [{"id": e["id"], "seq": e["seq"], "action": e["action"], "at": e["at"],
+                     "by_reviewer": e["by_reviewer"], "observed": e["by_reviewer"] is None,
+                     "reason": e.get("reason"), "voice_id": e["voice_id"],
+                     "provider": e["provider"],
+                     "model_weights_sha256": e.get("model_weights_sha256"),
+                     "history_reset": None} for e in entries],
+        "pending": (root / PENDING).is_file(),
+    }  # fmt: skip
+
+
+def _previews(root: Path, keys: dict[str, str]) -> list[dict]:
+    entries = (_load(root, PREVIEW_INDEX) or {}).get("entries") or []
+    return [{**e, "current": keys.get(e["scene_id"]) == e["cache_key"]} for e in entries]
 
 
 def _wav(seconds: float, seed: str) -> bytes:
@@ -229,7 +281,7 @@ def _state(root: Path) -> dict:  # noqa: C901, PLR0912, PLR0915
                 blockers.append({"code": "voice_not_installed",
                                  "message": f"voice {info['id']} is not installed"})  # fmt: skip
     published = manifest.get("published") or None
-    rows, audio_inputs, modified = [], {}, []
+    rows, audio_inputs, modified, keys = [], {}, [], {}
     for i, sc in enumerate(scenes, 1):
         text = str(sc.get("narration") or "").strip()
         rec = None
@@ -251,6 +303,7 @@ def _state(root: Path) -> dict:  # noqa: C901, PLR0912, PLR0915
                "published": rec, "published_file": file_state}  # fmt: skip
         if s is not None and voice_info is not None and voice_info["installed"]:
             key = _key(text, s, voice_info["id"], s["provider"])
+            keys[sc["id"]] = key
             cached = next((r for r in manifest["files"].values() if r["scene_id"] == sc["id"]
                            and r["cache_key"] == key
                            and _sha(root / r["audio_path"]) == r["audio_sha256"]),
@@ -336,6 +389,8 @@ def _state(root: Path) -> dict:  # noqa: C901, PLR0912, PLR0915
         "settings_source": "invalid" if s is None else "file" if (root / SETTINGS).is_file()
         else "default", "settings_problem": problem, "limits": LIMITS,
         "provider": provider_info, "voice": voice_info, "voice_problem": None,
+        "previews": _previews(root, keys), "previews_problem": None,
+        "voice_clearance": _clearance_status(root),
         "tools": {"ffmpeg": True, "problem": None}, "scenes": rows,
         "publication": publication,
         "timing": {"target_seconds": target, "policy_version": "fake", "profile": "short",
@@ -558,6 +613,197 @@ def _voices(o: dict, root: Path | None) -> int:
                  "voices": voices})  # fmt: skip
 
 
+_OVERRIDES = {"provider": "provider", "voice": "voice", "speed": "speed",
+              "pause-sentence-ms": "pause_sentence_ms", "pause-paragraph-ms": "pause_paragraph_ms",
+              "pause-comma-ms": "pause_comma_ms", "pause-semicolon-ms": "pause_semicolon_ms",
+              "loudness": "target_lufs"}  # fmt: skip
+_EXIT = {"recovery_required": 9, "g1_not_current": 12, "provider_unavailable": 7,
+         "voice_not_installed": 2, "invalid_input": 2}  # fmt: skip
+
+
+def _preview(root: Path, o: dict) -> int:  # noqa: C901
+    """``narrate-preview`` (D-126): one scene into the preview cache; publishes nothing."""
+    mode = os.environ.get("FAKE_MODE", "")
+    if "expect-revision" not in o:
+        return _error("invalid_input", 2, "narrate-preview needs --expect-revision")
+    if (refused := _check_rev(root, o)) is not None:
+        return refused
+    st = _state(root)
+    for b in st["blockers"]:
+        if b["code"] in _EXIT:  # audio_modified elsewhere does not block a preview
+            return _error(b["code"], _EXIT[b["code"]], b["message"])
+    row = next((r for r in st["scenes"] if r["scene_id"] == o.get("scene")), None)
+    if row is None:
+        sid = o.get("scene")
+        return _error("invalid_input", 2, f"--scene refers to an unknown scene id: {sid!r}")
+    if mode == "preview_busy":
+        return _error("concurrency", 9, "another preview of this project is running",
+                      details={"reason": "preview_running"})  # fmt: skip
+    overrides = {}
+    for flag, name in _OVERRIDES.items():
+        if flag in o:
+            v = o[flag]
+            overrides[name] = v if name in ("provider", "voice") else (
+                float(v) if name in ("speed", "target_lufs") else int(v))  # fmt: skip
+    s = {**st["settings"], **overrides}
+    if "provider" in overrides and "voice" not in overrides:
+        s["voice"] = "default"
+    info = _voice(s["provider"], s["voice"], st["language"] or "en")
+    if info is None or not 0.5 <= s["speed"] <= 2.0:
+        return _error("invalid_input", 2, "invalid preview settings")
+    if not info["installed"]:
+        return _error("voice_not_installed", 2, f"voice {info['id']} is not installed")
+    if mode == "narration_fail":
+        return _error("tts_failed", 8, f"scene {row['scene_id']}: boom")
+    text = row["narration"]
+    key = _key(text, s, info["id"], s["provider"])
+    project_key = (
+        _key(text, st["settings"], st["voice"]["id"], st["settings"]["provider"])
+        if st["voice"]
+        else None
+    )
+    index = _load(root, PREVIEW_INDEX) or {"schema_version": "m5-narration-preview-index-1",
+                                            "entries": []}  # fmt: skip
+    hit = next((e for e in index["entries"] if e["cache_key"] == key
+                and e["scene_id"] == row["scene_id"]
+                and _sha(root / e["audio_path"]) == e["audio_sha256"]), None)  # fmt: skip
+    if hit is None:
+        seconds = round(max(1.0, len(text) * 0.06 / float(s["speed"])), 3)
+        data = _wav(seconds, f"preview:{key}")
+        sha = hashlib.sha256(data).hexdigest()
+        rel = f"{PREVIEW_DIR}/{sha}.wav"
+        (root / PREVIEW_DIR).mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+        voice = _voice_record(s["provider"], info, None, None)
+        hit = {"scene_id": row["scene_id"], "cache_key": key, "audio_path": rel,
+               "audio_sha256": sha, "duration_seconds": seconds,
+               "integrated_lufs": s["target_lufs"], "true_peak_dbtp": -2.0,
+               "inserted_pause_seconds": 0.4, "text_sha256": _sj(text),
+               "settings": s, "overrides": overrides,
+               "voice": {k: voice[k] for k in ("id", "provider", "model_id",
+                                               "model_weights_sha256", "rights")},
+               "synthetic_placeholder": s["provider"] == "fixture",
+               "revision": st["revision"],
+               "created_at": f"2026-12-05T00:00:{len(index['entries']):02d}+00:00"}  # fmt: skip
+        status = "synthesised"
+    else:
+        status = "cached"
+    index["entries"] = [e for e in index["entries"] if e is not hit][-(MAX_PREVIEWS - 1) :] + [hit]
+    (root / PREVIEW_INDEX).write_text(json.dumps(index), "utf-8")
+    return _out({"status": status, "scene_id": row["scene_id"], "revision": st["revision"],
+                 "preview": hit, "matches_project_settings": key == project_key,
+                 "published": False, "note": "A preview is never published."})  # fmt: skip
+
+
+def _multi(argv: list[str], flag: str) -> list[str]:
+    return [a.split("=", 1)[1] for a in argv if a.startswith(f"--{flag}=")]
+
+
+def _words(text: str) -> int:
+    return len([w for w in text.split() if any(c.isalpha() for c in w)])
+
+
+def _clearance(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0911, PLR0912
+    """``voice-clearance set|revoke`` (D-126), simplified: one chained history, no journal."""
+    action = argv[1] if len(argv) > 1 else ""
+    if action not in ("set", "revoke") or "expect-revision" not in o:
+        return _error("invalid_input", 2, "voice-clearance set|revoke needs --expect-revision")
+    if (refused := _check_rev(root, o)) is not None:
+        return refused
+    st = _state(root)
+    if st["recovery_required"]:
+        return _error("recovery_required", 9, "a publication is pending")
+    who = " ".join(o.get("reviewer", "").split())
+    hist = _load(root, HISTORY) or {"schema_version": "m5-voice-clearance-history-1",
+                                    "entries": []}  # fmt: skip
+    entries = hist["entries"]
+    before = _sha(root / CLEARANCE)
+    voice = st["voice"] or {}
+    now = "2026-12-05T00:00:00+00:00"
+
+    def entry(kind: str, by: str | None, after: str | None, **extra) -> dict:
+        prev = entries[-1] if entries else None
+        e = {"id": f"vch-{len(entries) + 1:04d}", "seq": len(entries) + 1, "action": kind,
+             "at": now, "by_reviewer": by, "voice_id": voice.get("id"),
+             "provider": voice.get("provider"),
+             "model_weights_sha256": voice.get("model_weights_sha256"),
+             "previous_file_sha256": before, "clearance_file_sha256": after,
+             "prev_sha256": _sj(prev) if prev else None, **extra}  # fmt: skip
+        entries.append(e)
+        return e
+
+    observed = False
+    if entries and entries[-1]["clearance_file_sha256"] != before:
+        entry("external_change", None, before)
+        observed = True
+    if action == "set":
+        if voice.get("synthetic_placeholder"):
+            return _error("not_clearable", 2, f"{voice.get('provider')} produces test tones, not "
+                          "speech: never publishable, so it cannot be cleared",
+                          details={"reason": "placeholder"})  # fmt: skip
+        if voice.get("rights") == "accepted":
+            return _error("not_clearable", 2, f"voice {voice['id']} is accepted in the catalogue; "
+                          "it needs no clearance", details={"reason": "accepted"})  # fmt: skip
+        if voice.get("rights") != "manual_review":
+            return _error("not_clearable", 2, f"voice {voice.get('id')} rights are "
+                          f"{voice.get('rights')}; a clearance cannot override this",
+                          details={"reason": "rejected"})  # fmt: skip
+        if o.get("expected-weights-sha256") != voice.get("model_weights_sha256"):
+            return _error("target_changed", 9, "the installed model is not the one you reviewed")
+        problems = []
+        if len(who) < 2:
+            problems.append("reviewer must be a named person")
+        rationale = o.get("rationale", "")
+        if _words(rationale) < 12 or len(" ".join(rationale.split())) < 80:
+            problems.append("rationale must be a specific rights analysis")
+        if o.get("acknowledgement") != VOICE_ACK:
+            problems.append("acknowledgement text must be exactly the documented sentence")
+        evidence = _multi(argv, "evidence")
+        for ev in evidence:
+            if not ev.startswith("https://") and not (root / ev).is_file():
+                problems.append(f"evidence {ev!r} is neither an https URL nor a project file")
+        if problems:
+            return _error("clearance_invalid", 2, "the clearance would not clear the voice: "
+                          + "; ".join(problems), details={"problems": problems})  # fmt: skip
+        vc = {"schema_version": "m6-voice-clearance-1", "voice_id": voice["id"],
+              "provider": voice["provider"], "model_weights_sha256": voice["model_weights_sha256"],
+              "licence_and_lineage_evidence": evidence,
+              "decision": "cleared_for_project_publication", "reviewer": who,
+              "reviewed_at": now, "expires_at": o.get("expires-at"), "rationale": rationale,
+              "acknowledgement": o["acknowledgement"]}  # fmt: skip
+        data = json.dumps(vc, ensure_ascii=False, indent=2)
+        (root / CLEARANCE).write_text(data, "utf-8")
+        last = entry("replaced" if before else "set", who,
+                     hashlib.sha256(data.encode()).hexdigest())  # fmt: skip
+        status, kind = "recorded", last["action"]
+    else:
+        if before is None:
+            return _error("unknown_clearance", 2, f"there is no {CLEARANCE} to revoke")
+        reason = o.get("reason", "")
+        if len(who) < 2 or _words(reason) < 6:
+            return _error("invalid_input", 2, "reason must explain the decision (at least ~6 "
+                          "real words)")  # fmt: skip
+        (root / CLEARANCE).unlink()
+        last = entry("revoked", who, None, reason=reason)
+        status, kind = "revoked", "revoked"
+    partial = os.environ.get("FAKE_MODE") == "clearance_partial"
+    (root / HISTORY).parent.mkdir(parents=True, exist_ok=True)
+    (root / HISTORY).write_text(json.dumps(hist, ensure_ascii=False), "utf-8")
+    after = _state(root)
+    return _out({
+        "status": status, "action": kind,
+        "voice": {k: voice.get(k) for k in ("id", "provider", "model_weights_sha256")},
+        "clearance": _load(root, CLEARANCE),
+        "history_entry": {"id": last["id"], "seq": last["seq"], "action": last["action"]},
+        "observed_external_change": observed, "history_reset": None,
+        "history_committed": not partial, "reconcile_required": partial,
+        "reconcile_problem": "history write refused" if partial else None,
+        "superseded_pending": None, "previous_revision": st["revision"],
+        "revision": after["revision"], "refresh_required": False, "refresh_error": None,
+        "release": (after["voice"] or {}).get("release"),
+    })  # fmt: skip
+
+
 def main(cmd: str, root: Path | None, o: dict, argv: list[str]) -> int:
     if root is not None:
         with open(root / "narration-calls.jsonl", "a", encoding="utf-8") as fh:
@@ -575,4 +821,8 @@ def main(cmd: str, root: Path | None, o: dict, argv: list[str]) -> int:
     if cmd == "narrate":
         forced = [a.split("=", 1)[1] for a in argv if a.startswith("--scene=")]
         return _narrate(root, o, forced)
+    if cmd == "narrate-preview":
+        return _preview(root, o)
+    if cmd == "voice-clearance":
+        return _clearance(root, o, argv)
     return _error("invalid_input", 2, f"unknown command {cmd}")

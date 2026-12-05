@@ -1,13 +1,16 @@
 "use client";
 
-import { AlertOctagon, Mic, RefreshCw } from "lucide-react";
+import { AlertOctagon, Headphones, Mic, RefreshCw } from "lucide-react";
 import { useRef } from "react";
 
+import { latestPreview, PreviewPlayer, type PreviewControl } from "@/components/narration/preview";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { sceneAudioUrl, type NarrationScene, type NarrationStudio } from "@/lib/api";
 import {
+  CLEARANCE_SOURCE,
   INELIGIBLE,
+  clearanceAction,
   NEXT_ACTION,
   PUBLICATION_STALE,
   blockerTitle,
@@ -131,9 +134,35 @@ export function TimingPanel({ view }: { view: NarrationStudio }) {
   );
 }
 
-/** The voice in use and the engine's release basis for it (gates.voice). */
-export function VoicePanel({ view }: { view: NarrationStudio }) {
+/** Whether the engine would accept a clearance of this voice at all (D-126): a voice whose
+ * catalogue rights need a human decision, installed, with weights to bind. The engine decides
+ * again (`not_clearable`); this only avoids offering an action it always refuses. */
+export function clearable(view: NarrationStudio): boolean {
   const v = view.voice;
+  return Boolean(
+    view.n2?.clearance && v && v.rights === "manual_review" && v.installed && v.model_weights_sha256 && !v.synthetic_placeholder,
+  );
+}
+
+const when = (iso: string | null | undefined) => (iso ? iso.replace("T", " ").replace(/(\.\d+)?(\+00:00|Z)$/, " UTC") : "—");
+
+/** The voice in use, the engine's release basis for it (gates.voice) and, separately, the
+ * clearance file and its history as the engine reports them (D-126). */
+export function VoicePanel({
+  view,
+  block = null,
+  onClear,
+  onRevoke,
+}: {
+  view: NarrationStudio;
+  block?: string | null;
+  onClear?: () => void;
+  onRevoke?: () => void;
+}) {
+  const v = view.voice;
+  const vc = view.voice_clearance;
+  const canClear = clearable(view) && onClear;
+  const canRevoke = Boolean(view.n2?.clearance && vc?.present && onRevoke);
   return (
     <section aria-labelledby="n-voice-h" className={card}>
       <h2 id="n-voice-h" className="text-base font-semibold">
@@ -158,12 +187,11 @@ export function VoicePanel({ view }: { view: NarrationStudio }) {
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{v.licence}</p>
-          {v.release && !v.release.ok ? (
+          {v.release ? <p className="text-sm text-muted-foreground">Engine basis: {v.release.basis}.</p> : null}
+          {v.release && !v.release.ok && v.rights === "manual_review" ? (
             <p className="text-sm text-muted-foreground">
-              Engine basis: {v.release.basis}.{" "}
-              {v.rights === "manual_review"
-                ? "A named person's voice clearance is needed before release (recorded in the CLI for now)."
-                : null}
+              A named person&apos;s voice clearance, bound to this exact model, is needed before release
+              {view.n2?.clearance ? "." : " (recorded in the CLI with this engine)."}
             </p>
           ) : null}
           {v.model_weights_sha256 ? (
@@ -173,7 +201,102 @@ export function VoicePanel({ view }: { view: NarrationStudio }) {
       ) : (
         <p className="text-sm text-muted-foreground">{view.voice_problem ?? "No voice can be resolved for this project."}</p>
       )}
+      {vc ? <ClearanceFacts view={view} /> : null}
+      {canClear || canRevoke ? (
+        <div className="flex flex-wrap gap-3">
+          {canClear ? (
+            <Button variant="outline" onClick={onClear} disabled={Boolean(block)} title={block ?? undefined}>
+              {vc?.present ? "Record a new clearance…" : "Record voice clearance…"}
+            </Button>
+          ) : null}
+          {canRevoke ? (
+            <Button variant="outline" onClick={onRevoke} disabled={Boolean(block)} title={block ?? undefined}>
+              Revoke clearance…
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
+  );
+}
+
+function ClearanceFacts({ view }: { view: NarrationStudio }) {
+  const vc = view.voice_clearance!;
+  const c = vc.clearance;
+  return (
+    <div className="space-y-2 border-t pt-3">
+      <h3 className="text-sm font-semibold">Voice clearance</h3>
+      <p className="text-sm text-muted-foreground">{CLEARANCE_SOURCE[vc.source] ?? vc.source}</p>
+      {c ? (
+        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-muted-foreground">Cleared by</dt>
+            <dd>
+              {c.reviewer}, {when(c.reviewed_at)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">Expires</dt>
+            <dd>{c.expires_at ? when(c.expires_at) : "No expiry"}</dd>
+          </div>
+          <div className="sm:col-span-2">
+            <dt className="text-muted-foreground">For</dt>
+            <dd className="break-all">
+              {c.provider}/{c.voice_id}, weights {String(c.model_weights_sha256).slice(0, 16)}…
+            </dd>
+          </div>
+          <div className="sm:col-span-2">
+            <dt className="text-muted-foreground">Evidence</dt>
+            <dd>
+              <ul className="list-disc pl-5">
+                {(c.licence_and_lineage_evidence ?? []).map((e) => (
+                  <li key={e} className="break-all">
+                    {e}
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+      {vc.problem ? <p className="text-sm text-danger">The clearance file cannot be read: {vc.problem}</p> : null}
+      {vc.pending ? (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          A clearance change is in effect but its history entry is not written yet. The next clearance command completes it.
+        </p>
+      ) : null}
+      {vc.history_problems.length ? (
+        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm text-danger">
+          <p>The clearance history is damaged, so no new clearance can be recorded on it (revoking is still possible):</p>
+          <ul className="list-disc pl-5">
+            {vc.history_problems.slice(0, 5).map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {vc.history.length ? (
+        <details>
+          <summary className="cursor-pointer text-sm">History ({vc.history.length})</summary>
+          <ol className="mt-2 space-y-1 text-sm">
+            {[...vc.history].reverse().map((e) => (
+              <li key={e.id} className="rounded border p-2">
+                <span className="font-medium">
+                  {e.seq}. {clearanceAction(e.action)}
+                </span>{" "}
+                {e.observed ? "(observed, no reviewer)" : `by ${e.by_reviewer}`}, {when(e.at)}
+                {e.reason ? <span className="block text-muted-foreground">Reason: {e.reason}</span> : null}
+                {e.history_reset ? (
+                  <span className="block text-muted-foreground">
+                    A new history was started; the damaged one was kept as {e.history_reset.damaged_file}.
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : null}
+    </div>
   );
 }
 
@@ -202,21 +325,38 @@ export function ScenesTable({
   block,
   onRegenerate,
   onAudioError,
+  preview = null,
+  previewBlock = null,
 }: {
   view: NarrationStudio;
   projectId: string;
   block: string | null;
   onRegenerate: (sceneId: string) => void;
   onAudioError: (url: string) => void;
+  /** Single-scene preview (engine D-126); null when this engine has none. */
+  preview?: PreviewControl | null;
+  previewBlock?: string | null;
 }) {
   return (
     <section aria-labelledby="n-scenes-h" className={card}>
       <h2 id="n-scenes-h" className="text-base font-semibold">
         Scenes
       </h2>
+      {preview ? (
+        <p className="text-sm text-muted-foreground">
+          <strong className="font-medium text-foreground">Preview this scene</strong> synthesises one scene with the saved
+          settings and keeps it apart: nothing is published and the narration does not change.
+        </p>
+      ) : null}
+      {view.previews_problem ? (
+        <p className="text-sm text-muted-foreground">The engine&apos;s preview cache: {view.previews_problem}</p>
+      ) : null}
       <ol className="space-y-3">
         {view.scenes.map((s) => {
           const rec = s.published;
+          const kept = preview ? latestPreview(view, s.scene_id) : null;
+          const busy = preview?.pending === s.scene_id;
+          const failed = preview?.error?.sceneId === s.scene_id ? preview.error.error : null;
           return (
             <li key={s.scene_id} className="space-y-2 rounded-lg border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -274,7 +414,30 @@ export function ScenesTable({
                 >
                   <RefreshCw aria-hidden /> Regenerate this scene
                 </Button>
+                {preview ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => preview.run(s.scene_id)}
+                    disabled={Boolean(previewBlock) || preview.pending !== null || s.state === "invalid"}
+                    title={previewBlock ?? undefined}
+                    aria-describedby={busy ? `n-preview-busy-${s.scene_id}` : undefined}
+                  >
+                    <Headphones aria-hidden /> {busy ? "Synthesising…" : "Preview this scene"}
+                  </Button>
+                ) : null}
+                {busy ? (
+                  <span id={`n-preview-busy-${s.scene_id}`} role="status" className="text-xs text-muted-foreground">
+                    The engine is synthesising this scene.
+                  </span>
+                ) : null}
               </div>
+              {failed ? (
+                <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm text-danger">
+                  The preview was not made: {failed.message}
+                </p>
+              ) : null}
+              {kept ? <PreviewPlayer projectId={projectId} preview={kept} onError={onAudioError} /> : null}
             </li>
           );
         })}
