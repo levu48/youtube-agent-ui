@@ -67,7 +67,7 @@ Outcome: **passed.** Preview (with saved and with unsaved settings), narration w
 
 ## Manual accessibility acceptance (M5 definition of done)
 
-**Status: not run yet.** Automated axe scans (WCAG 2.2 AA) pass on the studio (with a kept preview) and the plan dialog at 1440, 768 and 375 px and at 200% zoom, and on both clearance dialogs at the default width, but axe cannot establish full conformance. This pass is done by hand on the narration studio.
+**Status: passed, run 1 (2026-12-20), except the revoke dialog, which was not exercised by hand.** See Run 1 below. Automated axe scans (WCAG 2.2 AA) pass on the studio (with a kept preview) and the plan dialog at 1440, 768 and 375 px and at 200% zoom, and on both clearance dialogs at the default width, but axe cannot establish full conformance. This pass is done by hand on the narration studio.
 
 Checks:
 1. **Keyboard only:** the settings form, **Narrate…** and its plan, **Preview this scene**, **Preview with these settings**, the audio controls, and the clearance and revoke dialogs. Every control is reachable, the focus order follows the layout, focus is visible, and focus returns to the opener when a dialog closes.
@@ -80,3 +80,24 @@ Checks:
 4. **No autoplay** anywhere. Status colours are never the only cue.
 
 Record: date, UI commit, browser and assistive technology versions, issues found (with WCAG criterion), and the outcome.
+
+### Run 1 — 2026-12-20: passed, revoke dialog not exercised
+
+| | |
+|---|---|
+| Ran by | the project owner |
+| UI | `main` at `2ac21e8` |
+| Engine | `9adbd1d` (`ENGINE_REF`), with Piper and `vi_VN-vais1000-medium`, as in the Piper run |
+| Browsers | Safari 27.0 and Chrome 159.0.8154.108, on macOS 27.0 |
+| Assistive technology | VoiceOver (built into macOS 27.0) |
+| Page | the Narration studio of the Piper-run project: 6 narrated scenes, kept previews, voice not cleared |
+
+The owner ran the checks in both browsers and reports no issues: keyboard only, VoiceOver, reflow at 200% and 400%, no autoplay, and colour never the only cue. No WCAG failures were found.
+
+From the project's files and the UI's job database:
+- **A narration job ran during the pass** (14:03:25 UTC, all scenes, `succeeded`), so the "Synthesising…" status was shown. The job took 1.5 s, because every scene came from cache, so that status was on screen only briefly.
+- **The revoke dialog was not exercised.** No clearance was recorded during the pass: the clearance history still has only its two entries from the Piper run, and the revoke dialog opens only while a clearance exists. The clearance dialog was there to open, and its statement to read. The revoke dialog is covered by the automated axe scan and by the real-engine Playwright journey, but not by hand.
+
+Not recorded: per-check notes, the browser for each check, and the zoom levels used in Safari (whose zoom stops at 300%; the 400% check is possible only in Chrome).
+
+Outcome: **passed**, with one gap, the revoke dialog by hand. To close it, record a clearance in a test project, check the revoke dialog with the keyboard and VoiceOver, then revoke.
