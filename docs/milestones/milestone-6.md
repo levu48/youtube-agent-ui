@@ -1,6 +1,6 @@
 # Milestone 6 — Production studio: render, captions, metrics, video preview and final review (G4)
 
-**Status: specification (UI-0), drafted 2026-12-20; all nine owner decisions approved by the owner on 2026-12-20, as proposed.** Next: the engine prerequisite P1.
+**Status: specification (UI-0), drafted 2026-12-20; all nine owner decisions approved by the owner on 2026-12-20, as proposed.** P1 is merged: engine PR #21 (D-127), merge commit `ba810bf`, after seven independent review rounds. `ENGINE_REF` pins `bf795b5`, the engine's `main` with P1 (and D-128); its contract is recorded in `docs/engine-compatibility.md`. Next: UI-A and the engine prerequisite P2.
 - The baseline below was surveyed read-only at the pinned engine `9adbd1d` (`ENGINE_REF`). The CLI was run offline in a throwaway folder with fixture providers: a preview build through `package`, `production-status`, `production-check` and `production-metrics`, the G4 refusals, a release refusal, interruption by SIGINT and SIGTERM, and a busy run lease.
 - The full release path with G4 was exercised only through the engine's test helpers (an in-process test voice), because no CLI fixture provider can reach it (see "Gaps", last row).
 - Numbering: UI M6 covers the engine's Milestone 6 (render, captions, composite, package and G4; `docs/milestone-6-end-to-end-mvp.md`) and the run metrics and chapters of its Milestone 7 (`docs/milestone-7-long-form-scale.md`).
@@ -99,7 +99,7 @@ Not requested: changing standalone `render`. The UI never calls it. Its unguarde
 | PR | Repository | Depends on | Content |
 |---|---|---|---|
 | UI-0 | UI | none | this specification and the roadmap update |
-| P1 | engine | UI-0 approved | the production CLI contract above, with engine tests |
+| P1 (**merged**, engine PR #21, `ba810bf`) | engine | UI-0 approved | the production CLI contract above, with engine tests |
 | UI-A | UI | P1 | the production studio, preview only: `production-state`; **Build preview…** with the dry-run plan; the build as a job with progress, stop and live logs; the preview video and captions served by hash; the QA report; metrics; the recovery banner; `ENGINE_REF` bump |
 | P2 | engine | P1 | the G4 contract and its history |
 | UI-B | UI | P2 | **Build release candidate…** with the engine's preflight blockers; the candidate player; the G4 review dialog bound to the candidate hash, with the checklist and history; **Publish final package…**; "release ready" from `production-check`; the real-engine tests |
