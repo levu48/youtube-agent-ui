@@ -1,10 +1,11 @@
 # Milestone 5 — Narration studio: voices, pauses, per-scene preview, timing
 
-**Status:** specification (UI-0), drafted 2026-11-28. **All seven owner decisions were approved by the owner on 2026-11-28, as proposed.**
+**Status: done (2026-12-20).** Specification (UI-0) drafted 2026-11-28; all seven owner decisions approved by the owner on 2026-11-28, as proposed. Every PR below is merged, and both manual checks are recorded as passed in `docs/m5-verification.md`. Known gaps and follow-ups are listed under the definition of done.
 - **N1 is merged:** engine PR #19 (D-125), merge commit `32b4979`, after three review-correction rounds. `ENGINE_REF` pins it (UI PR #26). Its contract is recorded in `docs/engine-compatibility.md`.
 - **UI-A is merged** (UI PR #27): the studio on N1.
 - **N2 is merged:** engine PR #20 (D-126), merge commit `9adbd1d`, after three review-correction rounds. `ENGINE_REF` pins it. Its contract is recorded in `docs/engine-compatibility.md`.
-- **UI-B is implemented** (this branch; draft PR, not merged): single-scene preview and the voice clearance, against N2.
+- **UI-B is merged** (UI PR #29, squash `4352da3`, after three review rounds): single-scene preview and the voice clearance, against N2.
+- **Manual verification is recorded** (UI PRs #30 and #31): the local Piper run and the manual accessibility pass, both passed.
 - The baseline below was surveyed read-only at the pinned engine `26c608f`. The fixture provider was run in a throwaway folder. The local Piper voice was not exercised, because the `local-tts` extra is not installed in the survey environment.
 - Numbering: UI M5 is about the engine's narration, which is its Milestone 2 (TTS, D-116 pauses) and the narration stage of its Milestone 6. The engine's own "Milestone 5" is research, which is UI M3.
 
@@ -97,7 +98,7 @@ Nothing here renders video or releases anything (M6).
 | N1 (**merged**, engine PR #19, `32b4979`) | engine | UI-0 approved | the narration CLI contract above, with engine tests |
 | UI-A (**merged**, UI PR #27) | UI | N1 | a read-only narration studio (`narration-state`, voices and rights); the settings form; narrate as a job, with a dry-run confirmation and live logs; per-scene table and timing; hash-addressed audio playback; the recovery banner; `ENGINE_REF` bump |
 | N2 (**merged**, engine PR #20, `9adbd1d`) | engine | N1 | preview and voice clearance |
-| UI-B (**implemented**) | UI | N2 | single-scene preview playback; the voice clearance dialog bound to the weights hash, with history and revocation; the real-engine test |
+| UI-B (**merged**, UI PR #29) | UI | N2 | single-scene preview playback; the voice clearance dialog bound to the weights hash, with history and revocation; the real-engine test |
 
 ## UI design (summary; details in UI-A and UI-B)
 - **Route:** `/projects/[projectId]/narration`. The sidebar's **Narration** entry becomes live. The project page's next step leads here once G1 is approved.
@@ -220,14 +221,21 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - **Not in CI:** a real Piper preview, recorded in `docs/m5-verification.md`.
 
 ## Definition of done
-- [ ] N1 and N2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning the minimum.
-- [ ] The browser narrates only through allowlisted engine commands. No engine file is written by the UI, and no network or paid provider is reachable.
-- [ ] Voice, speed, pauses and loudness are set through the engine and used identically by the CLI (decision 4).
-- [ ] Per-scene state, staleness reasons, durations and loudness are the engine's, from one snapshot. Timing against the target is the engine's verdict.
-- [ ] Every narration write is checked against the loaded revision. Conflicts never overwrite. Hand-modified audio is shown and never replaced from the browser.
-- [ ] Audio is served only by scene and expected hash, from a verified current snapshot, on verified bytes. An outdated URL gets `audio_changed`.
-- [ ] Voice rights are the engine's. A `rejected` or placeholder voice is never shown as publishable. A clearance (decision 3) is bound to the exact weights and needs the exact acknowledgement.
-- [ ] While a TTS publication is pending, the studio shows it and offers no narration action.
-- [ ] The required real-engine test passes offline with the fixture provider. The manual Piper run is recorded.
-- [ ] WCAG 2.2 AA by axe at all three widths and at 200% zoom; manual accessibility acceptance recorded.
-- [ ] Each PR is reviewed, with no automatic merge.
+- [x] N1 and N2 merged in the engine (PRs #19 and #20), recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning `9adbd1d` (UI PR #28).
+- [x] The browser narrates only through allowlisted engine commands. No engine file is written by the UI, and no network or paid provider is reachable. (UI-A and UI-B: allowlisted argv builders and `assert_allowlisted`, with unit tests.)
+- [x] Voice, speed, pauses and loudness are set through the engine and used identically by the CLI (decision 4). (UI-A: `narration-settings`; the real-engine tests compare with the CLI.)
+- [x] Per-scene state, staleness reasons, durations and loudness are the engine's, from one snapshot. Timing against the target is the engine's verdict. (UI-A.)
+- [x] Every narration write is checked against the loaded revision. Conflicts never overwrite. Hand-modified audio is shown and never replaced from the browser. (UI-A and UI-B: `--expect-revision` on every write, with a fresh precheck.)
+- [x] Audio is served only by scene and expected hash, from a verified current snapshot, on verified bytes. An outdated URL gets `audio_changed`. (UI-A; previews by hash in UI-B.)
+- [x] Voice rights are the engine's. A `rejected` or placeholder voice is never shown as publishable. A clearance (decision 3) is bound to the exact weights and needs the exact acknowledgement. (UI-B; exercised with the real voice in the Piper run.)
+- [x] While a TTS publication is pending, the studio shows it and offers no narration action. (UI-A: the recovery banner.)
+- [x] The required real-engine test passes offline with the fixture provider (CI's `engine` job). The manual Piper run is recorded: passed, 2026-12-20 (UI PR #30).
+- [x] WCAG 2.2 AA by axe: the studio (with a kept preview) and the plan dialog at all three widths and at 200% zoom; the two clearance dialogs at the default width only. Manual accessibility acceptance recorded: passed, 2026-12-20, in Safari and Chrome with VoiceOver (UI PR #31).
+- [x] Each PR is reviewed, with no automatic merge. (Engine N1 and N2 and UI-B each went through independent review rounds; every PR was merged on the owner's request.)
+
+### Known gaps and follow-ups (none blocking)
+- **The revoke dialog was not checked by hand** with the keyboard and VoiceOver: no clearance existed during the accessibility pass. It is covered by axe and by the real-engine Playwright journey.
+- **The clearance dialogs are scanned by axe at the default width only,** not at 768 and 375 px or at 200% zoom.
+- **The comma pause:** the owner found the default comma pause not acceptable in the Piper run, and could not hear a 100 ms change (0.3 s over a scene). Both the default and the step size of the control need a decision.
+- **`narrate --scene` synthesised every stale scene,** not only the chosen one, in the Piper run (13:11 UTC). To be confirmed with the engine as intended.
+- **A failed session check** before a write is sent is reported as an unknown outcome, which is over-cautious but never wrong (accepted in the PR #29 review).
