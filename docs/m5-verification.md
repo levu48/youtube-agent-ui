@@ -15,7 +15,7 @@ Steps:
    - the weights hash matches `shasum -a 256 <voices>/vi_VN-vais1000-medium.onnx`.
 4. **Preview this scene** on one scene, and listen. Change a pause without saving, choose another scene, and **Preview with these settings**; listen for the difference. Check that the settings were not saved and nothing is narrated ("Not narrated").
 5. Narrate, and check that the previewed scene is synthesised again (a preview is never reused) and that its audio sounds like the preview.
-6. Record a voice clearance with real evidence. Check that the release reads "Release: allowed", and that `ytagent production-status --project-root <project>` agrees. Revoke it, and check that the release is "not cleared" again, with both entries in the history.
+6. Record a voice clearance with real evidence. Check that the release reads "Release: allowed", and that `ytagent voices --project-root <project> --json` agrees (its `release` for the voice). `production-status` does not report the voice release at `9adbd1d`. Revoke it, and check that the release is "not cleared" again, with both entries in the history.
 
 Record: date, UI commit, engine commit, piper-tts version, voice weights hash, scene durations and loudness### Run 1 — 2026-12-20: passed
 
