@@ -1,0 +1,180 @@
+# Milestone 6 — Production studio: render, captions, metrics, video preview and final review (G4)
+
+**Status: specification (UI-0), drafted 2026-12-20. The owner decisions below are proposed and not yet approved.** No engine or UI code is written for M6 until they are.
+- The baseline below was surveyed read-only at the pinned engine `9adbd1d` (`ENGINE_REF`). The CLI was run offline in a throwaway folder with fixture providers: a preview build through `package`, `production-status`, `production-check` and `production-metrics`, the G4 refusals, a release refusal, interruption by SIGINT and SIGTERM, and a busy run lease.
+- The full release path with G4 was exercised only through the engine's test helpers (an in-process test voice), because no CLI fixture provider can reach it (see "Gaps", last row).
+- Numbering: UI M6 covers the engine's Milestone 6 (render, captions, composite, package and G4; `docs/milestone-6-end-to-end-mvp.md`) and the run metrics and chapters of its Milestone 7 (`docs/milestone-7-long-form-scale.md`).
+
+**Goal:** a reviewer can take a project from narration to a final local video package in the browser, with the engine as the only authority:
+- build a watermarked **preview** video at any time after G1, and watch it with its captions;
+- see each production stage as the engine reports it, with its live log, and stop a build;
+- read the engine's QA report: duration against the target, caption timing, blockers, warnings and the human checklist;
+- read the engine's run metrics: stage times, cache reuse, resources and cost (always $0 here);
+- build the **release candidate** once G1–G3 and the voice clearance allow it, watch exactly that video, and record the final human review (**G4**) bound to it;
+- publish the approved candidate as the final package in `output/`, and see the engine confirm it is release ready.
+
+"Publish" in this milestone means the engine writing its local package. Nothing is uploaded anywhere.
+
+## Existing baseline (engine `9adbd1d`, verified read-only)
+
+| Area | What exists | Where |
+|---|---|---|
+| `resume` | The project orchestrator. `--through {intake,draft,research,visuals,reconcile,narration,render,captions,composite,package}` and `--mode {preview,release}` (required past `reconcile`). Provider flags for every upstream stage (draft, search, images, TTS, all `none` by default), TTS settings, `--preset`, `--crf`, `--render-workers 1–4`, `--ffmpeg-threads`, `--max-work-disk-gb`, `--chapters`. With `--tts-provider` omitted it uses `narration-settings.json` (M5). **No** `--json`, `--expect-revision` or `--dry-run`: text lines per stage on stdout | `cli.py`, `production/orchestrator.py` |
+| Preview mode | Narrates and renders a private adapter storyboard from the approved draft (`render/production/preview/`). Scenes without applied, rights-verified images get a "PREVIEW PLACEHOLDER" still. Does **not** wait for G2 or G3, and accepts G1 `stale_after_apply`. The video always carries the watermark "BẢN NHÁP — CHƯA KIỂM CHỨNG / KHÔNG ĐƯỢC XUẤT BẢN" | `orchestrator.py`, `production/preview.py`, `models.py` |
+| Release mode | `reconcile` (draft-export, release narration of `storyboard.json`), then render. Preflight before any synthesis needs: G1 `approved`, G2 and G3 passed, `storyboard.json` equal to the export, a cleared voice (`gates.voice`), no fixture text or voice, and the duration within the engine's tolerance of the target | `orchestrator.py` (`release_findings`), `gates.py` |
+| Media stages | `narration` → `render` (base video) → `captions` → `composite` (overlays; frame count verified) → `package`. Each stage records `input_fingerprint` and `output_hashes`; reuse needs both | `orchestrator.py`, `models.py` |
+| Video | H.264 yuv420p 1920×1080 30 fps, AAC 48 kHz stereo 192k, CRF 20 `medium` (ffprobe on the survey output). About 6 MB a minute | `models.py` |
+| Captions | SRT only, UTF-8 NFC, one track in the narration language, never burned in. `captions-report.json` records the timing method: `narration_segment_aligned` (from M5's pause segments) or `approximate_scene_weighted`. No WebVTT anywhere | `production/captions.py` |
+| Package | `output/{preview.mp4 \| video.mp4}`, `captions.srt`, `credits.md`, `report.json` (QA `m7-qa-1`), `report.md`, `package.json` (`m6-package-1`), and optional `chapters.{json,txt}`. Published as one journalled generation; a crash leaves the previous package. **Preview and release share `output/`**: the report, captions, credits and `package.json` belong to whichever mode was published last (`package.json.mode`) | `orchestrator.py`, D-89 |
+| Candidate (release) | `render/production/release/final-candidate.mp4` and `candidate-manifest.json` (`m6-candidate-1`): the video, every file and every approval it binds, content-addressed | `models.py`, D-97 |
+| G4 | `production-review --reviewer N --decision approve\|reject [--comment]` writes `production-review.json` (`m6-final-review-1`): decision, reviewer, time, comment, the candidate manifest and video SHA-256, a fixed 7-item checklist. Bound to **whichever candidate exists when it runs**. Approve is refused while any objective release gate fails. Each call overwrites the file: **no history**. Text output only; `--json` is rejected | `cli.py`, `orchestrator.py` |
+| Publication after G4 | A **second** `resume --mode release --through package` with the same TTS settings re-checks everything and publishes `output/video.mp4`. Approving does not change `state.json` | D-97, D-102 |
+| `production-status --json` | `{project_id, stages[{stage, mode, status, detail, next_action}]}`. Read-only, no lock | `cli.py` |
+| `production-check --mode M --json` | The QA report: `technical_pass`, `release_ready`, target and measured duration, caption timing method, `blockers`, `warnings`, `info` (findings `{severity, stage, code, artifact, detail, next_action}`), `deliverables {path: sha256}`, duration and coverage views, the human checklist. Exit 16 with blockers. Read-only, no lock | `cli.py`, `orchestrator.py` |
+| `production-metrics [--run ID] --json` | `{runs, latest, history}`; a run (`m7-metrics-1`) has outcome, wall and active seconds, per-stage times and reuse, scene cache hits, TTS counts, resources, providers (`network_requests`, `paid_calls`, cost) and environment. Written only when a run ends | `production/metrics.py` |
+| Locks | The run lease `render/production/run.lock` (0 s try-lock, exit 9 when busy) for `resume`, `production-review`, `narrate` and `narration-settings`; then the draft lock, then the TTS lock. Read-only commands take none | `production/state.py`, D-98 |
+| Progress | INFO log lines on stderr only: per scene synthesised, "rendering scene", "reusing cached clip", "concatenating". Nothing for captions, composite or package. No percentages | `renderer.py`, `narration.py` |
+| Interruption | SIGINT: `KeyboardInterrupt`, exit 130, metrics `interrupted`, but `state.json` keeps the stage `running`. SIGTERM: no handler; nothing recorded, and FFmpeg children not in the signalled group are orphaned. The next `resume` recovers | `orchestrator.py` (no `signal` use in `src/`) |
+| Exit codes | 0 (including "stopped at an upstream checkpoint"), 2 invalid input, 3 media, 4 ffmpeg, 9 concurrency, 16 release target or check blocked, 130 interrupted. No JSON error envelope on any production command | `errors.py`, `cli.py` |
+| Standalone `render` | The M1 renderer: arbitrary `--storyboard`, `--output` (default `output/video.mp4`), `--assets`, `--work-dir`, `--force`. **No gate, no lock.** The survey wrote `output/video.mp4` with it, with no G4. The UI must never call it | `cli.py` |
+| Network and cost | Media stages and every `production-*` command are offline. Network or paid providers need `--allow-network` / `--allow-paid` and are only for upstream stages | `cli.py` |
+
+## Gaps for a browser studio
+
+| Need | Today |
+|---|---|
+| One read-only snapshot of production: per mode, per stage status, whether it is current, error, blockers, detail; the package (mode, outputs with full SHA-256); the candidate (manifest and video SHA-256); G4 with its status and history; gates G1–G4 and voice; captions summary; a pending package journal; whether a run holds the lease; a revision token | **missing** (`production-status` has stage rows only, no digests, no gate map, no revision) |
+| `--json` results and an error envelope with stable codes on `resume` and `production-review` | **missing** (text; `error:` on stderr) |
+| `--expect-revision` on `resume` and `production-review` | **missing** |
+| G4 bound to the video the reviewer watched (an expected candidate digest) | **missing** (binds to whatever exists at call time) |
+| G4 history and its place in the revision | **missing** (overwritten) |
+| A dry run of a build: the stages that would run and why, and the release preflight blockers, before anything is written | **missing** |
+| Machine-readable progress per stage and per scene | **partial** (stderr INFO lines, nothing after render) |
+| A truthful state after a stop: `interrupted`, not `running`; downstream stages not `completed` when their inputs changed | **missing** (SIGINT leaves `running`; status checks output bytes only) |
+| SIGTERM handled like SIGINT | **missing** (the UI signals SIGINT first, to the whole group, so this matters only after the grace period) |
+| `production-check --json` with its gate map, and preview warnings equal to `output/report.json` | **partial** (`gates` is always `{}`; preview warnings differ) |
+| Browser-playable captions (WebVTT) | **missing** (SRT only) |
+| An offline path to a releasable candidate for real-engine CI | **missing** (the fixture voice and fixture drafts are permanent release blockers) |
+
+## Owner decisions (proposed)
+1. **What builds video.** **Proposed:** only `resume --through package --mode preview|release`, never standalone `render`, never a partial `--through`. The UI passes no provider flags, so upstream stages only check (no draft, search or image provider runs), and narration uses `narration-settings.json` (M5). *Alternative:* expose `--through render|captions|composite` for faster iteration; rejected for now, because a package is what the reviewer watches and the shared `output/` folder makes partial states confusing.
+2. **Render settings.** **Proposed:** the engine's defaults (`medium`, CRF 20, 1 worker); `--render-workers` and `--max-work-disk-gb` are backend configuration (`YTA_RENDER_WORKERS`, `YTA_MAX_WORK_DISK_GB`), never request fields. `--chapters` is a per-build checkbox (decision 8). *Alternative:* preset and CRF in the browser; rejected, because they change every cache key and the video the reviewer approved.
+3. **Preview any time after G1.** **Proposed:** a preview build is offered whenever G1 is approved (or `stale_after_apply`), whatever G2, G3 and the voice say, and is labelled "Preview: watermarked, placeholders for unapproved images, never publishable". *Alternative:* require G2 and G3 first; rejected, because the engine deliberately allows it (D-91) and it is the reviewer's main check of pacing.
+4. **G4 is bound to the watched candidate.** **Proposed:** an engine prerequisite (P2): `production-review --json --expect-revision R --expect-candidate <manifest sha256>`, refused with `candidate_changed` if the candidate is not that one; a hash-chained history of every decision (as for voice clearance, D-126), part of the revision. The UI shows the reviewer the candidate video served by that hash, the engine's checklist, and requires every item to be confirmed. *Alternative:* call today's command after a fresh state read; rejected, because a build finishing between the read and the call would be approved unseen.
+5. **Publishing after G4 is a separate, explicit action.** **Proposed:** **Publish final package…** runs the second `resume --mode release --through package` as a job, offered only while the engine reports G4 approved for the current candidate. It is never started automatically after approval. *Alternative:* publish in the same request as approval; rejected, because publication can still fail (disk, changed inputs) and its outcome must be a job with logs.
+6. **Captions in the browser.** **Proposed:** the engine writes `captions.vtt` beside `captions.srt` (P1), with the same cues; the UI serves it by hash for the video's `<track>` and lists the cues as a transcript. *Alternative:* the backend converts the verified SRT bytes to WebVTT in memory; smaller, but it is a UI-side transform of an engine artifact, which this project avoids.
+7. **Progress and stopping.** **Proposed:** the job's live log shows the engine's progress lines (P1), one per stage start and end and per scene rendered or reused, with no percentage. **Stop** sends SIGINT to the process group, as for every job; the engine records the run as `interrupted` (P1). *Alternative:* no stop for builds; rejected, because a long-form render can take many minutes.
+8. **Chapters.** **Proposed:** a checkbox on each build (`--chapters`), off by default, with the engine's chapter warnings shown in the QA report. In release, chapters are part of the candidate, so changing it makes G4 stale; the dialog says so. *Alternative:* leave chapters to the CLI.
+9. **How the release path is tested.** **Proposed:** real-engine CI covers the preview build, playback by hash, the QA report, metrics, a release refusal with the engine's blockers, a G4 refusal with no candidate, and a stopped build. The full release path (candidate, G4 reject and approve, publish, "release ready") is covered against the fake engine in CI and recorded by hand once per release candidate in `docs/m6-verification.md`, with Ollama, the research and visuals approvals, Piper and a real voice clearance. *Alternative:* an engine test-only release profile reachable from the CLI; rejected, because a release path that accepts placeholder content is the wrong thing to ship, even behind a flag.
+
+## Critical dependency — engine prerequisites
+### P1 — production CLI contract (reports and stopping; no gate or policy change)
+- **`production-state --json`:** one consistent, read-only snapshot, with no lock, recovery or write, read and retried like `narration-state` (D-125). It reports:
+  - per mode (`preview`, `release`), per media stage: `status` (including `running` only while the lease holder is alive, and `interrupted`), whether it is current against its input fingerprint, `error_code`, `blockers`, `next_action`, and the stage `detail` the orchestrator already records (render scenes and frames, black and silent segments);
+  - the published package: `mode`, `built_at`, `outputs {path: sha256}` with sizes, `qa` (`technical_pass`, `release_ready`, blockers), and whether its files are intact;
+  - the release candidate: full manifest and video SHA-256, the files it binds, and whether it is still current;
+  - G4: the engine's status (`candidate_missing`, `needs_final_review`, `approved`, `rejected`, `stale`, `invalid`, `changed`), the recorded review, and the history (P2);
+  - the gate map G1–G4 and voice, as `output/report.json` gives it;
+  - the captions report summary (timing method, cue count, coverage, problems) and caption files with SHA-256;
+  - whether a run holds the lease (without taking it), and a pending package journal (`recovery_required`);
+  - a `revision` over every input above.
+- **`resume --json --expect-revision R [--dry-run]`:** the JSON result (stages run, reused, stopped at, findings, deliverables actually written) or the error envelope, with stable codes:
+  - `revision_mismatch`, `concurrency` (lease busy), `recovery_required`;
+  - `release_blocked` (with the findings), `needs_final_review`, `final_review_rejected`, `candidate_changed`;
+  - `ffmpeg_missing`, `provider_unavailable`, `voice_not_installed`, `disk_budget`, `media_failed`, `interrupted`, `invalid_input`.
+  - `--dry-run` lists, per stage, whether it would run or be reused and why, and the release preflight findings, and writes nothing.
+- **Progress:** one line per stage start and end, and per scene rendered, reused or synthesised, on a `youtube_agent.production.progress` logger, including captions, composite and package.
+- **Truthful stop:** `state.json` records `interrupted` (not `running`) after SIGINT; SIGTERM is handled like SIGINT; `production-status` and `production-state` report a downstream stage as stale when its inputs changed, not `completed` because its bytes exist.
+- **`production-check --json`** fills `gates`, and its preview warnings match `output/report.json`.
+- **`captions.vtt`** (decision 6), published in the package with the SRT and bound like it.
+
+### P2 — G4 contract (decision 4)
+- **`production-review --json --expect-revision R --expect-candidate SHA --reviewer N --decision approve|reject [--comment C] [--confirm-checklist]`:** refused with `candidate_changed` when the candidate manifest is not `SHA`, with `release_blocked` (and the findings) when approving against a failed gate, and with `revision_mismatch`. The reviewer must be a real name, as today.
+- **History:** `production-review-history.json`, hash-chained, every decision kept (approve, reject), part of the revision; `production-review.json` stays the current decision, so `production-check` and the package are unchanged.
+- **After a decision,** `production-state` reports the G4 status at once (today `production-status` keeps "no final human review" until the next `resume`).
+
+Not requested: changing standalone `render`. The UI never calls it. Its unguarded default output (`output/video.mp4`) is reported to the engine as a hazard for CLI users, outside this milestone.
+
+## Delivery plan (independently reviewable PRs; none merged automatically)
+| PR | Repository | Depends on | Content |
+|---|---|---|---|
+| UI-0 | UI | none | this specification and the roadmap update |
+| P1 | engine | UI-0 approved | the production CLI contract above, with engine tests |
+| UI-A | UI | P1 | the production studio, preview only: `production-state`; **Build preview…** with the dry-run plan; the build as a job with progress, stop and live logs; the preview video and captions served by hash; the QA report; metrics; the recovery banner; `ENGINE_REF` bump |
+| P2 | engine | P1 | the G4 contract and its history |
+| UI-B | UI | P2 | **Build release candidate…** with the engine's preflight blockers; the candidate player; the G4 review dialog bound to the candidate hash, with the checklist and history; **Publish final package…**; "release ready" from `production-check`; the real-engine tests |
+| UI-C | UI | UI-B | the manual verification record (`docs/m6-verification.md`): a full release with real providers, and the manual accessibility pass |
+
+## UI design (summary; details in UI-A and UI-B)
+- **Route:** `/projects/[projectId]/production`. The sidebar's **Production** entry becomes live. The project page's next step leads here once narration is published.
+- **Layout:**
+  - **Gates:** G1, G2, G3, voice and G4, each with the engine's status and a link to the studio that changes it.
+  - **Preview:** **Build preview…**, the stage list for the preview mode, the watermarked video with its captions, and the QA findings for that build.
+  - **Release:** the engine's preflight blockers, or **Build release candidate…**; then the candidate video, **Review the final cut…** (G4), the G4 history, and **Publish final package…** once approved.
+  - **Package:** what `output/` currently holds, which mode it belongs to, its files with SHA-256, and "Release ready" or "Not release ready" as `production-check` says.
+  - **Metrics:** the last run and the history, as the engine records them (wall time per stage, reused or not, scenes rendered and cached, `network_requests` and cost, which are 0 here).
+- **States are displayed, not derived.** Stage states, gate states, the QA verdict, caption timing, durations and metrics are the engine's, in fixed wording. No percentage, no estimated time remaining.
+- **One build at a time.** Build actions are disabled while any job runs on the project or the engine reports the lease held; the engine's `concurrency` refusal is shown if one starts elsewhere.
+- **Video** is served by mode and expected SHA-256 from a record in a snapshot verified current, as M4 serves images and M5 serves audio:
+  - read with `O_NOFOLLOW`, size-capped (configurable, default 4 GiB), hashed once per unchanged file (device, inode, size, mtime), an ISO base media `ftyp` check, then served;
+  - range requests answered in chunks of at most 1 MiB from the verified descriptor; immutable cache headers; `video_changed` for an outdated hash.
+  - Captions are served the same way (`captions_changed`), as `text/vtt`.
+- **The G4 dialog** shows the candidate's hashes (first 12 characters, full on request), the engine's checklist (all must be confirmed), the reviewer's name, a comment, and **Approve** or **Reject**. It is bound to the candidate and revision at opening and locks if either changes. It states that approving does not publish.
+- **Accessibility:** WCAG 2.2 AA, as in M5. The video has captions and a text transcript of the cues. Every media control has a text label. No autoplay. Stage and gate states are never conveyed by colour alone. Progress is announced politely, not per scene.
+
+## API (sketch; finalised in UI-A and UI-B)
+| Method and path | Engine command |
+|---|---|
+| `GET /projects/{id}/production` | `production-state --json` |
+| `GET /projects/{id}/production/check?mode=M` | `production-check --mode M --json` |
+| `GET /projects/{id}/production/metrics[?run=ID]` | `production-metrics [--run ID] --json` |
+| `GET /projects/{id}/production/video/{mode}?sha256=H` | read, verified (`output/preview.mp4`, the candidate, or `output/video.mp4`) |
+| `GET /projects/{id}/production/captions/{mode}?sha256=H` | read, verified (`captions.vtt`) |
+| `POST /projects/{id}/production/plan` | `resume --through package --mode M --dry-run --expect-revision --json [--chapters]` |
+| `POST /projects/{id}/production/build` | `resume --through package --mode M --expect-revision --json [--chapters]`, as a job (preview, candidate or publish) |
+| `POST /projects/{id}/production/review` | `production-review --expect-candidate --expect-revision --json …` (P2) |
+
+Every write holds the project, needs CSRF and origin, carries `expected_revision`, and is refused first by the backend while recovery is pending, as in M4 and M5. A lost answer to a review is an unknown outcome, and the page reads the state again (as in M5 UI-B).
+
+## Security
+- **Argv:** allowlisted only.
+  - Never standalone `render`. On `resume`, only `--project-root` (from the project), `--through package`, `--mode`, `--chapters`, `--json`, `--expect-revision`, `--dry-run`, and `--render-workers` / `--max-work-disk-gb` from backend configuration.
+  - Never a provider flag, `--allow-network`, `--allow-paid`, `--voices-dir`, `--preset`, `--crf`, `--ffmpeg-threads`, `--output`, `--work-dir`, `--force`, `--replace-output` or `--replace-modified` from the browser.
+  - `production-review`: the reviewer, decision and comment as single argv items, length-capped; the candidate hash validated as 64 hex characters.
+- **Network and cost:** none. A build never runs a network or paid provider; the metrics' `network_requests` and `paid_calls` are shown, and a non-zero value is shown as an error.
+- **Untrusted content:** caption text, finding text, reviewer names and engine messages are rendered as text. Video and captions are served only as verified bytes, never by path.
+- **Disk:** the engine's disk budget applies. Every package generation keeps a full copy of the video (engine D-106 defers pruning); the studio shows the engine's disk findings and does not delete anything.
+
+## Tests (summary)
+- **Backend:**
+  - argv builders and every excluded flag; `render` never callable;
+  - the snapshot freshness check; the video and captions endpoints (outdated hash, symlink, size, `ftyp`, range, a large file hashed once);
+  - every error code; recovery refusals; one build at a time;
+  - the fake engine extended with P1 and P2, including the full release path.
+- **Frontend:**
+  - every stage and gate state; the dry-run plan; progress lines without percentages; stop;
+  - the video and captions controls with labels and no autoplay; the transcript;
+  - the QA report and metrics;
+  - the G4 dialog bound to the candidate (UI-B), and an unknown outcome on a lost answer.
+- **E2E (fake and real engine):** the preview journey, and on the fake engine the release journey, with axe at 1440, 768 and 375 px and at 200% zoom, the G4 dialog included at every width.
+- **Real-engine integration (fixture providers, offline):** build a preview after G1, play it and its captions by hash, read the QA report and metrics, see the CLI report the same state; stop a build and see `interrupted`; ask for a release and see the engine's blockers; ask for G4 and see `candidate_missing`.
+- **Not in CI:** the full release with real providers and the manual accessibility pass, recorded in `docs/m6-verification.md` (decision 9).
+
+## Non-goals
+- Uploading or publishing anywhere outside the project folder. YouTube metadata, thumbnails, scheduling.
+- Editing video, captions or overlays in the browser. Crossfades and local caption alignment (deferred in the engine, D-111).
+- Render presets and quality settings in the browser. Pruning old package generations.
+- Running upstream providers (draft, research, images, TTS) from the production studio; each has its own studio.
+- Changing the engine's release rules, its duration tolerance or its checklist.
+
+## Definition of done
+- [ ] P1 and P2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning them.
+- [ ] The browser builds video only through `resume --through package` with allowlisted arguments; never standalone `render`; no engine file is written by the UI; no network or paid provider is reachable.
+- [ ] Stage states, gates, the QA verdict, caption timing, durations and metrics are the engine's, from its snapshot and reports. No fabricated progress.
+- [ ] A preview can be built after G1, watched with captions, and its QA report read, entirely in the browser.
+- [ ] Every production write is checked against the loaded revision. G4 is bound to the exact candidate the reviewer could watch, needs the full checklist, and is kept in a history. Publishing is a separate job.
+- [ ] Video and captions are served only by mode and expected hash, from a verified current snapshot, on verified bytes.
+- [ ] A build can be stopped; the engine then reports it as interrupted, and the next build recovers.
+- [ ] The required real-engine test passes offline with fixture providers (CI's `engine` job). The full release with real providers is recorded in `docs/m6-verification.md`.
+- [ ] WCAG 2.2 AA by axe on the studio and the G4 dialog at all three widths and at 200% zoom, and a manual accessibility pass recorded.
+- [ ] Each PR is reviewed, with no automatic merge.
