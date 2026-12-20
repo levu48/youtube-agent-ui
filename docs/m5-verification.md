@@ -4,7 +4,7 @@ Records of checks that CI does not run. Each entry names the date, the UI and en
 
 ## Local Piper run (M5 definition of done)
 
-**Status: run 1 partly completed (2026-12-20); not yet passed.** Steps 4 (unsaved-settings preview), 5 and 6 (revocation) remain; see Run 1 below. CI never installs Piper or its voices (GPL voices, about 60 MB each). The required real-engine tests use the fixture voice for narration and preview, and a dummy model file for the clearance, which binds only the weights' hash. This run is done by hand, once per M5 release candidate, on a Mac with the engine's `local-tts` extra and `vi_VN-vais1000-medium` installed.
+**Status: run 1 done (2026-12-20); not yet passed.** Every step ran except a preview with *unsaved* settings (step 4b), and the listening observations were not written down; see Run 1 below. CI never installs Piper or its voices (GPL voices, about 60 MB each). The required real-engine tests use the fixture voice for narration and preview, and a dummy model file for the clearance, which binds only the weights' hash. This run is done by hand, once per M5 release candidate, on a Mac with the engine's `local-tts` extra and `vi_VN-vais1000-medium` installed.
 
 Steps:
 1. Start the app with the pinned engine (`ENGINE_REF`). Use `YTA_VOICES_DIR` if the voices are not in the engine's default folder. Do not set `YTA_ALLOW_FIXTURE_PROVIDER`.
@@ -17,13 +17,11 @@ Steps:
 5. Narrate, and check that the previewed scene is synthesised again (a preview is never reused) and that its audio sounds like the preview.
 6. Record a voice clearance with real evidence. Check that the release reads "Release: allowed", and that `ytagent production-status --project-root <project>` agrees. Revoke it, and check that the release is "not cleared" again, with both entries in the history.
 
-Record: date, UI commit, engine commit, piper-tts version, voice weights hash, scene durations and loudness, preview synthesis time, and the outcome.
-
-### Run 1 — 2026-12-20, partly completed
+Record: date, UI commit, engine commit, piper-tts version, voice weights hash, scene durations and loudness### Run 1 — 2026-12-20
 
 | | |
 |---|---|
-| Ran by | the project owner, in the browser |
+| Ran by | the project owner, in the browser, in two sittings |
 | UI | `main` at `4352da3` (PR #29 merged) |
 | Engine | `9adbd1d` (`ENGINE_REF`), a separate clone with the `local-tts` extra |
 | piper-tts | 1.8.0 |
@@ -31,41 +29,42 @@ Record: date, UI commit, engine commit, piper-tts version, voice weights hash, s
 | Fixture provider | off |
 | Project | Vietnamese, 6 scenes, draft from Ollama `qwen3:8b`, G1 approved |
 
-Read from the project's files and the engine CLI (`narration-state`, `voices --project-root`) after the run. Times are UTC.
+Read from the project's files and the engine CLI (`narration-state`, `voices --project-root`) after each sitting. Times are UTC.
 
 | Step | Observed | Result |
 |---|---|---|
-| 2. Draft and G1 | `production-status`: draft completed, "G1 editorial: approved" | done |
-| 3. Voice before clearance | weights hash as above; that the page read "Needs a rights decision" and "Release: not cleared" was not reported | not recorded |
-| 4a. **Preview this scene** (saved settings) | one preview, `scene-001`, at 12:58:55: 17.27 s, −16.0 LUFS, true peak −3.42 dBTP, no overrides, not a placeholder; listed by `narration-state` as `current` | made; the listening result was not reported |
-| 4b. **Preview with these settings** (unsaved change, another scene) | no such preview in the preview index | **not done** |
-| 5. Narrate, and the previewed scene synthesised again | narration ran at 12:54 (run `7e4db44ffab5`, published) and again at 12:58:26 (run `ec40088436c7`, every scene cached), both **before** the preview, so whether narrating re-synthesises a previewed scene was not tested | **not tested** |
-| 6a. Record a clearance | recorded at 13:04:27 (history `vc-00001`); `narration-state` and `ytagent voices --project-root` both give release basis "human_attestation (voice-clearance.json)", ok | done (see note) |
-| 6b. Revoke | no revocation: `voice-clearance.json` is present and the history has one entry | **not done** |
+| 2. Draft and G1 | `production-status`: draft completed, "G1 editorial: approved" | pass |
+| 3. Voice before clearance | weights hash as above. What the page showed ("Needs a rights decision", "Release: not cleared") was not written down; the engine's basis before the clearance and after the revocation is `not_cleared (manual_review)` | hash: pass; page: not recorded |
+| 4a. **Preview this scene** | `scene-001` at 12:58:55 (saved settings): 17.27 s, −16.0 LUFS, −3.42 dBTP, not a placeholder | made; listening not recorded |
+| 4b. **Preview with these settings** (unsaved change) | the comma pause was changed from 50 to 100 ms and **saved** at 13:09:33; the `scene-003` preview at 13:10:00 has no overrides (it used the saved settings). No preview with unsaved overrides exists, so that path, and the check that it saves nothing, was not exercised | **not exercised** |
+| 5. Narrate; a previewed scene is synthesised again | after the save, every scene was stale. Narration run `fa838e751c3f` at 13:11:24 **generated** all 6 scenes (0 cached, 0 failed) and published. `scene-003`, whose preview matched the settings in force (`current: true`), was synthesised again, not taken from the preview: preview 21.21 s / −2.98 dBTP, narration 21.24 s / −2.89 dBTP | pass (files); listening not recorded |
+| 6a. Record a clearance | 13:04:27, history `vc-00001`; both `narration-state` and `ytagent voices --project-root` gave `human_attestation (voice-clearance.json)`, ok | pass (see note on evidence) |
+| 6b. Revoke | 13:13:14, history `vc-00002` (`revoked`); `voice-clearance.json` removed; both commands give `not_cleared (manual_review)` with the blocker `voice_rights_not_cleared`; the history has 2 entries and no problems | pass |
 
-Published narration (6 scenes, Piper, −16 LUFS target):
+Narration measurements (−16 LUFS target):
 
-| Scene | Duration (s) | LUFS | True peak (dBTP) | Inserted pauses (s) |
-|---|---|---|---|---|
-| scene-001 | 17.23 | −15.98 | −3.55 | 1.70 |
-| scene-002 | 23.37 | −15.99 | −3.19 | 1.80 |
-| scene-003 | 20.99 | −16.00 | −2.84 | 1.75 |
-| scene-004 | 18.60 | −16.01 | −2.33 | 1.70 |
-| scene-005 | 31.22 | −16.00 | −2.96 | 3.30 |
-| scene-006 | 27.70 | −16.01 | −2.88 | 2.55 |
+| Scene | Run 1a, 12:54, comma 50 ms: s / LUFS / dBTP | Run 1b, 13:11, comma 100 ms: s / LUFS / dBTP | Inserted pauses 1a → 1b (s) |
+|---|---|---|---|
+| scene-001 | 17.23 / −15.98 / −3.55 | 17.19 / −16.00 / −3.31 | 1.70 → 1.80 |
+| scene-002 | 23.37 / −15.99 / −3.19 | 23.33 / −16.01 / −2.96 | 1.80 → 2.00 |
+| scene-003 | 20.99 / −16.00 / −2.84 | 21.24 / −15.99 / −2.89 | 1.75 → 1.90 |
+| scene-004 | 18.60 / −16.01 / −2.33 | 18.37 / −16.00 / −2.49 | 1.70 → 1.80 |
+| scene-005 | 31.22 / −16.00 / −2.96 | 31.53 / −16.00 / −3.02 | 3.30 → 3.40 |
+| scene-006 | 27.70 / −16.01 / −2.88 | 27.01 / −16.00 / −3.04 | 2.55 → 2.70 |
 
-Total measured narration 139.1 s against a 180 s target: the engine's timing verdict is `out_of_range`. That is a property of the draft's length, not a narration defect.
+Every scene is within 0.02 LU of the target, with true peak at or below −2.3 dBTP. Total measured narration is 138.7 s against a 180 s target, so the engine's timing verdict is `out_of_range`. That reflects the draft's length, not a narration defect. A second run at 12:58:26 (`ec40088436c7`) reused all 6 scenes from cache, as expected with nothing changed.
 
 Notes:
+- **Listening.** No observations were written down. The revocation reason records one: "the comma pause is not acceptable. If it sounds smoother, it would be acceptable." That is a judgement of audio quality, not of rights. It is kept here as the only listening note, and is a possible M5 follow-up (comma-pause tuning).
 - **Preview synthesis time** was not recorded: previews are not jobs and the backend ran without an access log.
-- **The `production-status` comparison in step 6 cannot be made as written.** At `9adbd1d` it reports only the intake, draft, research and visuals stages, with nothing on narration or the voice release. `ytagent voices --project-root` reports the release basis and was used instead. The step should name that command.
-- **The recorded clearance is not real evidence.** Its evidence is `https://127.9.9.1:3000/rights.html`, a loopback address, and its rationale calls the voice public domain. The engine's catalogue gives the voice's licence as "VAIS-1000 corpus, CC BY 4.0; model fine-tuned from en_US-lessac-medium, whose data is research-only". This only affects this throwaway verification project, and step 6b revokes it. Its audio must not be published on the strength of this clearance.
+- **`production-status` cannot do the step-6 comparison.** At `9adbd1d` it reports only intake, draft, research and visuals, with nothing on narration or the voice release. `ytagent voices --project-root` reports the release basis and was used instead. Step 6 should name that command.
+- **The recorded clearance was not real evidence.** Its evidence was `https://127.9.9.1:3000/rights.html`, a loopback placeholder. Its rationale called the voice public domain, but the engine's catalogue gives "VAIS-1000 corpus, CC BY 4.0; model fine-tuned from en_US-lessac-medium, whose data is research-only". It was revoked in step 6b. It shows the dialog accepts whatever the reviewer attests: the engine checks the form of the evidence, not its truth.
 
-To complete the run, in the same project:
-1. **Preview with these settings**: change a pause without saving, pick another scene, preview, and listen for the difference. Check the settings were not saved.
-2. Change something that makes `scene-001` stale (or preview a scene first and then make it stale), narrate, and check that the previewed scene is synthesised again, not reused from the preview, and sounds like it.
-3. Revoke the clearance. Check "Release: not cleared", and that the history shows both entries.
-4. Record what was heard and seen in steps 3–5.
+To pass, in this or a new project:
+1. Change a pause **without saving**, pick a scene, use **Preview with these settings**, and listen for the difference. Check that the preview lists the unsaved change, that the settings file is unchanged, and that no scene is narrated.
+2. Write down what was heard: whether the previews and the narration sound alike, and whether the speech is acceptable. Also record what the page showed before the clearance.
+
+cord what was heard and seen in steps 3–5.
 
 ## Manual accessibility acceptance (M5 definition of done)
 
