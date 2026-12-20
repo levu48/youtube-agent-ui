@@ -785,6 +785,50 @@ describe("narration studio: pending recovery and ambiguous outcomes (UI-B round 
     expect(await within(first).findByLabelText("Preview of scene-001 (not published)")).toBeInTheDocument();
   });
 
+  it("round 2: a lost connection on a clearance is an unknown outcome, never a refusal", async () => {
+    let v = n2();
+    const { user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "POST /projects/p1/narration/voice-clearance": () => {
+        v = n2({ revision: "e".repeat(64), voice: releaseOk, voice_clearance: cleared() }); // it was recorded
+        throw new TypeError("Failed to fetch"); // the connection dropped before the answer
+      },
+    }, v);
+    await user.click(await screen.findByRole("button", { name: "Record voice clearance…" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Nguyễn Thị B");
+    await user.type(within(dialog).getByLabelText(/Licence and lineage evidence/), "https://x.org/a");
+    await user.type(within(dialog).getByLabelText(/Rights analysis/),
+      "The VAIS-1000 corpus is licensed CC BY 4.0 and the base model's research licence was reviewed with counsel for us.");
+    await user.click(within(dialog).getByLabelText("I make this statement, as written above."));
+    await user.click(within(dialog).getByRole("button", { name: /Record clearance/ }));
+    expect(await within(dialog).findByText(/The request did not complete normally/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/The outcome is not known: the engine may have recorded or withdrawn the clearance/))
+      .toBeInTheDocument();
+    expect(within(dialog).queryByText(/The engine refused/)).not.toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByText(/The engine's state was read again/)).toBeInTheDocument());
+    expect(screen.getByText("Release: allowed")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Reviewer/)).toHaveValue("Nguyễn Thị B");
+  });
+
+  it("round 2: a lost connection on a preview is not reported as nothing made; the list is read again", async () => {
+    let v = n2();
+    const { user } = setup({
+      "GET /projects/p1/narration": () => ({ json: v }),
+      "POST /projects/p1/narration/preview": () => {
+        v = n2({ previews: [kept()] }); // the engine kept it
+        throw new TypeError("Failed to fetch");
+      },
+    }, v);
+    const first = (await screen.findByRole("heading", { name: "1. scene-001" })).closest("li")!;
+    await user.click(within(first).getByRole("button", { name: "Preview this scene" }));
+    const alert = await within(first).findByRole("alert");
+    expect(alert).toHaveTextContent("The preview request did not complete normally");
+    expect(alert).toHaveTextContent("The outcome is not known: the engine may have made the preview");
+    expect(alert).not.toHaveTextContent("The preview was not made");
+    expect(await within(first).findByLabelText("Preview of scene-001 (not published)")).toBeInTheDocument();
+  });
+
   it("UI-B-04: a definite refusal says no preview was made", async () => {
     setup({
       "POST /projects/p1/narration/preview": () => ({

@@ -211,7 +211,7 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - **A pending journal** in the state (`voice_clearance.pending`) is described neutrally, as a change pending recovery whose effect is not shown. The release status stays the gate's (review UI-B-01).
 - **After any failed clearance or preview,** the page reads the narration again (review UI-B-02/04):
   - **A refusal** is the engine's. The re-read shows any change the engine made first, such as completing an earlier interrupted revocation.
-  - **A timeout or lost answer** is an unknown outcome. A preview the engine may have kept is not reported as "not made".
+  - **A timeout or lost answer** is an unknown outcome. A preview the engine may have kept is not reported as "not made". This includes a lost connection, which the API client reports as `network_error` with status 0 (review round 2).
   - **If the re-read fails,** the page keeps the last state with a warning that it, including the release status, is not re-verified.
   - **The dialogs keep what was typed.** A dialog whose binding moved can be re-bound to the current state; the statement must then be confirmed again.
 - **Real-engine coverage (offline):**

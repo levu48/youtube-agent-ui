@@ -9,14 +9,17 @@ const BEFORE_ENGINE = new Set(["engine_unsupported", "state_unavailable", "sessi
 
 /**
  * Whether a failed write's outcome is unknown: the request may have reached the engine, which
- * may have written before the answer was lost. True for a lost connection (no API error), the
- * backend giving up on the engine (`engine_timeout`), an unreadable engine answer, and any other
- * server-side failure after the engine may have run. A refusal with a definite code (4xx) is
- * known, though the engine may still have completed an earlier interrupted change first: the
- * caller reads the state again in both cases.
+ * may have written before the answer was lost. True for a lost connection (the API client's
+ * `network_error`, status 0, or any non-API error), the backend giving up on the engine
+ * (`engine_timeout`), an unreadable engine answer, and any other server-side failure after the
+ * engine may have run. A refusal with a definite code (4xx) is known, though the engine may still
+ * have completed an earlier interrupted change first: the caller reads the state again in both
+ * cases.
  */
 export function isAmbiguous(e: unknown): boolean {
   if (!(e instanceof ApiError)) return true;
+  // A rejected fetch: the request may have been sent and run; no answer came back (PR #29 round 2).
+  if (e.code === "network_error" || e.status === 0) return true;
   if (BEFORE_ENGINE.has(e.code)) return false;
   return e.status >= 500;
 }
