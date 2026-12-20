@@ -6,7 +6,7 @@
 // Default: real if the engine checkout exists, otherwise fake.
 // Ollama is deliberately unreachable; projects/data live in a fresh temp directory.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,12 +26,21 @@ if (engineMode === "real" && !existsSync(join(engineRepo, ".venv"))) {
   throw new Error(`E2E_ENGINE=real but no engine checkout with .venv at ${engineRepo}`);
 }
 
+// A dummy installed Vietnamese voice (manual_review): the engine binds a clearance to the model's
+// weights hash and loads no model, so the clearance journey runs offline. Piper is not needed;
+// nothing is narrated with this voice.
+const voices = join(tmp, "voices");
+mkdirSync(voices, { recursive: true });
+writeFileSync(join(voices, "vi_VN-vais1000-medium.onnx"), "not a real onnx model, only its bytes are hashed\n");
+writeFileSync(join(voices, "vi_VN-vais1000-medium.onnx.json"), JSON.stringify({ language: { code: "vi_VN" } }));
+
 const backendEnv = {
   ...process.env,
   YTA_ENGINE_REPO: engineRepo,
   YTA_PROJECTS_ROOT: join(tmp, "projects"),
   YTA_DATA_DIR: join(tmp, "data"),
   YTA_ALLOW_FIXTURE_PROVIDER: "true",
+  YTA_VOICES_DIR: voices,
   // Research: offline test pages (.fixture.invalid) instead of Wikipedia.
   YTA_RESEARCH_SEARCH_PROVIDER: "fixture",
   // Visuals: offline placeholder images (.fixture.invalid) instead of Wikimedia Commons.

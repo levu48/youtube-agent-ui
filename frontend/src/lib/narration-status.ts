@@ -119,3 +119,30 @@ export const duration = (v: number | null | undefined): string => {
   const s = Math.round(v - m * 60);
   return m ? `${m} min ${s} s` : `${s} s`;
 };
+
+/** Where `voice-clearance.json` came from, as the engine reports it (D-126). */
+export const CLEARANCE_SOURCE: Record<string, string> = {
+  none: "No clearance is recorded.",
+  voice_clearance: "Recorded with the voice-clearance command; the history matches the file.",
+  hand_written: "Written by hand: the file has no recorded history. The next clearance command records it as observed.",
+  changed_outside_tool:
+    "Changed outside the clearance command since the last recorded entry. The next clearance command records the change as observed.",
+};
+
+/** A clearance history entry's action, in fixed wording. */
+export const CLEARANCE_ACTION: Record<string, string> = {
+  set: "Cleared",
+  replaced: "Clearance replaced",
+  revoked: "Clearance revoked",
+  external_change: "Change observed outside the tool",
+};
+
+export const clearanceAction = (a: string): string => CLEARANCE_ACTION[a] ?? a.replace(/_/g, " ");
+
+/** The engine's refusal of a clearance, as a reason word (`details.reason` of not_clearable). */
+export const NOT_CLEARABLE: Record<string, string> = {
+  placeholder: "this voice produces test tones, which can never be published",
+  accepted: "this voice's licence is already accepted; it needs no clearance",
+  rejected: "this voice's licence is rejected; a clearance cannot override it",
+  unresolved: "the project's voice cannot be resolved",
+};

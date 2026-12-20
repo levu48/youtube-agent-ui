@@ -41,6 +41,8 @@ AUDIO_VERIFICATIONS = 2  # audio-route verifications (whole-WAV hashes) running 
 # The engine's content-addressed scene audio (``tts_cache.audio_file_name``):
 # assets/audio/<scene id>-<first 12 hex of its SHA-256>.wav
 AUDIO_PATH = re.compile(r"^assets/audio/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})-([0-9a-f]{12})\.wav$")
+# Single-scene previews (D-126): exactly ``render/tts/preview/<its sha256>.wav``.
+PREVIEW_ROOT = "render/tts/preview"
 
 __all__ = [
     "SHA_RE",
@@ -242,6 +244,27 @@ def open_audio(
     m = AUDIO_PATH.fullmatch(rel or "")
     if m is None or m.group(1) != scene_id or not expected.startswith(m.group(2)):
         raise NarrationError(409, "audio_integrity", "The audio record does not name its file.")
+    return _open_verified(root, rel, expected, cache)
+
+
+def open_preview_audio(root: Path, rel: str, expected: str, cache: _StatCache) -> VerifiedAudio:
+    """Open a preview WAV for serving: its path must be exactly the engine's content address
+    (``render/tts/preview/<expected>.wav``); then the same checks as ``open_audio``. The
+    preview index is informative only (D-126): the bytes, not the index, are trusted."""
+    if not SHA_RE.fullmatch(expected or "") or rel != f"{PREVIEW_ROOT}/{expected}.wav":
+        raise NarrationError(409, "audio_integrity", "The preview record does not name its file.")
+    return _open_verified(root, rel, expected, cache)
+
+
+def preview_record(snapshot: dict, sha256: str) -> dict | None:
+    """The kept preview whose audio is ``sha256``, as the snapshot lists it (newest wins)."""
+    for rec in reversed(snapshot.get("previews") or []):
+        if isinstance(rec, dict) and rec.get("audio_sha256") == sha256:
+            return rec
+    return None
+
+
+def _open_verified(root: Path, rel: str, expected: str, cache: _StatCache) -> VerifiedAudio:
     try:
         fd = open_nofollow(root, rel)
     except OSError:

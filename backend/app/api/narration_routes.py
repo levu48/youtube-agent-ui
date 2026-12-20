@@ -1,5 +1,6 @@
-"""Narration API (M5 UI-A): the engine's narration snapshot and voice catalogue, the project's
-narration settings, the dry-run plan, narration as a job, and hash-addressed scene audio.
+"""Narration API (M5 UI-A and UI-B): the engine's narration snapshot and voice catalogue, the
+project's narration settings, the dry-run plan, narration as a job, hash-addressed scene audio,
+and (engine D-126) single-scene previews and the voice clearance.
 
 Every mutation is one allowlisted engine command under the narration revision the page
 loaded (``--expect-revision``), refused first by the backend when the current snapshot reports
@@ -16,7 +17,7 @@ import json
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 
 from app import narration as N
@@ -26,7 +27,15 @@ from app.engine import commands
 from app.engine.errors import redact
 from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
 from app.errors import ApiError
-from app.narration_schemas import NarrateRequest, NarrationPlanRequest, NarrationSettingsRequest
+from app.narration_schemas import (
+    VOICE_ACKNOWLEDGEMENT,
+    ClearanceSet,
+    NarrateRequest,
+    NarrationPlanRequest,
+    NarrationSettingsRequest,
+    PreviewRequest,
+    VoiceClearanceRequest,
+)
 from app.projects import ProjectRow
 from app.schemas import JobCreated
 from app.state import AppState, get_state
@@ -107,6 +116,9 @@ async def _view(s: AppState, row: ProjectRow, root, snap: dict) -> dict:
     out["voices"] = {p: await _voices(s, row, root, p) for p in _providers(s)}
     out["fixture_allowed"] = s.settings.allow_fixture_provider
     out["active_job_id"] = active.id if active else None
+    # D-126: what this engine offers, and the clearance statement it requires verbatim.
+    out["n2"] = await s.engine.narration_n2()
+    out["voice_acknowledgement"] = VOICE_ACKNOWLEDGEMENT
     return out
 
 
@@ -183,6 +195,12 @@ _PLAIN = {
     "voice_not_installed": None,  # the engine's message names the voice and how to install it
     "provider_unavailable": None,
     "ffmpeg_missing": None,
+    "tts_failed": None,  # a preview's synthesis failed (D-126); nothing was kept
+    # voice-clearance (D-126): the engine's own message says why
+    "not_clearable": None,
+    "unknown_clearance": None,
+    "history_tampered": None,
+    "pending_conflict": None,
 }
 
 
@@ -212,14 +230,38 @@ def _narration_failure(res, what: str) -> ApiError:
             "--replace-modified`).",
             {"scenes": _scene_ids(details.get("scenes"))},
         )
+    if code == "target_changed":
+        return ApiError(
+            409,
+            "voice_changed",
+            "The installed voice model is not the one you reviewed, so nothing was recorded. "
+            "Check the narration again and review the voice as it is now.",
+        )
+    if code == "clearance_invalid":
+        problems = details.get("problems") if isinstance(details.get("problems"), list) else []
+        return ApiError(
+            422,
+            "clearance_invalid",
+            "The engine would not accept this clearance. Nothing was recorded.",
+            {"problems": [redact(str(p))[:300] for p in problems][:20]},
+        )
     if code in _PLAIN:
-        return ApiError(409, code, _PLAIN[code] or first or f"The engine refused to {what}.")
+        reason = details.get("reason")
+        extra = {"reason": reason} if isinstance(reason, str) and len(reason) <= 40 else None
+        return ApiError(409, code, _PLAIN[code] or first or f"The engine refused to {what}.", extra)
     if code == "narration_superseded":
         return ApiError(
             409,
             "narration_superseded",
             "The draft or its visuals changed while narrating, so nothing was published. The "
             "completed audio is kept and reused. Reload, then narrate again.",
+        )
+    if code == "concurrency" and details.get("reason") == "preview_running":
+        return ApiError(
+            409,
+            "preview_running",
+            "Another preview of this project is being made. Nothing was done; try again when it "
+            "has finished.",
         )
     if code == "concurrency":
         return ApiError(
@@ -438,10 +480,16 @@ async def scene_audio(
         )
     try:
         audio = await open_audio_owned(
-            s.narration.verify_slots, root, rec["audio_path"], sha256, scene_id, s.narration.stats
-        )
+            s.narration.verify_slots, N.open_audio, root, rec["audio_path"], sha256, scene_id,
+            s.narration.stats,
+        )  # fmt: skip
     except N.NarrationError as exc:
         raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
+    return _serve(request, audio, sha256)
+
+
+def _serve(request: Request, audio: N.VerifiedAudio, sha256: str) -> Response:
+    """A verified WAV, whole or one range, streamed from its descriptor (owned from here)."""
     try:
         size = audio.size
         try:
@@ -464,9 +512,10 @@ async def scene_audio(
         raise
 
 
-async def open_audio_owned(slots: asyncio.Semaphore, *args) -> N.VerifiedAudio:
-    """``open_audio`` in a worker thread, under one of ``slots`` (the app's verification limit),
-    without leaking its descriptor or its permit when the request is cancelled meanwhile.
+async def open_audio_owned(slots: asyncio.Semaphore, opener, *args) -> N.VerifiedAudio:
+    """``opener`` (``open_audio`` or ``open_preview_audio``) in a worker thread, under one of
+    ``slots`` (the app's verification limit), without leaking its descriptor or its permit
+    when the request is cancelled meanwhile.
 
     The permit belongs to the verification, not to the request: it is taken and released by
     the verification task itself, around the thread. A request cancelled while its thread runs
@@ -479,7 +528,7 @@ async def open_audio_owned(slots: asyncio.Semaphore, *args) -> N.VerifiedAudio:
         nonlocal started
         async with slots:
             started = True  # no await between this and the thread's start
-            return await asyncio.to_thread(N.open_audio, *args)
+            return await asyncio.to_thread(opener, *args)
 
     task = asyncio.ensure_future(verify())
     try:
@@ -513,3 +562,209 @@ class AudioResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             self.audio.close()
+
+
+# ---------------------------------------------------------------------- N2: preview (D-126)
+
+
+async def _n2(s: AppState, what: str) -> None:
+    await _supported(s)
+    if not (await s.engine.narration_n2())[what]:
+        cmd = "narrate-preview" if what == "preview" else "voice-clearance"
+        raise ApiError(
+            502,
+            "engine_unsupported",
+            f"This engine has no {cmd} (engine D-126, M5 N2). Update youtube-agent to the "
+            "pinned ENGINE_REF.",
+        )
+
+
+_PREVIEW_FACTS = ("scene_id", "audio_sha256", "duration_seconds", "integrated_lufs",
+                  "true_peak_dbtp", "inserted_pause_seconds", "created_at", "revision",
+                  "synthetic_placeholder")  # fmt: skip
+
+
+def _preview_out(rec: object) -> dict | None:
+    if not isinstance(rec, dict) or not N.SHA_RE.fullmatch(str(rec.get("audio_sha256") or "")):
+        return None
+    out = {k: rec.get(k) for k in _PREVIEW_FACTS}
+    for k in ("settings", "overrides"):
+        out[k] = rec.get(k) if isinstance(rec.get(k), dict) else {}
+    voice = rec.get("voice") if isinstance(rec.get("voice"), dict) else {}
+    out["voice"] = {k: voice.get(k) for k in ("id", "provider", "rights")}
+    return out
+
+
+@router.post("/projects/{project_id}/narration/preview")
+async def narration_preview(project_id: str, body: PreviewRequest, s: State) -> dict:
+    """``narrate-preview --scene S --expect-revision R --json`` (D-126): one scene synthesised
+    with the saved settings, or with overrides for this preview only (never saved). It
+    publishes nothing and changes no narration state; the WAV is kept in the engine's preview
+    cache and played by its hash."""
+    await _n2(s, "preview")
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    overrides = body.override_values()
+    _fixture_refused(s, overrides.get("provider"))
+    with s.jobs.exclusive(row.id):
+        snap = await _precheck(s, row, root, body.expected_revision)
+        saved = (snap.get("settings") or {}).get("provider")
+        _fixture_refused(s, overrides.get("provider") or saved)
+        if N.scene_record(snap, body.scene_id) is None:
+            raise ApiError(404, "not_found", "This scene is not in the approved draft's narration.")
+        try:
+            res = await s.engine.narrate_preview(
+                root, scene_id=body.scene_id, expect_revision=body.expected_revision,
+                overrides=overrides, voices_dir=s.settings.voices_dir,
+            )  # fmt: skip
+        except commands.ArgumentError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from None
+        except Exception as exc:
+            pe = to_public(exc, operation="narrate-preview")
+            raise ApiError(pe.status, pe.code, pe.message) from None
+        finally:
+            # The preview cache is not in the snapshot's inputs: read it again next time.
+            s.narration.invalidate(row.id)
+        if res.exit_code != 0 and not res.timed_out:
+            raise _narration_failure(res, "make the preview")
+        data = _ok_json(res)
+    preview = _preview_out(data.get("preview"))
+    if preview is None:
+        raise ApiError(502, "engine_bad_json", "The engine returned an unrecognised preview.")
+    result = {
+        "status": data.get("status") if data.get("status") in ("synthesised", "cached") else None,
+        "scene_id": body.scene_id,
+        "preview": preview,
+        "matches_project_settings": data.get("matches_project_settings") is True,
+        "revision": _rev(data.get("revision")),
+    }
+    return {"result": result, "narration": await _fresh_view(s, row, root)}
+
+
+@router.get("/projects/{project_id}/narration/preview/{sha256}")
+async def preview_audio(project_id: str, sha256: str, request: Request, s: State) -> Response:
+    """A preview WAV by its hash, only if the loaded narration state lists it, verified on the
+    exact bytes served (the preview index itself is never trusted)."""
+    if not N.SHA_RE.fullmatch(sha256):
+        raise ApiError(400, "invalid_input", "sha256 must be 64 lowercase hexadecimal digits.")
+    await _n2(s, "preview")
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    snap = await _snapshot(s, row, root, fresh=False)
+    rec = N.preview_record(snap, sha256)
+    if rec is None:
+        raise ApiError(
+            404,
+            "not_found",
+            "This preview is not in the loaded narration state (the engine keeps the newest "
+            "30). Check the narration again.",
+        )
+    try:
+        audio = await open_audio_owned(
+            s.narration.verify_slots, N.open_preview_audio, root, str(rec.get("audio_path")),
+            sha256, s.narration.stats,
+        )  # fmt: skip
+    except N.NarrationError as exc:
+        raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
+    return _serve(request, audio, sha256)
+
+
+# ---------------------------------------------------------------------- N2: voice clearance
+
+
+def _clearance_args(s: AppState, root, body, snap: dict) -> list[str]:
+    if not isinstance(body, ClearanceSet):
+        return commands.voice_clearance_revoke_args(
+            root, expect_revision=body.expected_revision, reviewer=body.reviewer,
+            reason=body.reason, voices_dir=s.settings.voices_dir,
+        )  # fmt: skip
+    voice = snap.get("voice") if isinstance(snap.get("voice"), dict) else {}
+    bound = (voice.get("id"), voice.get("provider"), voice.get("model_weights_sha256"))
+    if bound != (body.voice_id, body.provider, body.expected_weights_sha256):
+        raise ApiError(
+            409,
+            "voice_changed",
+            "The project's voice or its installed model is not the one you reviewed, so nothing "
+            "was recorded. Check the narration again and review the voice as it is now.",
+        )
+    if body.acknowledgement != VOICE_ACKNOWLEDGEMENT:
+        raise ApiError(
+            422, "validation_error", "The statement must be exactly the engine's sentence."
+        )
+    return commands.voice_clearance_set_args(
+        root, expect_revision=body.expected_revision, reviewer=body.reviewer,
+        expected_weights_sha256=body.expected_weights_sha256, evidence=list(body.evidence),
+        rationale=body.rationale, acknowledgement=body.acknowledgement,
+        # a date: the clearance lapses at the end of that day (UTC)
+        expires_at=f"{body.expires_at}T23:59:59Z" if body.expires_at else None,
+        voices_dir=s.settings.voices_dir,
+    )  # fmt: skip
+
+
+def _clearance_result(data: dict) -> dict:
+    reset = data.get("history_reset") if isinstance(data.get("history_reset"), dict) else None
+    entry = data.get("history_entry") if isinstance(data.get("history_entry"), dict) else {}
+    voice = data.get("voice") if isinstance(data.get("voice"), dict) else {}
+    release = data.get("release") if isinstance(data.get("release"), dict) else None
+    return {
+        "status": data.get("status") if data.get("status") in ("recorded", "revoked") else None,
+        "action": str(data.get("action") or "")[:20] or None,
+        "voice": {k: voice.get(k) for k in ("id", "provider", "model_weights_sha256")},
+        "history_entry": {k: entry.get(k) for k in ("id", "seq", "action")},
+        "observed_external_change": data.get("observed_external_change") is True,
+        "history_reset": (
+            {
+                "damaged_file": str(reset.get("damaged_file") or "")[:300],
+                "problems": [redact(str(p))[:300] for p in reset.get("problems") or []][:10],
+            }
+            if reset
+            else None
+        ),
+        # the clearance is in effect either way; when false the next command completes it
+        "history_committed": data.get("history_committed") is not False,
+        "reconcile_required": data.get("reconcile_required") is True,
+        "reconcile_problem": (
+            redact(str(data["reconcile_problem"]))[:300] if data.get("reconcile_problem") else None
+        ),
+        "superseded_pending": data.get("superseded_pending") is not None,
+        "previous_revision": _rev(data.get("previous_revision")),
+        "revision": _rev(data.get("revision")),
+        "refresh_required": bool(data.get("refresh_required")),
+        "release": (
+            {"basis": str(release.get("basis") or "")[:200], "ok": release.get("ok") is True}
+            if release
+            else None
+        ),
+    }
+
+
+@router.post("/projects/{project_id}/narration/voice-clearance")
+async def voice_clearance(
+    project_id: str, body: Annotated[VoiceClearanceRequest, Body()], s: State
+) -> dict:
+    """``voice-clearance set|revoke --expect-revision R --json`` (D-126). ``set`` clears the
+    project's voice for publication, bound to the exact weights the reviewer saw, with the
+    engine's statement verbatim; ``revoke`` withdraws it. The engine writes
+    ``voice-clearance.json`` and its hash-chained history; ``gates.voice`` stays the judge."""
+    await _n2(s, "clearance")
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    with s.jobs.exclusive(row.id):
+        snap = await _precheck(s, row, root, body.expected_revision)
+        try:
+            args = _clearance_args(s, root, body, snap)
+        except commands.ArgumentError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from None
+        try:
+            res = await s.engine.voice_clearance(args)
+        except Exception as exc:
+            pe = to_public(exc, operation="voice-clearance")
+            raise ApiError(pe.status, pe.code, pe.message) from None
+        finally:
+            _invalidate(s, row.id)
+            s.projects.touch(row.id)
+        if res.exit_code != 0 and not res.timed_out:
+            what = "record the clearance" if body.action == "set" else "revoke the clearance"
+            raise _narration_failure(res, what)
+        data = _ok_json(res)
+    return {"result": _clearance_result(data), "narration": await _fresh_view(s, row, root)}

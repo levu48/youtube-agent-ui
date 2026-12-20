@@ -134,6 +134,12 @@ async function axeNarration(page: Page) {
   await page.goto(`/projects/${NA11Y}/narration`);
   await expect(page.getByRole("heading", { level: 1, name: "Narration" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Scenes" })).toBeVisible({ timeout: 30_000 });
+  // A kept single-scene preview is part of the scan (made once; the engine keeps it).
+  const player = page.getByLabel("Preview of scene-001 (not published)");
+  if ((await player.count()) === 0) {
+    await page.getByRole("heading", { name: "1. scene-001" }).locator("xpath=../..").getByRole("button", { name: "Preview this scene" }).click();
+  }
+  await expect(player).toBeVisible({ timeout: 60_000 });
   await axe(page);
   await page.getByRole("button", { name: "Narrate…" }).click();
   const dlg = page.getByRole("dialog", { name: "Narrate the approved draft" });
@@ -1038,6 +1044,76 @@ test("200% zoom and reduced motion keep core flows usable", async ({ page }) => 
     return el ? getComputedStyle(el).animationDuration : "0s";
   });
   expect(["0s", "1e-05s", "0.00001s"]).toContain(duration);
+});
+
+test("narration UI-B: record and revoke a voice clearance bound to the model; preview a scene, saved and unsaved settings", async ({ page }) => {
+  test.setTimeout(240_000);
+  const slug = "narration-n2";
+  await narrationProject(page, slug, false);
+  await page.goto(`/projects/${slug}/narration`);
+  await expect(page.getByRole("heading", { level: 1, name: "Narration" })).toBeVisible();
+  const rights = page.getByRole("heading", { name: "Voice rights" }).locator("xpath=..");
+  await expect(rights.getByText("Release: not cleared")).toBeVisible({ timeout: 30_000 });
+
+  // The clearance dialog: bound to the weights shown, the engine's statement, axe-clean.
+  await rights.getByRole("button", { name: "Record voice clearance…" }).click();
+  const dlg = page.getByRole("dialog", { name: "Record a voice clearance" });
+  await settled(dlg);
+  await axe(page);
+  await expect(dlg.getByText(/Model weights SHA-256: [0-9a-f]{64}/)).toBeVisible();
+  await dlg.getByLabel(/^Reviewer/).fill("Nguyễn Thị B");
+  await dlg.getByLabel(/Licence and lineage evidence/).fill("https://huggingface.co/rhasspy/piper-voices/blob/main/vi/MODEL_CARD");
+  await dlg
+    .getByLabel(/Rights analysis/)
+    .fill(
+      "The VAIS-1000 corpus is licensed CC BY 4.0 and the base model's research licence was reviewed with counsel, who confirmed publication with attribution.",
+    );
+  const record = dlg.getByRole("button", { name: /Record clearance/ });
+  await expect(record).toBeDisabled();
+  await dlg.getByLabel("I make this statement, as written above.").check();
+  await record.click();
+  await expect(dlg).toBeHidden({ timeout: 30_000 });
+  await expect(rights.getByText("Release: allowed")).toBeVisible();
+  await expect(rights.getByText(/Recorded with the voice-clearance command/)).toBeVisible();
+
+  // Revocation, with a reason kept in the history.
+  await rights.getByRole("button", { name: "Revoke clearance…" }).click();
+  const rv = page.getByRole("dialog", { name: "Revoke the voice clearance" });
+  await settled(rv);
+  await axe(page);
+  await rv.getByLabel(/^Reviewer/).fill("Nguyễn Thị B");
+  await rv.getByLabel(/^Reason/).fill("The base model's licence terms changed, so the review must be done again.");
+  await rv.getByRole("button", { name: /Revoke clearance/ }).click();
+  await expect(rv).toBeHidden({ timeout: 30_000 });
+  await expect(rights.getByText("Release: not cleared")).toBeVisible();
+  await rights.getByText(/^History \(2\)/).click();
+  await expect(rights.getByText("2. Clearance revoked")).toBeVisible();
+
+  // Preview: the fixture voice (test tones), one scene, nothing published.
+  await page.getByLabel("Voice engine").selectOption("fixture");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Narration settings saved")).toBeVisible();
+  const first = page.getByRole("heading", { name: "1. scene-001" }).locator("xpath=..").locator("xpath=..");
+  await first.getByRole("button", { name: "Preview this scene" }).click();
+  const player = first.getByLabel("Preview of scene-001 (not published)");
+  await expect(player).toBeVisible({ timeout: 60_000 });
+  const src = await player.getAttribute("src");
+  expect(src).toMatch(/\/narration\/preview\/[0-9a-f]{64}$/);
+  expect(await player.evaluate((a: HTMLAudioElement) => a.autoplay)).toBe(false);
+  const wav = await page.request.get(src!);
+  expect(wav.status()).toBe(200);
+  expect((await wav.body()).subarray(0, 4).toString("latin1")).toBe("RIFF");
+  await expect(first.getByText("Not narrated")).toBeVisible(); // nothing was published
+  await expect(page.getByText("Not narrated yet").first()).toBeVisible();
+
+  // Unsaved settings, heard on scene 2 as preview-only overrides; the form keeps the draft.
+  await page.getByLabel("Pause at a comma (ms)").fill("300");
+  await page.getByLabel("Scene", { exact: true }).selectOption("scene-002");
+  await page.getByRole("button", { name: "Preview with these settings" }).click();
+  const second = page.getByRole("heading", { name: "2. scene-002" }).locator("xpath=..").locator("xpath=..");
+  await expect(second.getByText(/Unsaved settings: comma pause 300/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByLabel("Pause at a comma (ms)")).toHaveValue("300");
+  await axe(page);
 });
 
 test("narration: settings, the engine's dry-run plan, narrate with live logs, listen by hash", async ({ page }) => {

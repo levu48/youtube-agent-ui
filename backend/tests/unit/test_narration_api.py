@@ -747,12 +747,13 @@ def test_a_request_cancelled_during_the_open_closes_the_late_result(wav, no_gc, 
         got.append(real(*args))
         return got[-1]
 
-    monkeypatch.setattr(N, "open_audio", slow)
     root, rel, sha = wav
 
     async def run():
         task = asyncio.ensure_future(
-            R.open_audio_owned(asyncio.Semaphore(2), root, rel, sha, "scene-001", N._StatCache())
+            R.open_audio_owned(
+                asyncio.Semaphore(2), slow, root, rel, sha, "scene-001", N._StatCache()
+            )
         )
         await asyncio.sleep(0.05)
         task.cancel()
