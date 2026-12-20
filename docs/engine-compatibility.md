@@ -384,6 +384,24 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
+## Milestone 6: production CLI contract P1 (engine D-127), verified at `bf795b5` (2026-12-20)
+
+**Pinned engine:** `ENGINE_REF` is now `bf795b5a22109cda031552f9bd06bff603d9f5f8`, the engine's `main` after two merges:
+- `ba810bf`, the merge of `youtube-agent` PR #21 (D-127, UI M6 prerequisite P1), approved by an independent reviewer after seven review rounds. Its tree is identical to the PR head `7ee33a7`.
+- `bf795b5`, the merge of PR #22 (D-128, `ytagent pronunciations`), merged after #21.
+
+This is the minimum engine for M6 UI-A. The UI does not call anything P1 or D-128 added yet; the M6 production studio (UI-A) will. The production commands P1 adds are specified in `docs/milestones/milestone-6.md`.
+
+**Nothing the UI calls today changed behaviour on a project the engine wrote.** Visible differences:
+- **The run lease names its holder.** `narrate`, `narration-settings` and `voice-clearance set`/`revoke` take the lease as before. While it is held, the engine also writes `render/production/run.json` (`p1-run-1`: the command, its process id and start time), so a read-only command can report a run in progress. It is an engine file; the UI does not write it. A busy lease is still `concurrency` (exit 9).
+- **`production-status`** (the UI reads it for the overview) refuses a project whose production records are symbolic links, resolve outside the project, or are not regular files (`invalid_input`, exit 2), before reading anything. An unexpected failure of a production `--json` command now prints one `internal_error` JSON envelope (exit 1). Neither happens on a project the engine wrote.
+- **New commands** (`production-state`, `production-review`, the P1 options on `resume` and `production-check`, and `pronunciations`) appear in `ytagent --help`; capability detection ignores commands it does not use.
+
+**Engine verification (P1).** CI was not available: GitHub Actions is blocked by the account's billing; every run for the PR ended with 0 steps executed, which is not a test result. The owner accepted the engine's full non-live suite on the exact final code in place of CI: 1,988 passed, 0 failed, 14 deselected (the live tests), 27 min 13 s, macOS 27.0 arm64, Python 3.12.16, on `7ee33a7`. It has not been run on Linux. PR #22 was not part of that run; the UI real-engine tests below ran on the merged `main`, which includes it.
+
+### Verified at `bf795b5` (2026-12-20)
+- **Real-engine script:** `scripts/test-real-engine.sh` (a fresh clone of the local engine at the pin), with the existing UI tests unchanged: integration 13 passed (0 skipped); Playwright E2E 20 passed, 1 skipped (the allowed slow-job cancel test).
+
 ## Milestone 5: narration N2 (engine D-126), verified at `9adbd1d` (2026-12-04)
 
 **Pinned engine:** `ENGINE_REF` is now `9adbd1dc97bb157d5e235ce8db073621af8fd885`, the merge of `youtube-agent` PR #20 (D-126, UI M5 prerequisite N2, after three review-correction rounds). The merge's tree is identical to the PR head `fe00616`, which the engine results below were measured on. This is the minimum engine for M5 UI-B. UI-A runs unchanged on it.
