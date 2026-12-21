@@ -438,6 +438,46 @@ Against engine `9adbd1d` (N2, D-126). `GET …/narration` adds `n2 {preview, cle
 
 **Preview audio** is served only for a hash the loaded snapshot's `previews` lists, at exactly `render/tts/preview/<sha256>.wav` (any other path the index names is refused, `409 audio_integrity`), with the same `O_NOFOLLOW`, size, hash and `RIFF…WAVE` checks as scene audio. The index is informative only. Previews are not in the snapshot's `inputs`, so after a preview the backend drops its kept snapshot; a preview made from the CLI appears after **Check narration**.
 
+## Milestone 6, UI-A: the production studio, preview only (implemented)
+
+Against engine `bf795b5` (P1, D-127). With an engine whose `ytagent --help` lacks `production-state`, `production-check`, `production-metrics` or `resume`, every production endpoint is refused with `502 engine_unsupported`; so is a `production-state` result without the schema `p1-production-state-1`, a 64-hex `revision` and `modes`.
+
+| Method and path | Engine command | Body | Response |
+|---|---|---|---|
+| `GET /projects/{id}/production` | `production-state --json` (read-only, no lock) | — | the engine's snapshot (`run`, `recovery_required`, `recovery`, `modes {preview, release}` with `stages`, `voice`, `video`, `captions`, `timeline`, `gates`; `package`, `package_problem`, `candidate`, `final_review`, `media_stages`, `last_failure`, `revision`) plus `active_job_id`, `fixture_allowed`, `render {workers, max_work_disk_gb}` |
+| `GET /projects/{id}/production/check?mode=preview\|release` | `production-check --mode M --json` (exit 16 with blockers is a report, not an error) | — | the engine's QA report (`m7-qa-1`) |
+| `GET /projects/{id}/production/metrics[?run=ID]` | `production-metrics [--run ID] --json`; `ID` must match `\d{8}T\d{6}Z-[0-9a-f]{8}` | — | `{runs, latest, history}`, or one run (`m7-metrics-1`) |
+| `POST /projects/{id}/production/plan` | `resume --through=package --mode=preview --expect-revision=R --json --render-workers=N [--max-work-disk-gb=G] [--chapters] --dry-run` (no lock, nothing written) | `mode: "preview"`, `expected_revision`, `chapters?` (strict) | `{revision, mode, chapters, stops_at, preflight [finding], stages [{stage, action, reasons}], would_rebuild, voice, run, fixture_refused}` |
+| `POST /projects/{id}/production/build` | the same without `--dry-run`, as job `production-build`, while the project is held for the pre-checks | as for plan | `202 {job_id}`. The job's message is the engine's account: "Preview built: N stage(s) run, M reused", "Preview already current (N stage(s) reused)" or "Build stopped at S" |
+| `GET /projects/{id}/production/video/preview?sha256=H` | read, verified | — | `render/production/preview/preview.mp4` (`video/mp4`), immutable cache headers, `Accept-Ranges: bytes`, `206` for a single range, `416` for an unsatisfiable one |
+| `GET /projects/{id}/production/captions/preview?sha256=H` | read, verified | — | `render/production/preview/captions.vtt` (`text/vtt; charset=utf-8`), as for the video |
+
+`mode` is `preview` only in UI-A: a `release` build or plan is `422` (UI-B). A finding is `{severity: blocker|warning|info, stage, code, detail, next_action}`, as the engine words it (redacted, length-capped).
+
+**Refused before any engine run.** Plan and build run `production-state` afresh (never the kept snapshot):
+- `409 recovery_required` while the engine reports a pending publication (recover in the CLI with `ytagent resume --project-root <project>`, without `--expect-revision`);
+- `409 engine_busy` while the engine reports a run holding the lease (`run` non-null: a CLI `resume`, `narrate`, `narration-settings` or `production-review`);
+- `409 revision_conflict` (with `current_revision`) when the engine is at another revision.
+
+The build then runs the engine's own dry run, and is refused:
+- `403 fixture_not_allowed` when the narration's voice provider is `fixture` and `YTA_ALLOW_FIXTURE_PROVIDER` is off;
+- `409 not_buildable` when the dry run stops (`stops_at`) or reports preflight findings, with `details.stops_at` and `details.findings`;
+- `409 job_conflict` while a job is queued or running for the project.
+
+**Engine refusals** (the `--json` error envelope):
+- `revision_mismatch` → `409 revision_conflict`; `recovery_required` → `409`; `settings_changed` → `409`; `concurrency` → `409 engine_conflict`;
+- `production_blocked` → `409` with `details.findings`;
+- `ffmpeg_missing`, `provider_unavailable`, `voice_not_installed`, `g1_not_current` → `409` with the engine's message;
+- `invalid_input` → `422 production_refused`.
+
+A failed build job carries the engine code as `error_code` (`production_blocked`, `settings_changed`, `concurrency`, `revision_mismatch`, `recovery_required`, …; otherwise the exit-code classification). Exit 16 from `resume` is a refusal (the job fails), unlike the gate reports of `draft-check` or `production-check`. A stopped build is `cancelled`; the engine records the running stage `interrupted` and the later ones stale, and the next build continues from there.
+
+**Video and captions** are served only from a snapshot record the engine judged intact (`modes.preview.video`, `modes.preview.captions.files.vtt`), only at the engine's fixed preview path for the mode, with the M5 checks: every component opened with `O_NOFOLLOW`, a regular file, at most `YTA_MAX_VIDEO_BYTES` (default 4 GiB; captions at most 16 MiB), the bytes hashing to the expected SHA-256, and an `ftyp` box at offset 4 (video) or `WEBVTT` after an optional BOM (captions). Hashing, the stat cache, streaming in 1 MiB `pread` chunks with the identity re-checked after each, descriptor ownership and the two-verification limit are those of M5 UI-A audio (one limit per kind: audio and production media each allow two). An outdated hash is `409 video_changed` or `captions_changed` (with `current_sha256`); a missing or changed file is `409 video_integrity` or `captions_integrity`; no video yet is `404`.
+
+**Snapshot freshness.** Before it authorises a media read, the kept snapshot is checked again: every media file it reports intact (the mode videos, their captions files, the package outputs), by SHA-256 through the stat cache; and the records its verdicts come from (`state.json`, `input.json`, `narration-settings.json`, `review.json`, `output/package.json`, `render/production/manifest.json`, `run.json`, the candidate manifest, `production-review.json`), by filesystem identity. Any difference runs `production-state` again, one run per project at a time. A finished job drops the kept snapshot.
+
+**Never in argv:** standalone `render` (not an engine operation the backend knows, so never allowlisted); a `--through` other than `package`; any provider, network, paid, quality or output flag (`--allow-network`, `--allow-paid`, `--preset`, `--crf`, `--ffmpeg-threads`, `--output`, `--work-dir`, `--force`, `--replace-output`, `--replace-modified`). `--render-workers` (1–4, `YTA_RENDER_WORKERS`, default 1), `--max-work-disk-gb` (`YTA_MAX_WORK_DISK_GB`, unset by default) and `--voices-dir` (`YTA_VOICES_DIR`, as for narration) come only from backend configuration; `--chapters` is the one choice from the browser.
+
 ## Milestone 3 (proposed): research and G2
 
 **Status: proposed, now implemented.** UI-A, UI-B and UI-C implemented the rows above; this table is kept as the original proposal. The endpoints need the engine additions E1–E3 ([milestone-3.md](milestones/milestone-3.md#critical-dependency--engine-capabilities-e1-e2-e3)). The UI never writes engine files: every mutation is one allowlisted engine command, and every mutation carries the `expected_revision` from `GET …/research` (the engine's `research-check --json` `revision`). The common rules match M2: CSRF and origin on mutations, the project held during the call (`409 job_conflict` / `project_busy`), and no absolute paths in responses.

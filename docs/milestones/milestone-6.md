@@ -1,6 +1,6 @@
 # Milestone 6 — Production studio: render, captions, metrics, video preview and final review (G4)
 
-**Status: specification (UI-0), drafted 2026-12-20; all nine owner decisions approved by the owner on 2026-12-20, as proposed.** P1 is merged: engine PR #21 (D-127), merge commit `ba810bf`, after seven independent review rounds. `ENGINE_REF` pins `bf795b5`, the engine's `main` with P1 (and D-128); its contract is recorded in `docs/engine-compatibility.md`. Next: UI-A and the engine prerequisite P2.
+**Status: specification (UI-0), drafted 2026-12-20; all nine owner decisions approved by the owner on 2026-12-20, as proposed.** P1 is merged: engine PR #21 (D-127), merge commit `ba810bf`, after seven independent review rounds. `ENGINE_REF` pins `bf795b5`, the engine's `main` with P1 (and D-128); its contract is recorded in `docs/engine-compatibility.md`. UI-A (the preview studio) is implemented on branch `feat/m6-ui-a-production-studio` (draft PR, not merged); see "UI-A as implemented". Next: the engine prerequisite P2, then UI-B.
 - The baseline below was surveyed read-only at the pinned engine `9adbd1d` (`ENGINE_REF`). The CLI was run offline in a throwaway folder with fixture providers: a preview build through `package`, `production-status`, `production-check` and `production-metrics`, the G4 refusals, a release refusal, interruption by SIGINT and SIGTERM, and a busy run lease.
 - The full release path with G4 was exercised only through the engine's test helpers (an in-process test voice), because no CLI fixture provider can reach it (see "Gaps", last row).
 - Numbering: UI M6 covers the engine's Milestone 6 (render, captions, composite, package and G4; `docs/milestone-6-end-to-end-mvp.md`) and the run metrics and chapters of its Milestone 7 (`docs/milestone-7-long-form-scale.md`).
@@ -166,6 +166,31 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - Render presets and quality settings in the browser. Pruning old package generations.
 - Running upstream providers (draft, research, images, TTS) from the production studio; each has its own studio.
 - Changing the engine's release rules, its duration tolerance or its checklist.
+
+## UI-A as implemented (against `bf795b5`)
+- **Route** `/projects/[projectId]/production`. The sidebar's **Production** entry is live inside a project (disabled elsewhere), and the project page links to it.
+- **Layout:**
+  - the recovery banner (pending publication: every build disabled, the CLI command to recover);
+  - a lease banner when another engine command holds the project (`run`), unless it is the build started here;
+  - the job card (the backend's active job first, else the build started here, kept for its outcome and logs); the engine's `last_failure` ("narration: interrupted") with a note that the next build continues;
+  - **Gates:** each gate's string as the engine words it, with an icon and text (never colour alone), linked to the studio that changes it (G4 has none yet);
+  - **Build preview…**, disabled with its reason during recovery, while a job runs, while another run holds the lease, or without G1 (`approved` or `stale_after_apply`);
+  - **Preview video:** the watermarked video by hash, `preload="metadata"`, no autoplay, the browser's labelled controls, a WebVTT captions track (on by default, `srclang` from the project language), the engine's caption timing method and note, and a **Transcript** (the cues as text, never markup, in a focusable scrolling list). A video the engine reports as changed is not played;
+  - **Preview stages:** stage, status, the engine's `why` and error code, and when it finished;
+  - **Preview QA report** (`production-check --mode preview`): technical checks, release ready (never, for a preview), measured duration against the target and the accepted range, caption timing, and the blockers, warnings and information as findings with the engine's next action;
+  - **Package (output/):** its mode, notice, build time, and each file with size, SHA-256 (12 characters, full on hover) and whether it is intact;
+  - **Run metrics:** the last run (outcome, wall time, scenes rendered and cached, narration synthesised and cached, network requests, paid calls and estimated cost), its per-stage wall times and reuse, and earlier runs. A non-zero network request or paid call is shown as an error.
+- **Build preview…** opens the engine's dry run: each media stage with its action (run, reuse, decided after an earlier stage, …) and reasons, the preflight findings, `stops_at`, the voice, and a **chapter markers** box (re-planned when changed). **Build preview** is disabled while the plan is loading, failed, stops, has a blocker, or uses a fixture voice this app does not allow. Confirming builds under the plan's revision.
+- **Progress** is the engine's stderr lines in the job log ("stage render (preview): started", "narration (preview): scene 1/6 …: generated (29.5s)"). No percentage, no estimate.
+- **Stop** uses the job card's confirmation ("the engine records the stage as interrupted; the next build continues, reusing every stage still current"). Verified on the real engine: the stopped build's narration stage is `interrupted`, `last_failure` is "narration: interrupted", the metrics record an `interrupted` run, and the next build completes.
+- **Backend:** see `docs/api-contract.md`, "Milestone 6, UI-A". The kept snapshot authorises media reads only; plan and build always re-read the state, then the engine's dry run.
+- **Also changed:** the app's sticky header is now opaque. At 95% opacity, a primary button scrolled beneath it lowered its text contrast below 4.5:1 (found by axe on this page at 768 px).
+- **Tests:**
+  - backend: 27 API tests on the fake engine (`tests/fake_production.py`, mirroring P1's shapes as captured from `bf795b5`): argv and every excluded flag, `render` never allowlisted, reads, refusals, build, already current, chapters and limits, failure, stop and `interrupted`, one build at a time, video and captions by hash (range, 416, outdated, changed, symlinked);
+  - real engine (offline, fixture voice): `test_production_preview_with_real_engine`, the stop included;
+  - frontend: stage and gate states in words, the player (hash URLs, captions track, no autoplay), the QA report, metrics with a non-zero network count as an error, the dry-run dialog and chapters, a plan that stops, every disabled reason, the lease and last failure, the transcript parser, the sidebar;
+  - E2E: the preview journey on the fake and the real engine; axe on the studio (transcript open) and the dialog at 1440, 768 and 375 px and at 200% zoom.
+- **Left for UI-B:** release mode (preflight blockers, the candidate, G4, publishing the final package), "release ready" for a release, and the G4 history.
 
 ## Definition of done
 - [ ] P1 and P2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning them.
