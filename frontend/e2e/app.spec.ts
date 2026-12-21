@@ -1029,6 +1029,7 @@ for (const [name, width, height] of [
   ["mobile", 375, 812],
 ] as const) {
   test(`responsive layout at ${name} (${width}px)`, async ({ page }) => {
+    test.setTimeout(240_000); // the first of these builds the a11y project's preview (real engine: minutes on CI)
     await page.setViewportSize({ width, height });
     await visualsA11yProject(page); // its own project: no dependency on other tests
     await productionProject(page, NA11Y);
@@ -1056,6 +1057,7 @@ for (const [name, width, height] of [
 }
 
 test("200% zoom and reduced motion keep core flows usable", async ({ page }) => {
+  test.setTimeout(240_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
   // 200% zoom of a 1280px window is equivalent to a 640px CSS viewport.
   await page.setViewportSize({ width: 640, height: 450 });
