@@ -951,7 +951,26 @@ export const api = {
       `/projects/${encodeURIComponent(id)}/narration/voice-clearance`,
       body,
     ),
+  // M6 UI-A: the production studio, preview only (engine P1, D-127)
+  production: (id: string) => request<ProductionStudio>(`/projects/${encodeURIComponent(id)}/production`),
+  productionCheck: (id: string, mode: ProductionMode = "preview") =>
+    request<QaReport>(`/projects/${encodeURIComponent(id)}/production/check?mode=${mode}`),
+  productionMetrics: (id: string) => request<ProductionMetrics>(`/projects/${encodeURIComponent(id)}/production/metrics`),
+  productionPlan: (id: string, body: BuildRequest) =>
+    post<BuildPlan>(`/projects/${encodeURIComponent(id)}/production/plan`, body),
+  productionBuild: (id: string, body: BuildRequest) =>
+    post<JobStarted>(`/projects/${encodeURIComponent(id)}/production/build`, body),
 };
+
+/** A mode's video, by the content hash of the file (never a path). */
+export function productionVideoUrl(projectId: string, mode: ProductionMode, sha256: string): string {
+  return `${BASE}/projects/${encodeURIComponent(projectId)}/production/video/${mode}?sha256=${sha256}`;
+}
+
+/** A mode's WebVTT captions, by the content hash of the file (never a path). */
+export function productionCaptionsUrl(projectId: string, mode: ProductionMode, sha256: string): string {
+  return `${BASE}/projects/${encodeURIComponent(projectId)}/production/captions/${mode}?sha256=${sha256}`;
+}
 
 /** A single-scene preview's audio, by the content hash of its WAV (never a path). */
 export function previewAudioUrl(projectId: string, sha256: string): string {
@@ -1526,4 +1545,183 @@ export interface VisualsApplyResult {
   rights_unverified: string[];
   images_restored: string[];
   revision: string | null;
+}
+
+// ---------------------------------------------------------------------- production (M6 UI-A)
+
+export type ProductionMode = "preview" | "release";
+
+/** An engine finding (P1): severity, the stage it belongs to, its code, and the engine's words. */
+export interface ProductionFinding {
+  severity: "blocker" | "warning" | "info";
+  stage: string;
+  code: string;
+  artifact?: string | null;
+  detail: string;
+  next_action: string | null;
+}
+
+export interface ProductionStage {
+  stage: string;
+  status: string;
+  recorded_status: string | null;
+  why: string | null;
+  outputs_intact: boolean | null;
+  error_code: string | null;
+  blockers: unknown[];
+  next_action: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  attempts: number | null;
+}
+
+export interface ProductionFile {
+  path: string;
+  sha256: string;
+  size: number;
+  intact: boolean;
+}
+
+export interface ProductionVoice {
+  provider: string;
+  voice_id: string;
+  rights: string | null;
+  licence: string | null;
+  synthetic_placeholder: boolean;
+  speed: number | null;
+  language: string | null;
+}
+
+export interface ProductionCaptions {
+  files: { srt?: ProductionFile | null; vtt?: ProductionFile | null };
+  report: {
+    timing_method: string | null;
+    timing_note: string | null;
+    cues: number | null;
+    coverage_ok: boolean | null;
+    problems: string[];
+    warnings: string[];
+  } | null;
+  status: string | null;
+}
+
+export interface ProductionTimeline {
+  total_frames: number;
+  duration_seconds: number;
+  fps: number;
+  scenes: { id: string; start_seconds: number; frames: number; narration_seconds: number; clip_seconds: number }[];
+  black_segments: number;
+  silence_segments: number;
+  warnings: string[];
+}
+
+export interface ProductionModeView {
+  stages: ProductionStage[];
+  voice: ProductionVoice | null;
+  video: ProductionFile | null;
+  captions: ProductionCaptions | null;
+  timeline: ProductionTimeline | null;
+  gates: Record<string, string>;
+}
+
+export interface ProductionPackage {
+  mode: ProductionMode;
+  built_at: string | null;
+  title: string | null;
+  measured_duration_seconds: number | null;
+  outputs: Record<string, ProductionFile | null>;
+  intact: boolean;
+  qa: { technical_pass: boolean; release_ready: boolean; blockers: string[] } | null;
+  notice: string | null;
+}
+
+export interface ProductionStudio {
+  schema_version: string;
+  project_id: string;
+  language: string | null;
+  target_duration_seconds: number | null;
+  run: { command: string | null; pid: number | null; started_at: string | null } | null;
+  recovery_required: boolean;
+  recovery: unknown[];
+  modes: Record<ProductionMode, ProductionModeView>;
+  package: ProductionPackage | null;
+  package_problem: string | null;
+  final_review: { status: string; findings: ProductionFinding[] } | null;
+  media_stages: string[];
+  last_failure: string | null;
+  revision: string;
+  active_job_id: string | null;
+  fixture_allowed: boolean;
+  render: { workers: number; max_work_disk_gb: number | null };
+}
+
+export interface BuildRequest {
+  mode: "preview";
+  expected_revision: string;
+  chapters?: boolean;
+}
+
+export type PlanAction = "run" | "reuse" | "after_upstream" | "checked_at_run_time" | "blocked" | "not_reached";
+
+export interface BuildPlan {
+  revision: string | null;
+  mode: ProductionMode;
+  chapters: boolean;
+  stops_at: string | null;
+  preflight: ProductionFinding[];
+  stages: { stage: string; action: PlanAction | null; reasons: string[] }[];
+  would_rebuild: boolean;
+  voice: Partial<ProductionVoice> | null;
+  run: ProductionStudio["run"];
+  fixture_refused: boolean;
+}
+
+export interface QaReport {
+  schema_version: string;
+  mode: ProductionMode;
+  title: string | null;
+  technical_pass: boolean;
+  release_ready: boolean;
+  target_duration_seconds: number | null;
+  measured_duration_seconds: number | null;
+  caption_timing_method: string | null;
+  gates: Record<string, string>;
+  blockers: ProductionFinding[];
+  warnings: ProductionFinding[];
+  info: ProductionFinding[];
+  duration: {
+    profile?: string;
+    target_seconds?: number;
+    acceptable_range_seconds?: [number, number];
+  } | null;
+  note: string | null;
+}
+
+export interface MetricsRun {
+  run_id: string;
+  mode: ProductionMode;
+  started_at: string | null;
+  finished_at: string | null;
+  outcome: string;
+  error_code: string | null;
+  stopped_at: string | null;
+  measured_video_seconds?: number | null;
+  wall_seconds: number | null;
+  stages: { name: string; status: string; wall_seconds: number | null; reused: boolean }[];
+  scenes: { total: number; render_cache_hits: number; rendered: number } | null;
+  tts: { cache_hits: number; synthesized: number; retries: number } | null;
+  providers: {
+    estimated_usd: number | null;
+    known_billed_usd: number | null;
+    pricing_basis: string | null;
+    paid_calls: number;
+    network_requests: number;
+    generated_images: number;
+  } | null;
+}
+
+export interface ProductionMetrics {
+  runs: number;
+  latest: MetricsRun | null;
+  history: { run_id: string; mode: ProductionMode; outcome: string; wall_seconds: number | null; rendered: number; synthesized: number }[];
 }

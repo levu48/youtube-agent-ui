@@ -20,6 +20,7 @@ export const qk = {
   narration: (id: string) => ["project", id, "narration"] as const,
   studio: (id: string) => ["project", id, "narration-studio"] as const,
   visuals: (id: string) => ["project", id, "visuals"] as const,
+  production: (id: string) => ["project", id, "production"] as const,
   jobs: (projectId?: string) => ["jobs", projectId ?? "all"] as const,
   job: (id: string) => ["job", id] as const,
   discoverable: ["discoverable"] as const,

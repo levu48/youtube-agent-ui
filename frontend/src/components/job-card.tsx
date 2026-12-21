@@ -26,6 +26,11 @@ const CANCEL_COPY: Record<string, { title: string; confirm: string; after: strin
   "visuals-plan": { title: "Stop planning visuals?", confirm: "Stop planning", after: "you can plan the visuals again later" },
   "visuals-acquire": { title: "Stop this image search?", confirm: "Stop search", after: "scenes already searched stay recorded; you can search again later" },
   narrate: { title: "Stop this narration?", confirm: "Stop narrating", after: "nothing is published; scenes already synthesised are kept and reused next time" },
+  "production-build": {
+    title: "Stop this preview build?",
+    confirm: "Stop building",
+    after: "the engine records the stage as interrupted; the next build continues, reusing every stage still current",
+  },
 };
 const CANCEL_FALLBACK = { title: "Stop this job?", confirm: "Stop job", after: "you can start it again later" };
 
@@ -38,6 +43,7 @@ const JOB_TITLES: Record<string, string> = {
   "visuals-plan": "Visuals job",
   "visuals-acquire": "Visuals job",
   narrate: "Narration job",
+  "production-build": "Preview build job",
 };
 
 export function jobTitle(type: string | undefined): string {

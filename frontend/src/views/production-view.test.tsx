@@ -1,0 +1,232 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { SidebarNav } from "@/components/sidebar-nav";
+import { parseVtt } from "@/components/production/player";
+import type { BuildPlan, ProductionStage, ProductionStudio } from "@/lib/api";
+import { mockFetch, renderWithQuery } from "@/test/utils";
+import { ProductionView, buildBlockReason } from "@/views/production-view";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/projects/p1/production",
+  useParams: () => ({ projectId: "p1" }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
+
+const REV = "a".repeat(64);
+const MP4 = "c".repeat(64);
+const VTT = "d".repeat(64);
+const GATES = {
+  "G1 editorial": "approved",
+  "G2 research": "needs_review",
+  "G3 visuals": "needs_review",
+  voice: "not_cleared (not_applicable)",
+  "G4 final cut": "not applicable (preview)",
+};
+
+function stage(name: string, status = "completed", over: Partial<ProductionStage> = {}): ProductionStage {
+  return {
+    stage: name, status, recorded_status: status, why: null, outputs_intact: true, error_code: null, blockers: [],
+    next_action: null, started_at: null, finished_at: "2026-12-20T10:00:00Z", attempts: 1, ...over,
+  };
+}
+
+function studio(over: Partial<ProductionStudio> = {}, built = true): ProductionStudio {
+  const preview = built
+    ? {
+        stages: ["narration", "render", "captions", "composite", "package"].map((n) => stage(n)),
+        voice: null,
+        video: { path: "render/production/preview/preview.mp4", sha256: MP4, size: 2048, intact: true },
+        captions: {
+          files: { vtt: { path: "render/production/preview/captions.vtt", sha256: VTT, size: 100, intact: true } },
+          report: { timing_method: "narration_segment_aligned", timing_note: "Spot-check by listening.", cues: 3,
+            coverage_ok: true, problems: [], warnings: [] },
+          status: "completed",
+        },
+        timeline: null,
+        gates: GATES,
+      }
+    : { stages: [], voice: null, video: null, captions: null, timeline: null, gates: GATES };
+  return {
+    schema_version: "p1-production-state-1", project_id: "prj-1", language: "vi", target_duration_seconds: 60,
+    run: null, recovery_required: false, recovery: [],
+    modes: { preview, release: { ...preview, stages: [], video: null, captions: null } },
+    package: null, package_problem: null, final_review: null, media_stages: [], last_failure: null,
+    revision: REV, active_job_id: null, fixture_allowed: false, render: { workers: 1, max_work_disk_gb: null },
+    ...over,
+  } as ProductionStudio;
+}
+
+const QA = {
+  schema_version: "m7-qa-1", mode: "preview", title: "T", technical_pass: true, release_ready: false,
+  target_duration_seconds: 60, measured_duration_seconds: 62.4, caption_timing_method: "narration_segment_aligned",
+  gates: GATES, blockers: [], info: [], note: "technical checks only",
+  warnings: [{ severity: "warning", stage: "captions", code: "approximate_caption_timing", detail: "approximate timing",
+    next_action: null }],
+  duration: { acceptable_range_seconds: [54, 66] },
+};
+
+const METRICS = {
+  runs: 1,
+  latest: {
+    run_id: "20261220T100000Z-1a2b3c4d", mode: "preview", started_at: null, finished_at: null, outcome: "completed",
+    error_code: null, stopped_at: null, wall_seconds: 12.3,
+    stages: [{ name: "render", status: "completed", wall_seconds: 4.2, reused: false }],
+    scenes: { total: 3, render_cache_hits: 0, rendered: 3 }, tts: { cache_hits: 0, synthesized: 3, retries: 0 },
+    providers: { estimated_usd: 0, known_billed_usd: null, pricing_basis: "", paid_calls: 0, network_requests: 0,
+      generated_images: 0 },
+  },
+  history: [],
+};
+
+const PLAN: BuildPlan = {
+  revision: REV, mode: "preview", chapters: false, stops_at: null, preflight: [], would_rebuild: true, run: null,
+  fixture_refused: false, voice: { provider: "local", voice_id: "vi_VN-test", synthetic_placeholder: false },
+  stages: [
+    { stage: "narration", action: "run", reasons: ["never narrated in preview mode"] },
+    { stage: "render", action: "after_upstream", reasons: ["decided after narration runs"] },
+  ],
+};
+
+function setup(routes: Parameters<typeof mockFetch>[0] = {}, v: ProductionStudio = studio()) {
+  const calls = mockFetch({
+    "GET /projects/p1": () => ({ json: { id: "p1", display_name: "Dự án", language: "vi" } }),
+    "GET /projects/p1/production": () => ({ json: v }),
+    "GET /projects/p1/production/check": () => ({ json: QA }),
+    "GET /projects/p1/production/metrics": () => ({ json: METRICS }),
+    "GET /jobs/job-1": () => ({ json: { id: "job-1", project_id: "p1", type: "production-build", status: "queued", events: [] } }),
+    ...routes,
+  });
+  renderWithQuery(<ProductionView />);
+  return { calls, user: userEvent.setup() };
+}
+
+describe("production studio", () => {
+  it("shows the engine's gates and stage states in words", async () => {
+    setup({}, studio({}, true));
+    const gates = await screen.findByRole("region", { name: "Preview stages table" });
+    expect(within(gates).getByRole("rowheader", { name: "Composite video" })).toBeInTheDocument();
+    expect(within(gates).getAllByText("Completed").length).toBe(5);
+    expect(screen.getByRole("link", { name: "G2 research" })).toHaveAttribute("href", "/projects/p1/research");
+    expect(screen.getByText("not cleared (not applicable)")).toBeInTheDocument();
+    expect(screen.queryByText(/%/)).toBeNull();
+  });
+
+  it("plays the preview by hash with captions, labelled controls and no autoplay", async () => {
+    setup();
+    const video = (await screen.findByLabelText("Preview video player")) as HTMLVideoElement;
+    expect(video.getAttribute("src")).toBe(`/api/v1/projects/p1/production/video/preview?sha256=${MP4}`);
+    expect(video.hasAttribute("controls")).toBe(true);
+    expect(video.autoplay).toBe(false);
+    expect(video.getAttribute("preload")).toBe("metadata");
+    const track = video.querySelector("track")!;
+    expect(track.getAttribute("src")).toBe(`/api/v1/projects/p1/production/captions/preview?sha256=${VTT}`);
+    expect(track.getAttribute("kind")).toBe("captions");
+    expect(track.getAttribute("srclang")).toBe("vi");
+  });
+
+  it("never plays a video the engine reports as changed", async () => {
+    const v = studio();
+    v.modes.preview.video = { ...v.modes.preview.video!, intact: false };
+    setup({}, v);
+    expect(await screen.findByText(/reports the preview video as missing or changed/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Preview video player")).toBeNull();
+  });
+
+  it("shows the QA report and the metrics from the engine", async () => {
+    setup();
+    expect(await screen.findByText("approximate caption timing")).toBeInTheDocument();
+    expect(screen.getByText(/62\.4 s measured; target 60\.0 s \(accepted 54–66 s\)/)).toBeInTheDocument();
+    expect(await screen.findByText("20261220T100000Z-1a2b3c4d")).toBeInTheDocument();
+    expect(screen.getByText(/0 network request\(s\), 0 paid call\(s\)/)).toBeInTheDocument();
+  });
+
+  it("shows any network request or paid call as an error", async () => {
+    const m = structuredClone(METRICS);
+    m.latest.providers.network_requests = 2;
+    setup({ "GET /projects/p1/production/metrics": () => ({ json: m }) });
+    expect(await screen.findByText(/made 2 network request\(s\)/)).toHaveAttribute("role", "alert");
+  });
+
+  it("confirms the engine's dry run before building, under the loaded revision", async () => {
+    const { calls, user } = setup({
+      "POST /projects/p1/production/plan": () => ({ json: PLAN }),
+      "POST /projects/p1/production/build": () => ({ status: 202, json: { job_id: "job-1", project_id: "p1", status: "queued" } }),
+    }, studio({}, false));
+    await user.click(await screen.findByRole("button", { name: /Build preview…/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("never narrated in preview mode")).toBeInTheDocument();
+    expect(within(dialog).getByText("Decided after an earlier stage")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("checkbox", { name: /chapter markers/ }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === "/projects/p1/production/plan").at(-1)?.body).toMatchObject({ chapters: true }),
+    );
+    await user.click(await within(dialog).findByRole("button", { name: "Build preview" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/projects/p1/production/build")).toBe(true));
+    const build = calls.find((c) => c.path === "/projects/p1/production/build")!;
+    expect(build.body).toEqual({ mode: "preview", expected_revision: REV, chapters: true });
+  });
+
+  it("does not offer a build the engine's plan says would stop", async () => {
+    const plan = { ...PLAN, stops_at: "draft", preflight: [{ severity: "blocker", stage: "draft", code: "g1_not_current",
+      detail: "G1: the draft is not approved", next_action: "ytagent draft-approve" }] };
+    const { user } = setup({ "POST /projects/p1/production/plan": () => ({ json: plan }) });
+    await user.click(await screen.findByRole("button", { name: /Build preview…/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("G1: the draft is not approved")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Build preview" })).toBeDisabled();
+  });
+
+  it("disables building during recovery, another run, or without G1", async () => {
+    expect(buildBlockReason(studio({ recovery_required: true }), false)).toMatch(/recovered/);
+    expect(buildBlockReason(studio(), true)).toMatch(/job is running/);
+    expect(buildBlockReason(studio({ run: { command: "narrate", pid: 1, started_at: null } }), false)).toMatch(/Another/);
+    const noG1 = studio();
+    noG1.modes.preview.gates = { ...GATES, "G1 editorial": "pending" };
+    expect(buildBlockReason(noG1, false)).toMatch(/G1/);
+    setup({}, studio({ recovery_required: true }));
+    expect(await screen.findByText("An interrupted publication must be recovered first")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Build preview…/ })).toBeDisabled();
+  });
+
+  it("shows another engine run holding the lease, and the last failure", async () => {
+    setup({}, studio({ run: { command: "narrate", pid: 4, started_at: null }, last_failure: "narration: interrupted" }));
+    expect(await screen.findByText("Another engine run is using this project")).toBeInTheDocument();
+    expect(screen.getByText("narration: interrupted")).toBeInTheDocument();
+  });
+
+  it("shows interrupted and out-of-date stages with the engine's reasons", async () => {
+    const v = studio();
+    v.modes.preview.stages = [
+      stage("narration", "interrupted", { error_code: "KeyboardInterrupt" }),
+      stage("render", "stale", { why: "the earlier narration stage is interrupted" }),
+    ];
+    setup({}, v);
+    expect(await screen.findByText("Interrupted")).toBeInTheDocument();
+    expect(screen.getByText("Out of date")).toBeInTheDocument();
+    expect(screen.getByText("the earlier narration stage is interrupted")).toBeInTheDocument();
+    expect(screen.getByText("error: KeyboardInterrupt")).toBeInTheDocument();
+  });
+});
+
+describe("captions transcript", () => {
+  it("reads cues as text, without markup", () => {
+    const cues = parseVtt("\uFEFFWEBVTT\n\n1\n00:00:00.000 --> 00:00:04.000\nXin <b>chào</b>\n\n00:00:04.000 --> 00:00:08.500 align:start\nDòng hai\n");
+    expect(cues).toEqual([
+      { start: "00:00:00.000", end: "00:00:04.000", text: "Xin chào" },
+      { start: "00:00:04.000", end: "00:00:08.500", text: "Dòng hai" },
+    ]);
+  });
+});
+
+describe("sidebar", () => {
+  it("links the production studio inside a project", () => {
+    renderWithQuery(<SidebarNav pathname="/projects/p1/production" />);
+    const link = screen.getByRole("link", { name: "Production" });
+    expect(link).toHaveAttribute("href", "/projects/p1/production");
+    expect(link).toHaveAttribute("aria-current", "page");
+  });
+});
