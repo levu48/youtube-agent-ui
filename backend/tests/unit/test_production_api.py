@@ -470,16 +470,35 @@ def test_captions_over_the_size_cap_are_never_served(client, built, monkeypatch)
     assert r.status_code == 409 and r.json()["error"]["code"] == "captions_integrity"
 
 
-def test_a_cli_partial_build_leaves_composite_older_than_captions(client, built, fake_cli):
-    """R2 P2: `resume --through captions` from the CLI rebuilds captions; composite keeps its
-    old completed record. Both read completed; only the times show they are not one pair
-    (the studio then withholds the captions)."""
+def test_a_cli_partial_build_leaves_composite_older_than_render(client, built, fake_cli):
+    """R2/R3 P2: `resume --through captions` from the CLI after render changed re-runs render
+    and captions; composite keeps its old completed record. All three read completed; only
+    the times show the video is from an older render (the studio withholds the captions)."""
     fake_cli.env["FAKE_MODE"] = "production_cli_captions"
     _job(client, client.post(f"{API}/production/build", json=_body(client)))
     fake_cli.env["FAKE_MODE"] = "ok"
     stages = {s["stage"]: s for s in _view(client)["modes"]["preview"]["stages"]}
-    assert stages["captions"]["status"] == stages["composite"]["status"] == "completed"
+    assert {stages[n]["status"] for n in ("render", "captions", "composite")} == {"completed"}
+    assert stages["composite"]["started_at"] < stages["render"]["finished_at"]
+    assert stages["captions"]["finished_at"] >= stages["render"]["finished_at"]
+
+
+def test_captions_rebuilt_with_a_reused_composite_stay_a_pair(client, built, fake_cli):
+    """R3 P2: captions rebuilt while render and composite are reused (a genuine pair): the
+    composite keeps its old times, older than the captions, but both started after the
+    render they came from finished."""
+    before = {s["stage"]: s for s in _view(client)["modes"]["preview"]["stages"]}
+    fake_cli.env["FAKE_MODE"] = "production_captions_rebuilt"
+    _job(client, client.post(f"{API}/production/build", json=_body(client)))
+    fake_cli.env["FAKE_MODE"] = "ok"
+    stages = {s["stage"]: s for s in _view(client)["modes"]["preview"]["stages"]}
+    assert {stages[n]["status"] for n in ("render", "captions", "composite")} == {"completed"}
+    for name in ("render", "composite"):
+        assert stages[name]["started_at"] == before[name]["started_at"]  # reused
+    assert stages["captions"]["finished_at"] > before["captions"]["finished_at"]
     assert stages["composite"]["started_at"] < stages["captions"]["finished_at"]
+    assert stages["composite"]["started_at"] >= stages["render"]["finished_at"]
+    assert stages["captions"]["finished_at"] >= stages["render"]["finished_at"]
 
 
 def test_a_stage_after_one_never_run_is_stale(client, built, settings):

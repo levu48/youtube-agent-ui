@@ -17,7 +17,9 @@ always blocked (G2, G3, G4), as on a fixture project.
 Modes (FAKE_MODE): ``production_slow`` (each scene takes 0.3 s), ``production_fail`` (render
 fails, exit 1 ``internal_error``), ``production_busy`` (another run holds the lease),
 ``production_recovery`` (an interrupted publication is pending), ``production_cli_captions``
-(a CLI ``resume --through captions`` that rebuilds captions only), ``production_terminated``
+(a CLI ``resume --through captions`` that re-runs render and captions and stops before
+composite), ``production_captions_rebuilt`` (captions rebuilt, render and composite reused:
+a genuine pair), ``production_terminated``
 (resume exits 143, as on SIGTERM), ``production_blocked_long`` (an indented exit-16 refusal
 longer than the job's stdout tail), ``production_state_fail``
 (production-state exits 1), ``production_no_check`` (production-check exits 1). Every argv is
@@ -408,10 +410,13 @@ class _Build:
         self.reused: list[str] = []
         self.current: str | None = None
         self.ran = False  # a stage ran in this build: every later one runs too
-        # As `ytagent resume --through captions` after a full build, with captions rebuilt:
-        # captions get a new record, composite keeps its old one (the engine never
+        # As `ytagent resume --through captions` after a full build, with render changed:
+        # render and captions get new records, composite keeps its old one (the engine never
         # invalidates a later stage's record when an earlier one runs again).
         self.cli_through_captions = os.environ.get("FAKE_MODE") == "production_cli_captions"
+        # Captions rebuilt (their files were deleted, or their fingerprint changed) while
+        # render and composite are reused: a genuine pair, whose composite keeps its old times.
+        self.captions_rebuilt = os.environ.get("FAKE_MODE") == "production_captions_rebuilt"
 
     def save(self) -> None:
         _write(self.root, MANIFEST, self.man)
@@ -421,14 +426,20 @@ class _Build:
         tag = f"{name} ({self.mode})"
         _log(f"stage {tag}: started")
         current = rows.get(name, {}).get("status") == "completed"
-        forced = self.cli_through_captions and name == "captions"
-        if current and not forced and not self.ran and not _settings_changed(self.root, name):
+        forced = (self.cli_through_captions and name == "render") or (
+            self.captions_rebuilt and name == "captions"
+        )
+        # Composite's reuse key covers render's outputs, not the captions (engine _composite_fp).
+        after = self.ran and not (self.captions_rebuilt and name in ("composite", "package"))
+        if current and not forced and not after and not _settings_changed(self.root, name):
             self.reused.append(name)
             _log(f"stage {tag}: completed (reused)")
             return
         self.current = name
         self.ran = True
-        rec = {"status": "running", "started_at": _now(), "attempts": 1, "outputs": {}}
+        # As engine bf795b5: the captions and package stages record no started_at.
+        started = None if name in ("captions", "package") else _now()
+        rec = {"status": "running", "started_at": started, "attempts": 1, "outputs": {}}
         self.recs[name] = rec
         outputs = fn(tag)
         rec.update(status="completed", finished_at=_now(), outputs=outputs, why=None,

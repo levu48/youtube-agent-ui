@@ -80,7 +80,9 @@ export function gateStatePresentation(gate: string, state: string | null | undef
   const label = human(s);
   if (s.startsWith("not applicable")) return { label: s, tone: NA[0], icon: NA[1] };
   const head = s.split(" ")[0];
-  if (gate === "voice" && s === "not_cleared (rejected)") return { label, tone: BAD[0], icon: BAD[1] }; // refused rights
+  // Refused rights: the engine blocks both (gates.py, rights in ("rejected", "not_applicable")).
+  if (gate === "voice" && (s === "not_cleared (rejected)" || s === "not_cleared (not_applicable)"))
+    return { label, tone: BAD[0], icon: BAD[1] };
   const hit = GATE_VALUES[gate]?.[head];
   if (hit) return { label, tone: hit[0], icon: hit[1] };
   if (gate === "G4 final cut") return { label, tone: "warning", icon: UserCheck }; // a finding code that stops G4

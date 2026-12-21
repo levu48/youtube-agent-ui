@@ -42,21 +42,26 @@ function instant(iso: string | null | undefined): number {
   return Date.parse(iso.replace(/(\.\d{3})\d+/, "$1"));
 }
 
+type StageTimes = { status: string; started_at: string | null; finished_at: string | null };
+
 /**
- * Whether the video and the captions file are one build's pair. The engine records no link
- * between them, and never invalidates a later stage's record when an earlier one runs again
- * (a CLI `resume --through captions`, or a stop between the two). So: both stages
- * `completed`, and the composite started after the captions finished. A reused composite
- * can make this withhold a valid pair; never the reverse.
+ * Whether the video and the captions file come from the same render. The engine records no
+ * link between them, never invalidates a later stage's record when an earlier one runs
+ * again, and keeps a reused stage's old times. Captions and the composite are each built
+ * from the render's outputs (a narration change always re-runs render). So: render,
+ * captions and composite all `completed`, the composite started at or after render
+ * finished, and the captions finished at or after it (engine `bf795b5` records no
+ * `started_at` for the captions stage). A CLI `resume --through captions`, or a build
+ * stopped before the composite, leaves the composite started before the new render
+ * finished. One false negative remains: render re-ran with identical bytes and the
+ * composite was reused.
  */
-export function isPair(
-  composite: { status: string; started_at: string | null } | null,
-  captions: { status: string; finished_at: string | null } | null,
-): boolean {
-  if (composite?.status !== "completed" || captions?.status !== "completed") return false;
-  const start = instant(composite.started_at);
-  const done = instant(captions.finished_at);
-  return Number.isFinite(start) && Number.isFinite(done) && start >= done;
+export function isPair(render: StageTimes | null, captions: StageTimes | null, composite: StageTimes | null): boolean {
+  if ([render, captions, composite].some((s) => s?.status !== "completed")) return false;
+  const rendered = instant(render!.finished_at);
+  const cap = instant(captions!.finished_at);
+  const comp = instant(composite!.started_at);
+  return [rendered, cap, comp].every(Number.isFinite) && cap >= rendered && comp >= rendered;
 }
 
 /**
@@ -79,7 +84,7 @@ export function PreviewPlayer({
   const captions = row("captions");
   const compositeStatus = composite?.status ?? null;
   const captionsStatus = captions?.status ?? null;
-  const paired = isPair(composite, captions);
+  const paired = isPair(row("render"), captions, composite);
   const video = mode.video?.intact ? mode.video : null;
   const vtt = paired && mode.captions?.files?.vtt?.intact ? mode.captions.files.vtt : null;
   const videoUrl = video ? productionVideoUrl(projectId, "preview", video.sha256) : null;
@@ -129,9 +134,10 @@ export function PreviewPlayer({
           </p>
           {!paired ? (
             <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              The engine&apos;s records do not show this video and the captions as one build (both stages completed,
-              the video composed after the captions), so no captions are shown with it. Build the preview again to
-              bring both up to date.
+              The engine&apos;s records do not show this video and the captions as made from the same render (render,
+              captions and composite video completed, both made after the render finished), so no captions
+              are shown with it. A build updates them only if its plan shows the captions or the composite video would
+              run: open Build preview… to see the engine&apos;s plan.
             </p>
           ) : null}
           {failedUrl === videoUrl ? (

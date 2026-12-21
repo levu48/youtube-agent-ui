@@ -233,6 +233,7 @@ describe("review round 1", () => {
     expect(gateStatePresentation("G4 final cut", "needs_final_review").tone).toBe("warning");
     expect(gateStatePresentation("G3 visuals", "something_new").tone).toBe("neutral");
     expect(gateStatePresentation("voice", "not_cleared (rejected)").tone).toBe("danger");
+    expect(gateStatePresentation("voice", "not_cleared (not_applicable)").tone).toBe("danger");
     expect(gateStatePresentation("G4 final cut", "final_review_rejected").tone).toBe("danger");
     expect(gateStatePresentation("voice", "catalog_accepted").label).toBe("catalog accepted");
   });
@@ -250,30 +251,67 @@ describe("review round 1", () => {
     setup({}, v);
     const video = await screen.findByLabelText("Preview video player");
     expect(video.querySelector("track")).toBeNull();
-    expect(screen.getByText(/do not show this video and the captions as one build/)).toBeInTheDocument();
+    expect(screen.getByText(/do not show this video and the captions as made from the same render/)).toBeInTheDocument();
     expect(screen.getByText(/As the engine reports them: composite/)).toHaveTextContent("composite video Failed, captions Completed");
     expect(screen.queryByText("Transcript")).toBeNull();
   });
 
-  it("withholds captions newer than the video (a CLI --through captions), both completed", async () => {
+  it("withholds captions when the composite started before the render finished (a CLI --through captions)", async () => {
     const v = studio();
     v.modes.preview.stages = v.modes.preview.stages.map((s) =>
-      s.stage === "captions" ? { ...s, finished_at: "2026-12-20T11:00:00.123456+00:00" } : s,
+      s.stage === "render" ? { ...s, finished_at: "2026-12-20T11:00:00.123456+00:00" } : s,
     );
     setup({}, v);
     const video = await screen.findByLabelText("Preview video player");
     expect(video.querySelector("track")).toBeNull();
-    expect(screen.getByText(/do not show this video and the captions as one build/)).toBeInTheDocument();
+    expect(screen.getByText(/do not show this video and the captions as made from the same render/)).toBeInTheDocument();
+    expect(screen.getByText(/open Build preview… to see the engine.s plan/)).toBeInTheDocument();
   });
 
-  it("pairs only completed stages whose times show one build", () => {
-    const c = (status: string, started_at: string | null) => ({ status, started_at });
-    const k = (status: string, finished_at: string | null) => ({ status, finished_at });
-    expect(isPair(c("completed", "2026-12-20T10:06:00.000001+00:00"), k("completed", "2026-12-20T10:05:00.654321+00:00"))).toBe(true);
-    expect(isPair(c("completed", "2026-12-20T10:04:00+00:00"), k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
-    expect(isPair(c("completed", null), k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
-    expect(isPair(c("stale", "2026-12-20T10:06:00+00:00"), k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
-    expect(isPair(null, k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
+  it("pairs captions rebuilt after a reused composite when both come from the same render", () => {
+    const st = (status: string, started_at: string | null, finished_at: string | null) => ({
+      status,
+      started_at,
+      finished_at,
+    });
+    const render = st("completed", "2026-12-20T10:00:00+00:00", "2026-12-20T10:04:00.654321+00:00");
+    // the composite was reused (old times); the captions were rebuilt later from the same render
+    const composite = st("completed", "2026-12-20T10:06:00+00:00", "2026-12-20T10:07:00+00:00");
+    const captions = st("completed", "2026-12-21T09:00:00+00:00", "2026-12-21T09:00:01+00:00");
+    expect(isPair(render, captions, composite)).toBe(true);
+  });
+
+  it("pairs only completed stages made after the render finished", () => {
+    const st = (status: string, started_at: string | null, finished_at: string | null = null) => ({
+      status,
+      started_at,
+      finished_at,
+    });
+    const render = st("completed", "2026-12-20T10:00:00+00:00", "2026-12-20T10:05:00.654321+00:00");
+    // as engine bf795b5 reports captions: no started_at, only finished_at
+    const cap = st("completed", null, "2026-12-20T10:05:00.654999+00:00");
+    const comp = st("completed", "2026-12-20T10:06:00+00:00");
+    expect(isPair(render, cap, comp)).toBe(true); // a tie at millisecond precision is one build
+    expect(isPair(render, cap, st("completed", "2026-12-20T10:04:00+00:00"))).toBe(false);
+    expect(isPair(render, st("completed", null, "2026-12-20T10:04:00+00:00"), comp)).toBe(false);
+    expect(isPair(render, st("completed", null, null), comp)).toBe(false);
+    expect(isPair(render, cap, st("completed", null))).toBe(false);
+    expect(isPair(st("completed", "2026-12-20T10:00:00+00:00", null), cap, comp)).toBe(false);
+    expect(isPair(st("stale", "2026-12-20T10:00:00+00:00", "2026-12-20T10:05:00+00:00"), cap, comp)).toBe(false);
+    expect(isPair(render, cap, st("stale", "2026-12-20T10:06:00+00:00"))).toBe(false);
+    expect(isPair(null, cap, comp)).toBe(false);
+    expect(isPair(render, null, comp)).toBe(false);
+  });
+
+  it("pairs the times engine bf795b5 reported for a real preview build", () => {
+    const st = (started_at: string | null, finished_at: string) => ({ status: "completed", started_at, finished_at });
+    expect(
+      isPair(
+        st("2026-12-21T01:33:07.880072+00:00", "2026-12-21T01:33:16.907933+00:00"),
+        st(null, "2026-12-21T01:33:16.926147+00:00"),
+        st("2026-12-21T01:33:16.941799+00:00", "2026-12-21T01:33:21.260197+00:00"),
+      ),
+    ).toBe(true);
   });
 
   it("says when the video could not be loaded", async () => {
