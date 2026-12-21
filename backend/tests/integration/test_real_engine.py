@@ -1468,3 +1468,120 @@ def test_preview_and_voice_clearance_with_real_engine(settings, tmp_path):
         )
         assert cli["revision"] == after["revision"]
         assert [p["audio_sha256"] for p in cli["previews"]] == [sha]
+
+
+def test_production_preview_with_real_engine(settings):
+    """M6 UI-A on the real engine (P1, D-127, fixture voice, offline): the production snapshot
+    after G1, the engine's dry run, a preview build as a job with progress lines, stopped
+    (the engine records the stage ``interrupted``), built again to completion, the video and
+    captions served by hash (an outdated hash refused), the QA report and metrics (no network,
+    no cost), and the same revision from the CLI."""
+    import hashlib
+
+    settings.allow_fixture_provider = True
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root_real / "hcm-demo"
+    with Client(create_app(settings)) as c:
+        assert (
+            c.post("/api/v1/projects", json={**PROJECT, "duration_seconds": 60}).status_code == 201
+        )
+        job_id = c.post(f"{api}/draft-jobs", json={"provider": "fixture"}).json()["job_id"]
+        wait_for(
+            lambda: c.get(f"/api/v1/jobs/{job_id}").json()["status"] == "succeeded", timeout=60
+        )
+        draft = c.get(f"{api}/draft").json()
+        r = c.post(
+            f"{api}/draft/approve",
+            json={"reviewer": "Nguyễn Văn A", "confirm": True,
+                  "review_token": draft["review_token"]},
+        )  # fmt: skip
+        assert r.status_code == 200, r.text
+        nar = c.get(f"{api}/narration").json()
+        r = c.post(
+            f"{api}/narration/settings",
+            json={"expected_revision": nar["revision"], "settings": {"provider": "fixture"}},
+        )
+        assert r.status_code == 200, r.text
+
+        def logs(jid: str) -> str:
+            page = c.get(f"/api/v1/jobs/{jid}/events/page", params={"limit": 1000}).json()
+            return "\n".join(e["data"]["message"] for e in page["events"] if e["type"] == "log")
+
+        def finished(jid: str) -> dict:
+            return wait_for(
+                lambda: (
+                    (j := c.get(f"/api/v1/jobs/{jid}").json())["status"]
+                    in ("succeeded", "failed", "cancelled", "interrupted")
+                    and j
+                ),
+                timeout=300,
+            )
+
+        view = c.get(f"{api}/production").json()
+        assert view["schema_version"] == "p1-production-state-1", view
+        assert view["modes"]["preview"]["gates"]["G1 editorial"] == "approved"
+        assert view["modes"]["preview"]["video"] is None and view["run"] is None
+
+        body = {"mode": "preview", "expected_revision": view["revision"]}
+        plan = c.post(f"{api}/production/plan", json=body).json()
+        assert plan["stops_at"] is None and plan["would_rebuild"], plan
+        assert plan["stages"][0] == {**plan["stages"][0], "stage": "narration", "action": "run"}
+        assert plan["voice"]["provider"] == "fixture"
+
+        # Stopped while narrating: the engine records the stage interrupted.
+        r = c.post(f"{api}/production/build", json=body)
+        assert r.status_code == 202, r.text
+        jid = r.json()["job_id"]
+        wait_for(lambda: "narration (preview): scene 1/" in logs(jid), timeout=120)
+        assert c.post(f"/api/v1/jobs/{jid}/cancel").status_code in (200, 202)
+        assert finished(jid)["status"] == "cancelled"
+        view = c.get(f"{api}/production").json()
+        statuses = {s["stage"]: s["status"] for s in view["modes"]["preview"]["stages"]}
+        assert statuses.get("narration") == "interrupted", statuses
+        assert view["last_failure"] == "narration: interrupted" and view["run"] is None
+
+        # Built again: it continues and completes, with every stage completed.
+        body = {"mode": "preview", "expected_revision": view["revision"]}
+        r = c.post(f"{api}/production/build", json=body)
+        done = finished(r.json()["job_id"])
+        assert done["status"] == "succeeded", done
+        assert done["message"].startswith("Preview built:"), done["message"]
+        text = logs(done["id"])
+        assert "stage render (preview): started" in text and "stage package (preview)" in text
+        view = c.get(f"{api}/production").json()
+        stages = view["modes"]["preview"]["stages"]
+        assert [s["stage"] for s in stages] == ["narration", "render", "captions", "composite",
+                                                "package"]  # fmt: skip
+        assert {s["status"] for s in stages} == {"completed"}, stages
+        assert view["last_failure"] is None and view["package"]["mode"] == "preview"
+
+        # The video and its captions by hash, verified on the bytes served.
+        video = view["modes"]["preview"]["video"]
+        url = f"{api}/production/video/preview?sha256={video['sha256']}"
+        v = c.get(url)
+        assert v.status_code == 200 and v.headers["content-type"] == "video/mp4"
+        assert v.content[4:8] == b"ftyp"
+        assert hashlib.sha256(v.content).hexdigest() == video["sha256"]
+        part = c.get(url, headers={"Range": "bytes=0-1023"})
+        assert part.status_code == 206 and len(part.content) == 1024
+        old = c.get(f"{api}/production/video/preview?sha256={'0' * 64}")
+        assert old.status_code == 409 and old.json()["error"]["code"] == "video_changed"
+        vtt = view["modes"]["preview"]["captions"]["files"]["vtt"]
+        cap = c.get(f"{api}/production/captions/preview?sha256={vtt['sha256']}")
+        assert cap.status_code == 200 and cap.content.lstrip(b"\xef\xbb\xbf").startswith(b"WEBVTT")
+
+        # The engine's QA report and metrics: no network request, no paid call.
+        qa = c.get(f"{api}/production/check?mode=preview").json()
+        assert qa["schema_version"] == "m7-qa-1" and qa["technical_pass"] is True, qa
+        assert qa["release_ready"] is False
+        metrics = c.get(f"{api}/production/metrics").json()
+        latest = metrics["latest"]
+        assert latest["outcome"] == "completed" and metrics["runs"] >= 2
+        assert latest["providers"]["network_requests"] == 0
+        assert latest["providers"]["paid_calls"] == 0
+        assert "interrupted" in {h["outcome"] for h in metrics["history"]}
+
+        # The CLI reports the same state and revision.
+        cli = _cli_json("production-state", f"--project-root={root}", "--json")
+        assert cli["revision"] == view["revision"]
+        assert cli["modes"]["preview"]["video"]["sha256"] == video["sha256"]

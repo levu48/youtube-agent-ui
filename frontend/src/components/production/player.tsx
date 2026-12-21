@@ -108,7 +108,7 @@ export function PreviewPlayer({
               {transcript.isError ? (
                 <p className="mt-2 text-sm text-danger">{(transcript.error as Error).message}</p>
               ) : transcript.data ? (
-                <ol aria-label="Transcript" className="mt-2 max-h-72 space-y-1 overflow-auto text-sm">
+                <ol aria-label="Transcript" tabIndex={0} className="mt-2 max-h-72 space-y-1 overflow-auto text-sm">
                   {transcript.data.map((c, i) => (
                     <li key={i} className="grid grid-cols-[max-content_1fr] gap-3">
                       <span className="font-mono text-xs text-muted-foreground">{c.start}</span>

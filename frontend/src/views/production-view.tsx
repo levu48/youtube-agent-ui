@@ -119,7 +119,7 @@ export function ProductionView() {
             </Button>
             {block ? <span className="text-sm text-muted-foreground">{block}</span> : null}
           </div>
-          <div className="grid gap-5 xl:grid-cols-2">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-2">
             <PreviewPlayer view={v} projectId={projectId} onError={onMediaError} />
             <StagesPanel stages={v.modes.preview.stages} />
           </div>

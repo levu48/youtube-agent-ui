@@ -162,11 +162,11 @@ function Findings({ items, label }: { items: ProductionFinding[]; label: string 
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge presentation={SEVERITY[f.severity] ?? SEVERITY.info} prefix="Severity" />
               <span className="font-medium">{findingTitle(f.code)}</span>
-              {f.stage ? <span className="text-xs text-muted-foreground">({stageLabel(f.stage)})</span> : null}
+              {f.stage ? <span className="text-xs text-slate-700">({stageLabel(f.stage)})</span> : null}
             </div>
             <p className="mt-1 break-words text-slate-700">{f.detail}</p>
             {f.next_action ? (
-              <p className="mt-1 break-words text-xs text-muted-foreground">
+              <p className="mt-1 break-words text-xs text-slate-700">
                 Next: <code>{f.next_action}</code>
               </p>
             ) : null}
