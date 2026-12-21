@@ -391,7 +391,7 @@ def _rewrite(settings, rel: str, key: str, data: bytes) -> str:
 
 def test_a_video_over_the_size_cap_is_never_served(client, built, settings, app):
     vid = _view(client)["modes"]["preview"]["video"]["sha256"]
-    app.state.ctx.settings.max_video_bytes = 1024  # the fake's video is about 2 KB
+    app.state.ctx.production.max_video_bytes = 1024  # the fake's video is about 2 KB
     r = client.get(f"{API}/production/video/preview", params={"sha256": vid})
     assert r.status_code == 409 and r.json()["error"]["code"] == "video_integrity"
 
@@ -456,3 +456,38 @@ def test_a_held_lease_is_shown_redacted_and_blocks_the_build(client, drafted, fa
     assert v["run"]["command"] == "narrate" and isinstance(v["run"]["pid"], int)
     r = client.post(f"{API}/production/build", json=body)
     assert r.status_code == 409 and r.json()["error"]["code"] == "engine_busy"
+
+
+# --------------------------------------------------------------------------- review round 2
+
+
+def test_captions_over_the_size_cap_are_never_served(client, built, monkeypatch):
+    from app import production as P
+
+    vtt = _view(client)["modes"]["preview"]["captions"]["files"]["vtt"]["sha256"]
+    monkeypatch.setattr(P, "MAX_CAPTIONS_BYTES", 16)
+    r = client.get(f"{API}/production/captions/preview", params={"sha256": vtt})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "captions_integrity"
+
+
+def test_a_cli_partial_build_leaves_composite_older_than_captions(client, built, fake_cli):
+    """R2 P2: `resume --through captions` from the CLI rebuilds captions; composite keeps its
+    old completed record. Both read completed; only the times show they are not one pair
+    (the studio then withholds the captions)."""
+    fake_cli.env["FAKE_MODE"] = "production_cli_captions"
+    _job(client, client.post(f"{API}/production/build", json=_body(client)))
+    fake_cli.env["FAKE_MODE"] = "ok"
+    stages = {s["stage"]: s for s in _view(client)["modes"]["preview"]["stages"]}
+    assert stages["captions"]["status"] == stages["composite"]["status"] == "completed"
+    assert stages["composite"]["started_at"] < stages["captions"]["finished_at"]
+
+
+def test_a_stage_after_one_never_run_is_stale(client, built, settings):
+    root = _root(settings)
+    man_p = root / "render/production/manifest.json"
+    man = json.loads(man_p.read_text())
+    del man["modes"]["preview"]["stages"]["render"]
+    man_p.write_text(json.dumps(man))
+    stages = {s["stage"]: s for s in _view(client)["modes"]["preview"]["stages"]}
+    assert stages["captions"]["status"] == "stale"
+    assert stages["captions"]["why"] == "the earlier render stage is not run"

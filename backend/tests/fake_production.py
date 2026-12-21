@@ -16,7 +16,8 @@ always blocked (G2, G3, G4), as on a fixture project.
 
 Modes (FAKE_MODE): ``production_slow`` (each scene takes 0.3 s), ``production_fail`` (render
 fails, exit 1 ``internal_error``), ``production_busy`` (another run holds the lease),
-``production_recovery`` (an interrupted publication is pending), ``production_terminated``
+``production_recovery`` (an interrupted publication is pending), ``production_cli_captions``
+(a CLI ``resume --through captions`` that rebuilds captions only), ``production_terminated``
 (resume exits 143, as on SIGTERM), ``production_blocked_long`` (an indented exit-16 refusal
 longer than the job's stdout tail), ``production_state_fail``
 (production-state exits 1), ``production_no_check`` (production-check exits 1). Every argv is
@@ -190,13 +191,13 @@ def _stage_rows(root: Path, man: dict, mode: str) -> list[dict]:
     for name in MEDIA:
         rec = recs.get(name)
         if rec is None:
+            if upstream_bad is None:
+                upstream_bad = name  # as the engine: "the earlier X stage is not run"
             continue
         status, why = rec["status"], None
         if upstream_bad and status == "completed":
-            status, why = (
-                "stale",
-                f"the earlier {upstream_bad} stage is {recs[upstream_bad]['status']}",
-            )
+            earlier = recs.get(upstream_bad, {}).get("status", "not run")
+            status, why = "stale", f"the earlier {upstream_bad} stage is {earlier}"
         intact = all(_sha(root / p) == h for p, h in (rec.get("outputs") or {}).items())
         if status == "completed" and not intact:
             status, why = "stale", "an output file was changed or removed"
@@ -407,6 +408,10 @@ class _Build:
         self.reused: list[str] = []
         self.current: str | None = None
         self.ran = False  # a stage ran in this build: every later one runs too
+        # As `ytagent resume --through captions` after a full build, with captions rebuilt:
+        # captions get a new record, composite keeps its old one (the engine never
+        # invalidates a later stage's record when an earlier one runs again).
+        self.cli_through_captions = os.environ.get("FAKE_MODE") == "production_cli_captions"
 
     def save(self) -> None:
         _write(self.root, MANIFEST, self.man)
@@ -416,7 +421,8 @@ class _Build:
         tag = f"{name} ({self.mode})"
         _log(f"stage {tag}: started")
         current = rows.get(name, {}).get("status") == "completed"
-        if current and not self.ran and not _settings_changed(self.root, name):
+        forced = self.cli_through_captions and name == "captions"
+        if current and not forced and not self.ran and not _settings_changed(self.root, name):
             self.reused.append(name)
             _log(f"stage {tag}: completed (reused)")
             return
@@ -518,7 +524,8 @@ class _Build:
             for name in EARLY:
                 _log(f"stage {name}: started")
                 _log(f"stage {name}: completed (reused)")
-            for name in MEDIA:
+            through = "captions" if self.cli_through_captions else "package"
+            for name in MEDIA[: MEDIA.index(through) + 1]:
                 self.stage(name, getattr(self, name))
         except KeyboardInterrupt:
             self.fail("interrupted", "KeyboardInterrupt")

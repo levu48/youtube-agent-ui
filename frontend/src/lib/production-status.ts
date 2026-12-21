@@ -66,7 +66,10 @@ const GATE_VALUES: Record<string, Record<string, [Tone, Presentation["icon"]]>> 
   "G2 research": { approved: OK, approved_not_applied: WAIT, needs_review: WAIT, pending: NONE, recovery_required: BAD },
   "G3 visuals": { ready: OK, needs_review: WAIT, pending: NONE },
   voice: { catalog_accepted: OK, human_attestation: OK, not_cleared: WAIT, none: NONE },
-  "G4 final cut": { approved: OK, candidate_missing: NONE, candidate_invalid: BAD },
+  "G4 final cut": {
+    approved: OK, candidate_missing: NONE, candidate_invalid: BAD, final_review_rejected: BAD,
+    final_review_invalid: BAD,
+  },
 };
 
 /** A gate's state as the engine words it ("approved", "human_attestation (voice-clearance.json)",
@@ -77,6 +80,7 @@ export function gateStatePresentation(gate: string, state: string | null | undef
   const label = human(s);
   if (s.startsWith("not applicable")) return { label: s, tone: NA[0], icon: NA[1] };
   const head = s.split(" ")[0];
+  if (gate === "voice" && s === "not_cleared (rejected)") return { label, tone: BAD[0], icon: BAD[1] }; // refused rights
   const hit = GATE_VALUES[gate]?.[head];
   if (hit) return { label, tone: hit[0], icon: hit[1] };
   if (gate === "G4 final cut") return { label, tone: "warning", icon: UserCheck }; // a finding code that stops G4

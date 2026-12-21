@@ -461,7 +461,7 @@ async def production_video(
     try:
         media = await open_audio_owned(
             s.production.verify_slots,
-            partial(P.open_video, limit=s.settings.max_video_bytes),
+            partial(P.open_video, limit=s.production.max_video_bytes),
             root, mode, str(rec.get("path")), expected, s.production.stats,
         )  # fmt: skip
     except N.MediaError as exc:

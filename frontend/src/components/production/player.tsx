@@ -36,6 +36,29 @@ export function parseVtt(text: string): Cue[] {
   return cues;
 }
 
+/** An engine timestamp as milliseconds (more than 3 fractional digits trimmed), or NaN. */
+function instant(iso: string | null | undefined): number {
+  if (!iso) return Number.NaN;
+  return Date.parse(iso.replace(/(\.\d{3})\d+/, "$1"));
+}
+
+/**
+ * Whether the video and the captions file are one build's pair. The engine records no link
+ * between them, and never invalidates a later stage's record when an earlier one runs again
+ * (a CLI `resume --through captions`, or a stop between the two). So: both stages
+ * `completed`, and the composite started after the captions finished. A reused composite
+ * can make this withhold a valid pair; never the reverse.
+ */
+export function isPair(
+  composite: { status: string; started_at: string | null } | null,
+  captions: { status: string; finished_at: string | null } | null,
+): boolean {
+  if (composite?.status !== "completed" || captions?.status !== "completed") return false;
+  const start = instant(composite.started_at);
+  const done = instant(captions.finished_at);
+  return Number.isFinite(start) && Number.isFinite(done) && start >= done;
+}
+
 /**
  * The preview video, by its content hash, with its WebVTT captions and a text transcript of
  * the cues. No autoplay; the browser's own labelled controls. A file that no longer loads is
@@ -51,12 +74,12 @@ export function PreviewPlayer({
   onError: (url: string) => void;
 }) {
   const mode = view.modes.preview;
-  const status = (name: string) => mode.stages.find((st) => st.stage === name)?.status ?? null;
-  const compositeStatus = status("composite");
-  const captionsStatus = status("captions");
-  // The video and the captions are one pair only when the engine reports both stages
-  // completed; otherwise either file may be left from an earlier build.
-  const paired = compositeStatus === "completed" && captionsStatus === "completed";
+  const row = (name: string) => mode.stages.find((st) => st.stage === name) ?? null;
+  const composite = row("composite");
+  const captions = row("captions");
+  const compositeStatus = composite?.status ?? null;
+  const captionsStatus = captions?.status ?? null;
+  const paired = isPair(composite, captions);
   const video = mode.video?.intact ? mode.video : null;
   const vtt = paired && mode.captions?.files?.vtt?.intact ? mode.captions.files.vtt : null;
   const videoUrl = video ? productionVideoUrl(projectId, "preview", video.sha256) : null;
@@ -106,8 +129,9 @@ export function PreviewPlayer({
           </p>
           {!paired ? (
             <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              This video and the captions may come from different builds, so no captions are shown with it. Build the
-              preview again to bring both up to date.
+              The engine&apos;s records do not show this video and the captions as one build (both stages completed,
+              the video composed after the captions), so no captions are shown with it. Build the preview again to
+              bring both up to date.
             </p>
           ) : null}
           {failedUrl === videoUrl ? (

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { SidebarNav } from "@/components/sidebar-nav";
-import { parseVtt } from "@/components/production/player";
+import { isPair, parseVtt } from "@/components/production/player";
 import type { BuildPlan, ProductionStage, ProductionStudio } from "@/lib/api";
 import { gateStatePresentation } from "@/lib/production-status";
 import { mockFetch, renderWithQuery } from "@/test/utils";
@@ -38,7 +38,13 @@ function stage(name: string, status = "completed", over: Partial<ProductionStage
 function studio(over: Partial<ProductionStudio> = {}, built = true): ProductionStudio {
   const preview = built
     ? {
-        stages: ["narration", "render", "captions", "composite", "package"].map((n) => stage(n)),
+        // In order, as a build records them (engine timestamps carry microseconds).
+        stages: ["narration", "render", "captions", "composite", "package"].map((n, i) =>
+          stage(n, "completed", {
+            started_at: `2026-12-20T10:0${2 * i}:00.000001+00:00`,
+            finished_at: `2026-12-20T10:0${2 * i + 1}:00.654321+00:00`,
+          }),
+        ),
         voice: null,
         video: { path: "render/production/preview/preview.mp4", sha256: MP4, size: 2048, intact: true },
         captions: {
@@ -226,6 +232,8 @@ describe("review round 1", () => {
     expect(gateStatePresentation("G4 final cut", "approved by Nguyễn Văn A").tone).toBe("success");
     expect(gateStatePresentation("G4 final cut", "needs_final_review").tone).toBe("warning");
     expect(gateStatePresentation("G3 visuals", "something_new").tone).toBe("neutral");
+    expect(gateStatePresentation("voice", "not_cleared (rejected)").tone).toBe("danger");
+    expect(gateStatePresentation("G4 final cut", "final_review_rejected").tone).toBe("danger");
     expect(gateStatePresentation("voice", "catalog_accepted").label).toBe("catalog accepted");
   });
 
@@ -242,9 +250,30 @@ describe("review round 1", () => {
     setup({}, v);
     const video = await screen.findByLabelText("Preview video player");
     expect(video.querySelector("track")).toBeNull();
-    expect(screen.getByText(/may come from different builds/)).toBeInTheDocument();
+    expect(screen.getByText(/do not show this video and the captions as one build/)).toBeInTheDocument();
     expect(screen.getByText(/As the engine reports them: composite/)).toHaveTextContent("composite video Failed, captions Completed");
     expect(screen.queryByText("Transcript")).toBeNull();
+  });
+
+  it("withholds captions newer than the video (a CLI --through captions), both completed", async () => {
+    const v = studio();
+    v.modes.preview.stages = v.modes.preview.stages.map((s) =>
+      s.stage === "captions" ? { ...s, finished_at: "2026-12-20T11:00:00.123456+00:00" } : s,
+    );
+    setup({}, v);
+    const video = await screen.findByLabelText("Preview video player");
+    expect(video.querySelector("track")).toBeNull();
+    expect(screen.getByText(/do not show this video and the captions as one build/)).toBeInTheDocument();
+  });
+
+  it("pairs only completed stages whose times show one build", () => {
+    const c = (status: string, started_at: string | null) => ({ status, started_at });
+    const k = (status: string, finished_at: string | null) => ({ status, finished_at });
+    expect(isPair(c("completed", "2026-12-20T10:06:00.000001+00:00"), k("completed", "2026-12-20T10:05:00.654321+00:00"))).toBe(true);
+    expect(isPair(c("completed", "2026-12-20T10:04:00+00:00"), k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
+    expect(isPair(c("completed", null), k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
+    expect(isPair(c("stale", "2026-12-20T10:06:00+00:00"), k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
+    expect(isPair(null, k("completed", "2026-12-20T10:05:00+00:00"))).toBe(false);
   });
 
   it("says when the video could not be loaded", async () => {
