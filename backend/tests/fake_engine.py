@@ -292,7 +292,13 @@ def main() -> int:
             "voices",
             "narrate-preview",
             "voice-clearance",
+            "production-state",
+            "production-check",
+            "production-metrics",
+            "resume",
         ]
+        if mode == "no_production":  # an engine before P1 (D-127)
+            cmds = [c for c in cmds if not c.startswith("production-") and c != "resume"]
         if mode == "no_narration_n2":  # an engine before D-126
             cmds = [c for c in cmds if c not in ("narrate-preview", "voice-clearance")]
         if mode == "no_narration":  # an engine before D-125
@@ -309,6 +315,10 @@ def main() -> int:
 
         nroot = Path(o["project-root"]) if "project-root" in o else None
         return fake_narration.main(cmd, nroot, o, argv)
+    if cmd in ("production-state", "production-check", "production-metrics", "resume"):
+        import fake_production  # the fake's production commands (engine P1, D-127)
+
+        return fake_production.main(cmd, Path(o["project-root"]), o, argv)
     root = Path(o["project-root"])
     # Per-project override for browser tests: an idea containing "[slow]" drafts slowly.
     try:

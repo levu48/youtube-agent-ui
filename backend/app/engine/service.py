@@ -45,6 +45,10 @@ CAPABILITIES = [
     "voices",
     "narrate-preview",
     "voice-clearance",
+    "production-state",
+    "production-check",
+    "production-metrics",
+    "resume",
 ]
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
@@ -53,6 +57,10 @@ EDITING_COMMANDS = ("visuals-edit", "visuals-apply")
 NARRATION_COMMANDS = ("narration-state", "narration-settings", "voices")
 # Single-scene preview and voice clearance by command (D-126, M5 N2), offered only when present.
 PREVIEW_COMMAND, CLEARANCE_COMMAND = "narrate-preview", "voice-clearance"
+# The production CLI contract (engine P1, D-127): `production-state` is new in P1 (`resume`,
+# `production-check` and `production-metrics` existed before it without --json/--dry-run).
+PRODUCTION_COMMANDS = ("production-state", "production-check", "production-metrics", "resume")
+PRODUCTION_STATE_SCHEMA = "p1-production-state-1"
 _SUBCOMMANDS_TTL = 60.0
 _USAGE_GROUP = re.compile(r"\{([a-z0-9,-]+)\}")
 MAX_PATCH_BYTES = 1024 * 1024  # the engine's own limit for a draft-edit/research-edit patch
@@ -407,6 +415,56 @@ class EngineService:
         args = commands.visuals_apply_args(root, expect_revision=expect_revision, reviewer=reviewer)
         async with self._sem:
             return await self.cli.run(args, timeout=self.read_timeout * 2)
+
+    # ------------------------------------------------------------ production (M6, P1)
+
+    async def production_support(self) -> tuple[bool, str | None]:
+        """Whether the engine has the production CLI contract (P1, D-127)."""
+        have = await self.subcommands()
+        missing = [c for c in PRODUCTION_COMMANDS if have is not None and c not in have]
+        if missing:
+            return False, (
+                f"This engine has no {', '.join(missing)} (the production CLI contract, engine "
+                "P1, D-127). Update youtube-agent to the pinned ENGINE_REF."
+            )
+        return True, None
+
+    async def production_state(self, root: Path) -> dict[str, Any]:
+        """``production-state --json``: the engine's read-only production snapshot (P1)."""
+        data = await self._json(commands.production_state_args(root))
+        if (
+            not isinstance(data, dict)
+            or data.get("schema_version") != PRODUCTION_STATE_SCHEMA
+            or not commands.REVISION_RE.fullmatch(str(data.get("revision") or ""))
+            or not isinstance(data.get("modes"), dict)
+        ):
+            raise EngineReadError(
+                "engine_unsupported",
+                "This engine has no production-state snapshot (engine P1, D-127). Update "
+                "youtube-agent to the pinned ENGINE_REF.",
+            )
+        return data
+
+    async def production_check(self, root: Path, *, mode: str) -> dict[str, Any]:
+        """``production-check --mode M --json``: the QA report (exit 16 while it has
+        blockers, which is a report, not a failure)."""
+        data = await self._json(commands.production_check_args(root, mode=mode), (0, 16))
+        if not isinstance(data, dict) or data.get("mode") != mode:
+            raise EngineReadError("engine_bad_json", "The engine returned an unrecognised report.")
+        return data
+
+    async def production_metrics(self, root: Path, *, run_id: str | None) -> dict[str, Any]:
+        """``production-metrics [--run ID] --json``: recorded run metrics (read-only)."""
+        data = await self._json(commands.production_metrics_args(root, run_id=run_id))
+        if not isinstance(data, dict):
+            raise EngineReadError("engine_bad_json", "The engine returned unrecognised metrics.")
+        return data
+
+    async def resume_plan(self, args: list[str]) -> EngineResult:
+        """``resume --dry-run --json`` (argv from ``commands.resume_args``): what a build would
+        run, reuse or stop at, and why. Reads one snapshot; writes nothing, takes no lock."""
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
 
 
 class EngineReadError(RuntimeError):

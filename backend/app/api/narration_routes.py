@@ -488,8 +488,16 @@ async def scene_audio(
     return _serve(request, audio, sha256)
 
 
-def _serve(request: Request, audio: N.VerifiedAudio, sha256: str) -> Response:
-    """A verified WAV, whole or one range, streamed from its descriptor (owned from here)."""
+def _serve(
+    request: Request,
+    audio: N.VerifiedFile,
+    sha256: str,
+    *,
+    media_type: str = "audio/wav",
+    base_headers: dict[str, str] = _AUDIO_HEADERS,
+) -> Response:
+    """A verified file (a WAV here; a video or captions file for production), whole or one
+    range, streamed from its descriptor (owned from here)."""
     try:
         size = audio.size
         try:
@@ -501,11 +509,16 @@ def _serve(request: Request, audio: N.VerifiedAudio, sha256: str) -> Response:
                 headers={"Content-Range": f"bytes */{size}", "Cache-Control": "no-store"},
             )
         start, end = rng if rng is not None else (0, size - 1)
-        headers = {**_AUDIO_HEADERS, "ETag": f'"{sha256}"', "Content-Length": str(end - start + 1)}
+        headers = {**base_headers, "ETag": f'"{sha256}"', "Content-Length": str(end - start + 1)}
         if rng is not None:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
         return AudioResponse(
-            audio, start, end, status_code=206 if rng is not None else 200, headers=headers
+            audio,
+            start,
+            end,
+            status_code=206 if rng is not None else 200,
+            headers=headers,
+            media_type=media_type,
         )
     except BaseException:
         audio.close()
@@ -547,15 +560,18 @@ def _close_result(task: asyncio.Future) -> None:
 
 
 class AudioResponse(StreamingResponse):
-    """A verified scene WAV streamed from its descriptor; the response owns the descriptor and
+    """A verified media file (a scene WAV; for production a video or captions file) streamed
+    from its descriptor; the response owns the descriptor and
     closes it when the ASGI call ends, however it ends: completion, client disconnect, a
     failed send (``ClientDisconnect``), cancellation, or a response that never starts. (In
     Starlette 1.10 ``background`` runs only after a normal finish, and a suspended body
     generator's ``finally`` only when it is collected; neither is relied on.)"""
 
-    def __init__(self, audio: N.VerifiedAudio, start: int, end: int, **kw) -> None:
+    def __init__(
+        self, audio: N.VerifiedFile, start: int, end: int, *, media_type: str = "audio/wav", **kw
+    ) -> None:
         self.audio = audio
-        super().__init__(audio.chunks(start, end), media_type="audio/wav", **kw)
+        super().__init__(audio.chunks(start, end), media_type=media_type, **kw)
 
     async def __call__(self, scope, receive, send) -> None:
         try:

@@ -13,6 +13,7 @@ from app.engine.runner import EngineCLI
 from app.engine.service import EngineService
 from app.jobs import JobManager
 from app.narration import NarrationSnapshots
+from app.production import ProductionSnapshots
 from app.projects import ProjectService
 from app.visuals import Snapshots
 
@@ -29,6 +30,7 @@ class AppState:
     approvals: ApprovalChecks
     visuals: Snapshots
     narration: NarrationSnapshots
+    production: ProductionSnapshots
 
 
 def build_state(settings: Settings, csrf_token: str, cli: EngineCLI | None = None) -> AppState:
@@ -39,6 +41,7 @@ def build_state(settings: Settings, csrf_token: str, cli: EngineCLI | None = Non
     projects = ProjectService(settings, db, engine)
     visuals = Snapshots(engine)
     narration = NarrationSnapshots(engine, settings.voices_dir)
+    production = ProductionSnapshots(engine, max_video_bytes=settings.max_video_bytes)
     jobs = JobManager(
         db,
         cli,
@@ -48,6 +51,7 @@ def build_state(settings: Settings, csrf_token: str, cli: EngineCLI | None = Non
             engine.invalidate(pid),
             visuals.invalidate(pid),
             narration.invalidate(pid),
+            production.invalidate(pid),
             projects.touch(pid),
         ),
     )
@@ -62,6 +66,7 @@ def build_state(settings: Settings, csrf_token: str, cli: EngineCLI | None = Non
         ApprovalChecks(db),
         visuals,
         narration,
+        production,
     )
 
 
