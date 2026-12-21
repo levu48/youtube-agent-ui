@@ -964,12 +964,12 @@ export const api = {
 
 /** A mode's video, by the content hash of the file (never a path). */
 export function productionVideoUrl(projectId: string, mode: ProductionMode, sha256: string): string {
-  return `${BASE}/projects/${encodeURIComponent(projectId)}/production/video/${mode}?sha256=${sha256}`;
+  return `${BASE}/projects/${encodeURIComponent(projectId)}/production/video/${mode}?sha256=${encodeURIComponent(sha256)}`;
 }
 
 /** A mode's WebVTT captions, by the content hash of the file (never a path). */
 export function productionCaptionsUrl(projectId: string, mode: ProductionMode, sha256: string): string {
-  return `${BASE}/projects/${encodeURIComponent(projectId)}/production/captions/${mode}?sha256=${sha256}`;
+  return `${BASE}/projects/${encodeURIComponent(projectId)}/production/captions/${mode}?sha256=${encodeURIComponent(sha256)}`;
 }
 
 /** A single-scene preview's audio, by the content hash of its WAV (never a path). */

@@ -355,3 +355,104 @@ def test_a_symlinked_video_is_never_served(client, built, settings, tmp_path):
 def test_no_video_before_a_build(client, drafted):
     r = client.get(f"{API}/production/video/preview", params={"sha256": "0" * 64})
     assert r.status_code == 404
+
+
+# --------------------------------------------------------------------------- review round 1
+
+
+def test_a_terminated_build_is_interrupted_not_failed(client, drafted, fake_cli):
+    """R1 P2-1: resume turns SIGTERM (the backend stopping) into exit 143 ``terminated``."""
+    body = _body(client)
+    fake_cli.env["FAKE_MODE"] = "production_terminated"
+    job = _job(client, client.post(f"{API}/production/build", json=body), "interrupted")
+    assert job["error_code"] == "interrupted"
+
+
+def test_a_long_refusal_keeps_its_reason(client, drafted, fake_cli):
+    """R1 P3: an indented exit-16 refusal longer than the kept stdout tail."""
+    body = _body(client)
+    fake_cli.env["FAKE_MODE"] = "production_blocked_long"
+    job = _job(client, client.post(f"{API}/production/build", json=body), "failed")
+    assert job["error_code"] == "production_blocked"
+    assert job["message"].startswith("The engine found a blocker before building anything")
+
+
+def _rewrite(settings, rel: str, key: str, data: bytes) -> str:
+    """Replace a built file and make the fake engine report the new bytes as intact."""
+    root = _root(settings)
+    (root / rel).write_bytes(data)
+    sha = hashlib.sha256(data).hexdigest()
+    man_p = root / "render/production/manifest.json"
+    man = json.loads(man_p.read_text())
+    man["modes"]["preview"][key] = sha
+    man_p.write_text(json.dumps(man))
+    return sha
+
+
+def test_a_video_over_the_size_cap_is_never_served(client, built, settings, app):
+    vid = _view(client)["modes"]["preview"]["video"]["sha256"]
+    app.state.ctx.settings.max_video_bytes = 1024  # the fake's video is about 2 KB
+    r = client.get(f"{API}/production/video/preview", params={"sha256": vid})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "video_integrity"
+
+
+def test_a_video_without_an_ftyp_box_is_never_served(client, built, settings):
+    sha = _rewrite(settings, VIDEO, "video_sha256", b"\0" * 64 + b"not an mp4")
+    rec = _view(client)["modes"]["preview"]["video"]
+    assert rec["sha256"] == sha and rec["intact"] is True  # the engine judges it intact
+    r = client.get(f"{API}/production/video/preview", params={"sha256": sha})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "video_integrity"
+
+
+def test_captions_that_are_not_webvtt_are_never_served(client, built, settings):
+    sha = _rewrite(settings, VTT, "vtt_sha256", b"1\n00:00:00,000 --> 00:00:04,000\nSRT\n")
+    r = client.get(f"{API}/production/captions/preview", params={"sha256": sha})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "captions_integrity"
+
+
+@pytest.mark.parametrize("kind", ["video", "captions"])
+def test_media_is_hashed_once_then_read_by_range(tmp_path, monkeypatch, kind):
+    """A 3 MiB file: the first open hashes it in bounded chunks; later opens of the unchanged
+    file read only its head; a range reads only its bytes."""
+    from app import narration as N
+    from app import production as P
+
+    rel = P.VIDEO_PATHS["preview"] if kind == "video" else P.CAPTIONS_PATHS["preview"]
+    head = b"\0\0\0\x18ftypisom" if kind == "video" else b"WEBVTT\n\n"
+    data = head + bytes(range(256)) * (3 * 4096)
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_bytes(data)
+    sha = hashlib.sha256(data).hexdigest()
+    reads: list[int] = []
+    real = N.os.pread
+    monkeypatch.setattr(N.os, "pread", lambda fd, n, off: reads.append(n) or real(fd, n, off))
+    cache = N._StatCache()
+
+    def open_() -> N.VerifiedFile:
+        if kind == "video":
+            return P.open_video(tmp_path, "preview", rel, sha, cache, limit=len(data))
+        return P.open_captions(tmp_path, "preview", rel, sha, cache)
+
+    f = open_()
+    assert sum(reads) >= len(data) and max(reads) <= N.AUDIO_CHUNK
+    f.close()
+    reads.clear()
+    f = open_()
+    assert sum(reads) <= 12  # the head only
+    reads.clear()
+    got = b"".join(f.chunks(100, 199))
+    assert got == data[100:200] and sum(reads) == 100
+    if kind == "video":  # one byte over the cap
+        with pytest.raises(N.MediaError):
+            P.open_video(tmp_path, "preview", rel, sha, N._StatCache(), limit=len(data) - 1)
+    with pytest.raises(N.MediaError):  # a record naming any other path
+        P.open_captions(tmp_path, "preview", "render/other.vtt", sha, cache)
+
+
+def test_a_held_lease_is_shown_redacted_and_blocks_the_build(client, drafted, fake_cli):
+    body = _body(client)
+    fake_cli.env["FAKE_MODE"] = "production_busy"
+    v = _view(client)
+    assert v["run"]["command"] == "narrate" and isinstance(v["run"]["pid"], int)
+    r = client.post(f"{API}/production/build", json=body)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "engine_busy"

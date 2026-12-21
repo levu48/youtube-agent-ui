@@ -16,7 +16,9 @@ always blocked (G2, G3, G4), as on a fixture project.
 
 Modes (FAKE_MODE): ``production_slow`` (each scene takes 0.3 s), ``production_fail`` (render
 fails, exit 1 ``internal_error``), ``production_busy`` (another run holds the lease),
-``production_recovery`` (an interrupted publication is pending), ``production_state_fail``
+``production_recovery`` (an interrupted publication is pending), ``production_terminated``
+(resume exits 143, as on SIGTERM), ``production_blocked_long`` (an indented exit-16 refusal
+longer than the job's stdout tail), ``production_state_fail``
 (production-state exits 1), ``production_no_check`` (production-check exits 1). Every argv is
 appended to ``production-calls.jsonl``.
 """
@@ -174,10 +176,16 @@ def _srt(scenes: list[str]) -> str:
 # ---------------------------------------------------------------------- state
 
 
+def _settings_changed(root: Path, stage: str) -> bool:
+    """Whether a resume would narrate again (the engine's fingerprints, simplified). Like
+    the engine, ``production-state`` never judges this: the stage stays ``completed``."""
+    man = _load(root, MANIFEST) or {}
+    return stage == "narration" and man.get("settings_key") != _settings_key(root)
+
+
 def _stage_rows(root: Path, man: dict, mode: str) -> list[dict]:
     recs = ((man.get("modes") or {}).get(mode) or {}).get("stages") or {}
     rows: list[dict] = []
-    current = man.get("settings_key") == _settings_key(root)
     upstream_bad: str | None = None
     for name in MEDIA:
         rec = recs.get(name)
@@ -189,8 +197,6 @@ def _stage_rows(root: Path, man: dict, mode: str) -> list[dict]:
                 "stale",
                 f"the earlier {upstream_bad} stage is {recs[upstream_bad]['status']}",
             )
-        elif name == "narration" and status == "completed" and not current:
-            status, why = "stale", "the narration settings changed"
         intact = all(_sha(root / p) == h for p, h in (rec.get("outputs") or {}).items())
         if status == "completed" and not intact:
             status, why = "stale", "an output file was changed or removed"
@@ -350,18 +356,31 @@ def _preflight(root: Path, mode: str) -> list[dict]:
 def _plan(root: Path, mode: str, chapters: bool) -> int:
     state = _state(root)
     pre = _preflight(root, mode)
+    if _recovery():
+        pre = [{"severity": "blocker", "stage": "recovery", "code": "recovery_required",
+                "artifact": None, "detail": "an interrupted package publication is pending",
+                "next_action": "ytagent resume --project-root <project>"}]  # fmt: skip
     rows = {r["stage"]: r for r in state["modes"][mode]["stages"]}
-    stages = []
+    stages: list[dict] = []
     for name in MEDIA:
         r = rows.get(name)
+        upstream = any(x["action"] != "reuse" for x in stages)
         if pre:
             stages.append(
                 {"stage": name, "action": "not_reached", "reasons": ["a blocker stops it"]}
             )
-        elif r and r["status"] == "completed":
+        elif (
+            r and r["status"] == "completed" and not upstream and not _settings_changed(root, name)
+        ):
             stages.append({"stage": name, "action": "reuse", "reasons": ["inputs unchanged"]})
         elif name == "narration":
-            why = "never narrated in preview mode" if r is None else f"stage is {r['status']}"
+            why = (
+                "never narrated in preview mode"
+                if r is None
+                else (
+                    f"stage is {r['status']}" if r["status"] != "completed" else "the voice changed"
+                )
+            )
             stages.append({"stage": name, "action": "run", "reasons": [why]})
         else:
             stages.append({"stage": name, "action": "after_upstream",
@@ -387,6 +406,7 @@ class _Build:
         self.t0 = time.monotonic()
         self.reused: list[str] = []
         self.current: str | None = None
+        self.ran = False  # a stage ran in this build: every later one runs too
 
     def save(self) -> None:
         _write(self.root, MANIFEST, self.man)
@@ -395,11 +415,13 @@ class _Build:
         rows = {r["stage"]: r for r in _stage_rows(self.root, self.man, self.mode)}
         tag = f"{name} ({self.mode})"
         _log(f"stage {tag}: started")
-        if rows.get(name, {}).get("status") == "completed":
+        current = rows.get(name, {}).get("status") == "completed"
+        if current and not self.ran and not _settings_changed(self.root, name):
             self.reused.append(name)
             _log(f"stage {tag}: completed (reused)")
             return
         self.current = name
+        self.ran = True
         rec = {"status": "running", "started_at": _now(), "attempts": 1, "outputs": {}}
         self.recs[name] = rec
         outputs = fn(tag)
@@ -529,11 +551,26 @@ def _resume(root: Path, o: dict, argv: list[str]) -> int:
         return _error("invalid_input", 2, "--through package and --mode preview|release")
     if "--json" not in argv:
         return _error("invalid_input", 2, "the fake supports --json only")
+    chapters = "--chapters" in argv
+    if "--dry-run" in argv:  # as the engine: no lock, so a held lease or recovery is planned
+        want = o.get("expect-revision")
+        if want is not None and want != _revision(root):
+            return _error("revision_mismatch", 9, "the production state changed",
+                          current_revision=_revision(root))  # fmt: skip
+        return _plan(root, mode, chapters)
     if (r := _refusal(root, o)) is not None:
         return r
-    chapters = "--chapters" in argv
-    if "--dry-run" in argv:
-        return _plan(root, mode, chapters)
+    fake = os.environ.get("FAKE_MODE")
+    if fake == "production_terminated":  # the backend stopping: resume's SIGTERM handler
+        return _error("terminated", 143, "terminated; run resume again to continue")
+    if fake == "production_blocked_long":  # a refusal longer than the kept stdout tail
+        many = [{"severity": "blocker", "stage": "visuals", "code": "visuals_selection_needed",
+                 "artifact": None, "detail": f"scene {i}", "next_action": None}
+                for i in range(120)]  # fmt: skip
+        err = {"code": "production_blocked", "exit_code": 16, "message": "blocked",
+               "details": {"findings": many}}  # fmt: skip
+        print(json.dumps({"ok": False, "error": err}, indent=2))
+        return 16
     pre = _preflight(root, mode)
     if pre:
         return _error("production_blocked", 16, f"{pre[0]['stage']}: {pre[0]['detail']}",

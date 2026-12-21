@@ -99,7 +99,7 @@ export function GatesPanel({ view, projectHref }: { view: ProductionStudio; proj
                   name
                 )}
               </span>
-              <StatusBadge presentation={gateStatePresentation(state)} prefix={name} />
+              <StatusBadge presentation={gateStatePresentation(name, state)} prefix={name} />
             </li>
           );
         })}
@@ -324,7 +324,9 @@ export function MetricsPanel({ projectId, revision }: { projectId: string; revis
             <dt className="text-muted-foreground">Network and cost</dt>
             <dd>
               {prov
-                ? `${prov.network_requests} network request(s), ${prov.paid_calls} paid call(s), estimated $${(prov.estimated_usd ?? 0).toFixed(2)}`
+                ? `${prov.network_requests} network request(s), ${prov.paid_calls} paid call(s), estimated cost ${
+                    typeof prov.estimated_usd === "number" ? `$${prov.estimated_usd.toFixed(2)}` : "unknown"
+                  }`
                 : "—"}
             </dd>
           </dl>

@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   CircleDashed,
   CircleDot,
-  Clock,
   Lock,
   Minus,
   RefreshCw,
@@ -50,17 +49,38 @@ export function productionStagePresentation(status: string): Presentation {
   return PRODUCTION_STAGE[status] ?? { label: human(status), tone: "neutral", icon: CircleDot };
 }
 
-/** A gate's state as the engine words it ("approved", "needs_review", "not_cleared (…)", …). */
-export function gateStatePresentation(state: string | null | undefined): Presentation {
+type Tone = Presentation["tone"];
+const OK: [Tone, Presentation["icon"]] = ["success", CheckCircle2];
+const WAIT: [Tone, Presentation["icon"]] = ["warning", UserCheck];
+const NONE: [Tone, Presentation["icon"]] = ["neutral", CircleDashed];
+const BAD: [Tone, Presentation["icon"]] = ["danger", XCircle];
+const NA: [Tone, Presentation["icon"]] = ["neutral", Minus];
+
+/** Every gate value the engine reports at `bf795b5` (`gates.py`, `orchestrator.gate_map`),
+ * by gate. The label is the engine's own word; only the tone and icon are chosen here. */
+const GATE_VALUES: Record<string, Record<string, [Tone, Presentation["icon"]]>> = {
+  "G1 editorial": {
+    approved: OK, stale_after_apply: WAIT, not_approved: WAIT, stale: WAIT, missing: NONE,
+    invalid: BAD, recovery_required: BAD,
+  },
+  "G2 research": { approved: OK, approved_not_applied: WAIT, needs_review: WAIT, pending: NONE, recovery_required: BAD },
+  "G3 visuals": { ready: OK, needs_review: WAIT, pending: NONE },
+  voice: { catalog_accepted: OK, human_attestation: OK, not_cleared: WAIT, none: NONE },
+  "G4 final cut": { approved: OK, candidate_missing: NONE, candidate_invalid: BAD },
+};
+
+/** A gate's state as the engine words it ("approved", "human_attestation (voice-clearance.json)",
+ * "approved by <name>", a finding code, …). The value's first word selects the tone; an
+ * unlisted value is shown neutrally, never as cleared or as waiting. */
+export function gateStatePresentation(gate: string, state: string | null | undefined): Presentation {
   const s = (state ?? "unknown").trim();
+  const label = human(s);
+  if (s.startsWith("not applicable")) return { label: s, tone: NA[0], icon: NA[1] };
   const head = s.split(" ")[0];
-  if (head === "approved" || head === "cleared") return { label: human(s), tone: "success", icon: CheckCircle2 };
-  if (s.startsWith("not applicable")) return { label: s, tone: "neutral", icon: Minus };
-  if (head === "needs_review" || head === "stale_after_apply")
-    return { label: human(s), tone: "warning", icon: UserCheck };
-  if (head === "rejected" || head === "revoked") return { label: human(s), tone: "danger", icon: XCircle };
-  if (head === "pending" || head === "none") return { label: human(s), tone: "neutral", icon: CircleDashed };
-  return { label: human(s), tone: "warning", icon: Clock };
+  const hit = GATE_VALUES[gate]?.[head];
+  if (hit) return { label, tone: hit[0], icon: hit[1] };
+  if (gate === "G4 final cut") return { label, tone: "warning", icon: UserCheck }; // a finding code that stops G4
+  return { label, tone: "neutral", icon: CircleDot };
 }
 
 /** Where each gate is changed (the studio that owns it). */

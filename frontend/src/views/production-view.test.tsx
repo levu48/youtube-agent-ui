@@ -1,10 +1,11 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { SidebarNav } from "@/components/sidebar-nav";
 import { parseVtt } from "@/components/production/player";
 import type { BuildPlan, ProductionStage, ProductionStudio } from "@/lib/api";
+import { gateStatePresentation } from "@/lib/production-status";
 import { mockFetch, renderWithQuery } from "@/test/utils";
 import { ProductionView, buildBlockReason } from "@/views/production-view";
 
@@ -212,7 +213,63 @@ describe("production studio", () => {
   });
 });
 
+describe("review round 1", () => {
+  it("shows every engine gate value with its own tone, never a cleared voice as waiting", () => {
+    expect(gateStatePresentation("voice", "catalog_accepted").tone).toBe("success");
+    expect(gateStatePresentation("voice", "human_attestation (voice-clearance.json)").tone).toBe("success");
+    expect(gateStatePresentation("voice", "not_cleared (manual_review)").tone).toBe("warning");
+    expect(gateStatePresentation("G3 visuals", "ready").tone).toBe("success");
+    expect(gateStatePresentation("G1 editorial", "missing").tone).toBe("neutral");
+    expect(gateStatePresentation("G1 editorial", "invalid").tone).toBe("danger");
+    expect(gateStatePresentation("G1 editorial", "stale").tone).toBe("warning");
+    expect(gateStatePresentation("G2 research", "approved_not_applied").tone).toBe("warning");
+    expect(gateStatePresentation("G4 final cut", "approved by Nguyễn Văn A").tone).toBe("success");
+    expect(gateStatePresentation("G4 final cut", "needs_final_review").tone).toBe("warning");
+    expect(gateStatePresentation("G3 visuals", "something_new").tone).toBe("neutral");
+    expect(gateStatePresentation("voice", "catalog_accepted").label).toBe("catalog accepted");
+  });
+
+  it("says the cost is unknown when the engine has no estimate", async () => {
+    const m = structuredClone(METRICS) as unknown as { latest: { providers: { estimated_usd: number | null } } };
+    m.latest.providers.estimated_usd = null;
+    setup({ "GET /projects/p1/production/metrics": () => ({ json: m }) });
+    expect(await screen.findByText(/estimated cost unknown/)).toBeInTheDocument();
+  });
+
+  it("never pairs a video with captions from another build", async () => {
+    const v = studio();
+    v.modes.preview.stages = v.modes.preview.stages.map((s) => (s.stage === "composite" ? { ...s, status: "failed" } : s));
+    setup({}, v);
+    const video = await screen.findByLabelText("Preview video player");
+    expect(video.querySelector("track")).toBeNull();
+    expect(screen.getByText(/may come from different builds/)).toBeInTheDocument();
+    expect(screen.getByText(/As the engine reports them: composite/)).toHaveTextContent("composite video Failed, captions Completed");
+    expect(screen.queryByText("Transcript")).toBeNull();
+  });
+
+  it("says when the video could not be loaded", async () => {
+    setup();
+    const video = await screen.findByLabelText("Preview video player");
+    fireEvent.error(video);
+    expect(await screen.findByText(/The video could not be loaded/)).toHaveAttribute("role", "alert");
+  });
+
+  it("does not offer a build on any preflight finding, as the backend refuses it", async () => {
+    const plan = { ...PLAN, preflight: [{ severity: "info", stage: "draft", code: "something", detail: "a finding",
+      next_action: null }] };
+    const { user } = setup({ "POST /projects/p1/production/plan": () => ({ json: plan }) });
+    await user.click(await screen.findByRole("button", { name: /Build preview…/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("a finding")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Build preview" })).toBeDisabled();
+  });
+});
+
 describe("captions transcript", () => {
+  it("decodes the basic entities as text", () => {
+    expect(parseVtt("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nA &amp; B &lt;i&gt;\n")[0].text).toBe("A & B <i>");
+  });
+
   it("reads cues as text, without markup", () => {
     const cues = parseVtt("\uFEFFWEBVTT\n\n1\n00:00:00.000 --> 00:00:04.000\nXin <b>chào</b>\n\n00:00:04.000 --> 00:00:08.500 align:start\nDòng hai\n");
     expect(cues).toEqual([

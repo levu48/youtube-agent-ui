@@ -77,6 +77,9 @@ async def _snapshot(s: AppState, row: ProjectRow, root, *, fresh: bool) -> dict:
 def _view(s: AppState, row: ProjectRow, snap: dict) -> dict:
     active = s.jobs.active_for(row.id)
     out = {k: v for k, v in snap.items() if k != "ok"}
+    if isinstance(out.get("run"), dict):
+        run = out["run"]
+        out["run"] = {**run, "command": redact(str(run.get("command") or ""))[:40] or None}
     out["active_job_id"] = active.id if active else None
     out["fixture_allowed"] = s.settings.allow_fixture_provider
     out["render"] = {
@@ -163,7 +166,7 @@ def _busy_error(run: object) -> ApiError:
         409,
         "engine_busy",
         "Another engine run is using this project"
-        + (f" ({str(command)[:40]})" if command else "")
+        + (f" ({redact(str(command))[:40]})" if command else "")
         + ". Nothing was started; try again when it has finished.",
     )
 
@@ -315,7 +318,15 @@ def _plan_out(data: dict) -> dict:
             if voice
             else None
         ),
-        "run": {k: run.get(k) for k in ("command", "pid", "started_at")} if run else None,
+        "run": (
+            {
+                "command": redact(str(run.get("command") or ""))[:40] or None,
+                "pid": run.get("pid") if isinstance(run.get("pid"), int) else None,
+                "started_at": str(run["started_at"])[:40] if run.get("started_at") else None,
+            }
+            if run
+            else None
+        ),  # fmt: skip
     }
 
 

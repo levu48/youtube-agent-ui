@@ -43,6 +43,7 @@ export function ProductionView() {
   const view = useQuery({ queryKey: qk.production(projectId), queryFn: () => api.production(projectId) });
   const [jobId, setJobId] = useState<string | null>(null);
   const [planning, setPlanning] = useState(false);
+  const [chapters, setChapters] = useState(false);
   const failed = useRef(new Set<string>());
   const v = view.data;
   // As in the narration studio: the backend's active job first, else the one started here,
@@ -133,6 +134,8 @@ export function ProductionView() {
             open={planning}
             onClose={() => setPlanning(false)}
             onStarted={onStarted}
+            chapters={chapters}
+            onChapters={setChapters}
           />
         </div>
       ) : null}

@@ -2,7 +2,6 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clapperboard } from "lucide-react";
-import { useState } from "react";
 
 import { Findings } from "@/components/production/panels";
 import { Button } from "@/components/ui/button";
@@ -25,15 +24,19 @@ export function BuildPreviewDialog({
   open,
   onClose,
   onStarted,
+  chapters,
+  onChapters,
 }: {
   view: ProductionStudio;
   projectId: string;
   open: boolean;
   onClose: () => void;
   onStarted: (jobId: string) => void;
+  /** Kept by the page, so a remount on a new revision keeps the reviewer's choice. */
+  chapters: boolean;
+  onChapters: (on: boolean) => void;
 }) {
   const qc = useQueryClient();
-  const [chapters, setChapters] = useState(false);
   const body = { mode: "preview" as const, expected_revision: view.revision, chapters };
   const plan = useQuery({
     queryKey: [...qk.production(projectId), "plan", view.revision, chapters],
@@ -56,7 +59,8 @@ export function BuildPreviewDialog({
   });
   // Only a plan whose latest request succeeded may be confirmed.
   const p = plan.isError ? undefined : plan.data;
-  const blocked = Boolean(p && (p.stops_at || p.preflight.some((f) => f.severity === "blocker") || p.fixture_refused));
+  // As the backend: any preflight finding refuses the build, whatever its severity.
+  const blocked = Boolean(p && (p.stops_at || p.preflight.length > 0 || p.fixture_refused));
   const err = (plan.error ?? start.error) as Error | null;
   return (
     <Dialog open={open} onOpenChange={(o) => (!o ? onClose() : undefined)}>
@@ -73,7 +77,7 @@ export function BuildPreviewDialog({
             type="checkbox"
             className="size-4"
             checked={chapters}
-            onChange={(e) => setChapters(e.target.checked)}
+            onChange={(e) => onChapters(e.target.checked)}
             disabled={start.isPending}
           />
           Add chapter markers (one per scene)

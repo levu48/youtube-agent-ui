@@ -390,7 +390,7 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - `ba810bf`, the merge of `youtube-agent` PR #21 (D-127, UI M6 prerequisite P1), approved by an independent reviewer after seven review rounds. Its tree is identical to the PR head `7ee33a7`.
 - `bf795b5`, the merge of PR #22 (D-128, `ytagent pronunciations`), merged after #21.
 
-This is the minimum engine for M6 UI-A. The UI does not call anything P1 or D-128 added yet; the M6 production studio (UI-A) will. The production commands P1 adds are specified in `docs/milestones/milestone-6.md`.
+This is the minimum engine for M6 UI-A. When the pin was bumped (#34) the UI called nothing P1 added; the M6 production studio (UI-A, PR #35) calls it as described under "Facts UI-A relies on" below. The production commands P1 adds are specified in `docs/milestones/milestone-6.md`. D-128 (`pronunciations`) is not called.
 
 **Nothing the UI calls today changed behaviour on a project the engine wrote.** Visible differences:
 - **The run lease names its holder.** `narrate`, `narration-settings` and `voice-clearance set`/`revoke` take the lease as before. While it is held, the engine also writes `render/production/run.json` (`p1-run-1`: the command, its process id and start time), so a read-only command can report a run in progress. It is an engine file; the UI does not write it. A busy lease is still `concurrency` (exit 9).
@@ -401,6 +401,17 @@ This is the minimum engine for M6 UI-A. The UI does not call anything P1 or D-12
 
 ### Verified at `bf795b5` (2026-12-20)
 - **Real-engine script:** `scripts/test-real-engine.sh` (a fresh clone of the local engine at the pin), with the existing UI tests unchanged: integration 13 passed (0 skipped); Playwright E2E 20 passed, 1 skipped (the allowed slow-job cancel test).
+
+### Facts UI-A relies on (M6, PR #35)
+- **Commands:** `production-state --json`, `production-check --mode M --json`, `production-metrics [--run ID] --json`, and `resume --project-root P --through package --mode preview --expect-revision R --json --render-workers N [--max-work-disk-gb G] [--chapters] [--voices-dir D] [--dry-run]`. Capability detection requires all four in `ytagent --help`; `production-state` must carry `schema_version: "p1-production-state-1"`, a 64-hex `revision` and `modes`.
+- **The dry run takes no lock.** While another command holds the lease it still returns a plan, with `run` set; a pending publication gives `stops_at: "recovery"` with a blocker finding. The backend refuses both before building, from a fresh `production-state`.
+- **Gate values** (`modes.*.gates`), as `gates.py` and `orchestrator.gate_map` word them: G1 `missing | invalid | not_approved | approved | stale_after_apply | stale | recovery_required`; G2 `pending | needs_review | approved_not_applied | approved | recovery_required`; G3 `pending | needs_review | ready`; voice `none | catalog_accepted | human_attestation (voice-clearance.json) | not_cleared (<rights>)`; G4 `not applicable (preview)`, `approved by <name>`, or the code of the finding that stops it (`candidate_missing`, `candidate_invalid`, `needs_final_review`, …).
+- **`production-state` does not judge inputs.** A stage stays `completed` after, for example, a narration settings change; only `resume` (and its dry run) decides that it runs again. The studio shows the state as reported and the dry run's actions and reasons.
+- **Stage rows** are listed only for stages with records; once any media stage ran, all five appear. After SIGINT the running stage is `interrupted` (`error_code: "KeyboardInterrupt"`), later ones `stale` with `why`, and `last_failure` reads "<stage>: interrupted".
+- **Error codes on `resume --json`:** `invalid_input` (2), `revision_mismatch`, `recovery_required`, `settings_changed` and `concurrency` (9), `production_blocked` (16, `details.findings`), `interrupted` (130, SIGINT), `terminated` (143, SIGTERM), `internal_error` (1), and `ffmpeg_missing`, `provider_unavailable`, `voice_not_installed`, `g1_not_current`. Exit 16 from `resume` is always `production_blocked`; the JSON is indented, so a long refusal can exceed the job's kept stdout tail, and the backend then infers the code from the exit status.
+- **Media paths:** the preview video is `render/production/preview/preview.mp4` and its WebVTT captions `render/production/preview/captions.vtt`; both are served only at these paths, by hash. The package's `output/preview.mp4` is a copy and is not served.
+- **Pairing:** a video and captions are one build's pair only when the engine reports both `composite` and `captions` `completed`; a failed composite after successful captions leaves the old, intact video with new captions.
+- **Real-engine tests at `bf795b5`** (PR #35): integration 14 passed, including the production preview test with a stop; Playwright E2E 21 passed, 1 skipped (the allowed one).
 
 ## Milestone 5: narration N2 (engine D-126), verified at `9adbd1d` (2026-12-04)
 

@@ -129,11 +129,12 @@ def _build_success(stdout: list[str], fallback: str) -> tuple[str, str | None, s
     media = [k for k in MEDIA_STAGES if k in stages]  # the build's own stages, not the gates
     reused = [k for k in media if k in reused_all]
     ran = [k for k in media if k not in reused_all]
+    status, stopped = doc.get("status"), doc.get("stopped_at")
+    if status != "completed" or stopped:
+        where = f" at {str(stopped)[:40]}" if stopped else ""
+        return f"Build ended{where} (engine status: {str(status)[:40]})", None, None
     if doc.get("already_current"):
         return f"Preview already current ({len(reused)} stage(s) reused)", None, None
-    stopped = doc.get("stopped_at")
-    if stopped and stopped != doc.get("through"):
-        return f"Build stopped at {str(stopped)[:40]}", None, None
     return f"Preview built: {len(ran)} stage(s) run, {len(reused)} reused", None, None
 
 
@@ -267,7 +268,9 @@ class JobManager:
         commands.assert_allowlisted(args)
         if project_id in self._reserved:
             raise ApiError(
-                409, "project_busy", "This project is being approved. Try again in a moment."
+                409,
+                "project_busy",
+                "Another action on this project is in progress. Try again in a moment.",
             )
         job_id = str(uuid.uuid4())
         now = utcnow()
@@ -552,7 +555,7 @@ class JobManager:
             status, message, err, code = "cancelled", "Cancelled by user", None, "cancelled"
         elif cls.expected_gate and row["job_type"] not in GATE_IS_FAILURE:
             status, message, err, code = "succeeded", cls.summary, engine_msg, cls.code
-        elif rc == 130 or rc < 0:
+        elif rc in (130, 143) or rc < 0:  # 143: resume's SIGTERM handler (engine P1)
             status = "interrupted"
             message = "The engine process was interrupted"
             if self._stopping:
@@ -561,6 +564,10 @@ class JobManager:
         else:
             status, message, err, code = "failed", cls.summary, engine_msg, cls.code
             jcode = _json_error_code(stdout_tail)
+            if jcode is None and rc == 16 and row["job_type"] in GATE_IS_FAILURE:
+                # A long refusal (``--json`` is indented) can lose its first line from the
+                # kept stdout tail; exit 16 from resume is always production_blocked (P1).
+                jcode = "production_blocked"
             if jcode in ENGINE_JSON_ERRORS:
                 message, code = ENGINE_JSON_ERRORS[jcode], jcode
         self._finish(job_id, status, rc, message, err, code)

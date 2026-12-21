@@ -5,8 +5,8 @@ The engine is authoritative. This module never writes a project file. It keeps t
 ``production-state`` result per project and, before that result authorises a media read,
 checks again:
 
-- every media file the snapshot reports with a SHA-256 and judges intact (the mode's video,
-  its captions files, the package outputs), by that SHA-256 (through the stat cache, so an
+- every media file the snapshot reports with a SHA-256 and judges intact (the mode's video
+  and its captions files), by that SHA-256 (through the stat cache, so an
   unchanged file is hashed once);
 - the records the engine's verdicts come from (``state.json``, the package manifest, the
   package journal, the run record, the candidate manifest, the final review, the narration
@@ -80,9 +80,8 @@ def hashed_files(data: dict[str, Any]) -> dict[str, str]:
         caps = mode.get("captions") if isinstance(mode.get("captions"), dict) else {}
         for rec in (caps.get("files") or {}).values():
             out.update(_files(rec))
-    pkg = data.get("package") if isinstance(data.get("package"), dict) else {}
-    for rec in (pkg.get("outputs") or {}).values():
-        out.update(_files(rec))
+    # Not the package outputs: nothing is served from them, and output/ holds a full copy of
+    # the video (hashing it would double the cost of every first media read).
     return out
 
 
@@ -113,9 +112,14 @@ class ProductionSnapshots:
 
     async def _run(self, project_id: str, root: Path) -> dict[str, Any]:
         self.runs += 1
+        ids = lambda: {r: N._identity(root, r) for r in ANCHORS}  # noqa: E731
+        before = await asyncio.to_thread(ids)
         data = await self.engine.production_state(root)
-        identities = await asyncio.to_thread(lambda: {r: N._identity(root, r) for r in ANCHORS})
-        self._entries[project_id] = _Entry(root, data, identities)
+        after = await asyncio.to_thread(ids)
+        if before == after:
+            self._entries[project_id] = _Entry(root, data, after)
+        else:  # a record changed while the engine read: use the result, never keep it
+            self._entries.pop(project_id, None)
         return data
 
     async def fresh(self, project_id: str, root: Path) -> dict[str, Any]:
