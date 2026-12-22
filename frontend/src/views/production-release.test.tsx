@@ -473,6 +473,33 @@ describe("release and the final review (G4)", () => {
     expect(button(/Publish final package/)).toBeEnabled();
   });
 
+  it("a first decision pending, with no review file yet: only the pending decision is shown", async () => {
+    const v = studio("final_review_pending", {
+      effective_decision: { decision: "approve", candidate_manifest_sha256: CAND, pending: true },
+    });
+    v.final_review!.review = null;
+    v.final_review!.history = { ...v.final_review!.history!, entries: [entry(1, "approve")], pending: "fr-00001" };
+    setup(v);
+    await release();
+    const current = screen.getByText("Current decision (pending):").closest("div")!;
+    expect(within(current).getByText("Approved")).toBeInTheDocument();
+    expect(screen.queryByText(/Review file \(not the current decision\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Current decision:")).not.toBeInTheDocument();
+    expect(button(/Publish final package/)).toBeEnabled();
+  });
+
+  it("the Publish dialog states the current candidate's chapters only for a valid candidate", async () => {
+    const v = studio("approved", { effective_decision: { decision: "approve", candidate_manifest_sha256: "0".repeat(64), pending: false } });
+    v.final_review!.status = "final_review_stale";
+    v.candidate = { manifest: "render/production/release/candidate-manifest.json", manifest_sha256: CAND, problem: "the candidate manifest is not valid" };
+    const { user } = setup(v, { "POST /projects/p1/production/plan": () => ({ json: plan({ publish: true }) }) });
+    await release();
+    await user.click(button(/Publish final package/));
+    const dialog = await screen.findByRole("dialog", { name: "Publish the final package" });
+    expect(within(dialog).getByText(/The recorded approval is for an earlier candidate/)).toBeInTheDocument();
+    expect(dialog.textContent).not.toMatch(/was built (with|without) chapter markers/);
+  });
+
   it("a pending rejection over an approval is the current decision: Publish refused", async () => {
     const w = studio("final_review_pending", {
       effective_decision: { decision: "reject", candidate_manifest_sha256: CAND, pending: true },
@@ -500,7 +527,7 @@ describe("release and the final review (G4)", () => {
     await user.click(button(/Publish final package/));
     const dialog = await screen.findByRole("dialog", { name: "Publish the final package" });
     expect(within(dialog).getByText(/The recorded approval is for an earlier candidate/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/was built without chapter markers/)).toBeInTheDocument();
+    expect(dialog.textContent).toMatch(/was built without chapter markers/);
     const box = within(dialog).getByRole("checkbox", { name: /Add chapter markers/ });
     await user.click(box);
     const go = within(dialog).getByRole("button", { name: /^Publish final package$/ });

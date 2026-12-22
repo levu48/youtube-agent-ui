@@ -130,10 +130,12 @@ export function BuildDialog({
               ), not the current one. Choose the chapter-markers setting that candidate was built with: the engine publishes
               only if the rebuild is the approved candidate; otherwise it stops for a new review and nothing is published.
             </p>
-            <p>
-              The current candidate (<code>{shortHash(candidate?.manifest_sha256)}</code>) was built{" "}
-              {candidate?.files?.[CANDIDATE_CHAPTERS] ? "with" : "without"} chapter markers.
-            </p>
+            {candidate && !candidate.problem && candidate.files ? (
+              <p>
+                The current candidate (<code>{shortHash(candidate.manifest_sha256)}</code>) was built{" "}
+                {candidate.files[CANDIDATE_CHAPTERS] ? "with" : "without"} chapter markers.
+              </p>
+            ) : null}
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"

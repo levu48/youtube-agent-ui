@@ -670,3 +670,21 @@ def test_a_damaged_history_reports_no_pending_decision(client, candidate, fake_c
     v = _view(client)
     assert v["final_review"]["history"]["pending"] is None
     assert v["effective_decision"]["decision"] == "reject"
+
+
+def test_dropping_chapters_from_an_approved_candidate_builds_a_new_candidate(client, candidate):
+    """The allowed exception: G4 approves the current candidate, built with chapters; a
+    candidate build without chapters makes another candidate. As the engine at P2 (exit 9 only
+    after G4 passes), the run stops for G4: built and waiting, the approval stale."""
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, chapters=True)))
+    assert job["error_code"] == "awaiting_final_review"
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    with_chapters = _view(client)["candidate"]
+    assert "render/production/release/chapters.txt" in with_chapters["files"]
+    plan = client.post(f"{API}/production/plan", json=_release(client)).json()
+    assert plan["would_publish"] is False
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client)))
+    assert job["status"] == "succeeded" and job["error_code"] == "awaiting_final_review", job
+    v = _view(client)
+    assert v["candidate"]["manifest_sha256"] != with_chapters["manifest_sha256"]
+    assert v["final_review"]["status"] == "final_review_stale"
