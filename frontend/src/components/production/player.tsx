@@ -67,13 +67,13 @@ export function isPair(render: StageTimes | null, captions: StageTimes | null, c
 
 /**
  * What a build would do about captions withheld by `isPair`, from the stage records. The
- * engine's dry run cannot say it: `would_rebuild` counts only narration, render and captions,
- * and shows the composite as `checked_at_run_time` even when its key (which includes the
+ * engine's dry run cannot say it: `would_rebuild` is set only when a stage is known to run,
+ * and an intact composite is `checked_at_run_time` even when its key (which includes the
  * render's outputs) makes the run rebuild it.
  */
 export function unpairedAdvice(render: StageTimes | null, captions: StageTimes | null, composite: StageTimes | null): string {
   const limit =
-    " If the build reuses every stage and the captions are still withheld, the records cannot show the pair (a known limit: the render re-ran with identical bytes, or was reused after an interrupted run); they stay withheld until an input changes.";
+    " If a build has run, its log shows every stage reused and the captions are still withheld, the records cannot show the pair (a known limit: the render re-ran with identical bytes, or was reused after an interrupted run); they stay withheld until an input changes.";
   if ([render, captions, composite].some((s) => s?.status !== "completed"))
     return "Build preview… shows which of these stages the engine would run.";
   const rendered = instant(render!.finished_at);
@@ -87,7 +87,7 @@ export function unpairedAdvice(render: StageTimes | null, captions: StageTimes |
     );
   if (capOld)
     parts.push(
-      "The captions were made before the current render finished. Building the preview again normally re-runs them: the engine's plan shows the captions stage to run.",
+      "The captions were made before the current render finished. Building the preview again normally re-runs them: the engine's plan shows the captions stage to run, or to be decided after an earlier stage runs.",
     );
   return parts.join(" ") + limit;
 }

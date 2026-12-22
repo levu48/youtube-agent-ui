@@ -106,7 +106,9 @@ export function BuildPreviewDialog({
               </p>
             ) : (
               <p className="text-sm" aria-live="polite">
-                {p.would_rebuild ? "Some stages would run." : "Everything is current: the build would reuse every stage."}
+                {p.would_rebuild
+                  ? "Some stages would run."
+                  : "No stage is known to need a rebuild; the composite video and the package are checked when the build runs (an unchanged one is reused)."}
               </p>
             )}
             <Findings items={p.preflight} label="Preflight findings" />

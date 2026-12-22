@@ -365,34 +365,49 @@ def _plan(root: Path, mode: str, chapters: bool) -> int:
                 "next_action": "ytagent resume --project-root <project>"}]  # fmt: skip
     rows = {r["stage"]: r for r in state["modes"][mode]["stages"]}
     stages: list[dict] = []
+    # As the engine at bf795b5 (`_plan_resume`): a blocker stops the plan (narration is
+    # `blocked` only when the stop is narration itself; this fake has no narration blocker);
+    # narration, render and captions are `reuse`, `run` (the first one needing work) or
+    # `after_upstream`; composite is `run` when it has no intact video and otherwise
+    # `checked_at_run_time`, and package is always `checked_at_run_time` unless upstream runs.
+    upstream: str | None = None
     for name in MEDIA:
         r = rows.get(name)
-        upstream = any(x["action"] != "reuse" for x in stages)
+        current = r is not None and r["status"] == "completed"
         if pre:
-            stages.append(
-                {"stage": name, "action": "not_reached", "reasons": ["a blocker stops it"]}
-            )
-        elif (
-            r and r["status"] == "completed" and not upstream and not _settings_changed(root, name)
-        ):
-            stages.append({"stage": name, "action": "reuse", "reasons": ["inputs unchanged"]})
-        elif name == "narration":
+            stages.append({"stage": name, "action": "not_reached", "reasons": []})
+        elif upstream:
+            stages.append({"stage": name, "action": "after_upstream",
+                           "reasons": [f"decided after {upstream} runs"]})  # fmt: skip
+        elif name == "composite":
+            if current:
+                why = "the overlay plan is rebuilt and compared; an unchanged video is reused"
+                stages.append({"stage": name, "action": "checked_at_run_time", "reasons": [why]})
+            else:
+                stages.append({"stage": name, "action": "run",
+                               "reasons": [f"no intact composited {mode} video"]})  # fmt: skip
+                upstream = name
+        elif name == "package":
+            why = "the package files are rebuilt in memory and published only if they differ"
+            stages.append({"stage": name, "action": "checked_at_run_time", "reasons": [why]})
+        elif current and not _settings_changed(root, name):
+            stages.append({"stage": name, "action": "reuse", "reasons": []})
+        else:
             why = (
-                "never narrated in preview mode"
+                f"never run in {mode} mode"
                 if r is None
-                else (
-                    f"stage is {r['status']}" if r["status"] != "completed" else "the voice changed"
-                )
+                else f"stage is {r['status']}"
+                if not current
+                else "the voice changed"
             )
             stages.append({"stage": name, "action": "run", "reasons": [why]})
-        else:
-            stages.append({"stage": name, "action": "after_upstream",
-                           "reasons": ["decided after narration runs"]})  # fmt: skip
+            upstream = name
+    rebuild = not pre and any(s["action"] in ("run", "after_upstream") for s in stages)
     return _out({
         "status": "dry_run", "dry_run": True, "revision": state["revision"], "run": state["run"],
         "mode": mode, "through": "package", "chapters": chapters,
         "stops_at": pre[0]["stage"] if pre else None, "preflight": pre, "stages": stages,
-        "voice": _voice(root), "would_rebuild": any(s["action"] != "reuse" for s in stages),
+        "voice": _voice(root), "would_rebuild": rebuild,
     })  # fmt: skip
 
 
