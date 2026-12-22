@@ -67,8 +67,9 @@ SUCCESS_MESSAGES = {
 GATE_IS_FAILURE = {"production-build", "production-candidate", "production-publish"}
 BUILD_JOBS = GATE_IS_FAILURE
 RELEASE_JOBS = {
-    "production-candidate": "The engine stopped before completing the release candidate. "
-    "Nothing was published; see the log and the release section for its findings.",
+    "production-candidate": "The engine stopped at or before the release candidate. Nothing "
+    "was published. A candidate may have been built: see the release section and the log for "
+    "the engine's findings.",
     "production-publish": "The engine stopped before publishing, so nothing was published "
     "(output/ is unchanged). See the log and the release section for its findings.",
 }
@@ -77,8 +78,11 @@ RELEASE_JOBS = {
 G4_WAITING = {
     "needs_final_review": "Release candidate built: it needs the final review (G4) before it "
     "can be published",
-    "final_review_rejected": "Release candidate built: it is the candidate the final review "
-    "rejected; fix the issues and build again",
+    # The engine reports a rejection before it compares candidates (orchestrator.py, P2), so
+    # this is also the code for a new candidate built after a rejection: never claim which.
+    "final_review_rejected": "Release candidate built: the final review's current decision is "
+    "a rejection, so the engine holds the release until a new review. Watch this candidate and "
+    "review it",
     "final_review_stale": "Release candidate built: it needs a new final review (G4), because "
     "the earlier review was for another candidate",
 }
@@ -158,6 +162,9 @@ def _build_success(
         msg = "The engine rebuilt the approved candidate and published the final package"
         return msg, None, None
     if job_type == "production-publish":
+        if doc.get("already_current"):
+            msg = "Final package already published for this candidate: nothing changed"
+            return msg, None, None
         video = "output/video.mp4" in (doc.get("deliverables") or {})
         where = ": output/video.mp4 and its files" if video else ""
         return f"Final package published{where}", None, None

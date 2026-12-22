@@ -185,7 +185,8 @@ def _gates(root: Path, mode: str) -> dict:
         "G1 editorial": "approved" if (root / "review.json").is_file() else "pending",
         "G2 research": "approved" if ready else "needs_review",
         "G3 visuals": "ready" if ready else "needs_review",
-        "voice": "human_attestation (voice-clearance.json)" if ready
+        "voice": "human_attestation (voice-clearance.json)"
+        if ready
         else "not_cleared (not_applicable)",
         "G4 final cut": g4,
     }
@@ -240,15 +241,17 @@ def _g4(root: Path) -> tuple[str, list[dict], dict | None]:
                         f"{cand['manifest_sha256'][:12]} (video {video.get('sha256', '')[:12]})",
                         nxt)  # fmt: skip
         return "needs_final_review", [f], review
-    if review["candidate_manifest_sha256"] != cand["manifest_sha256"]:
-        f = _g4_finding("final_review_stale", "the final review is for a different candidate "
-                        "(it is never carried forward)", nxt)  # fmt: skip
-        return "final_review_stale", [f], review
+    # As the engine (orchestrator.py, P2): a rejection is reported before the candidates are
+    # compared, so a new candidate built after a rejection is still final_review_rejected.
     if review["decision"] != "approve":
         f = _g4_finding("final_review_rejected", f"{review['reviewer']} rejected the candidate: "
                         f"{review.get('comment') or 'no comment'}",
                         "fix the issues, rebuild the candidate, review again")  # fmt: skip
         return "final_review_rejected", [f], review
+    if review["candidate_manifest_sha256"] != cand["manifest_sha256"]:
+        f = _g4_finding("final_review_stale", "the final review is for a different candidate "
+                        "(it is never carried forward)", nxt)  # fmt: skip
+        return "final_review_stale", [f], review
     return "approved", [], review
 
 
@@ -510,8 +513,10 @@ def _plan(root: Path, mode: str, chapters: bool) -> int:
         else:
             reasons = ["decided after narration runs"]
             if mode == "release" and name == "package":
-                reasons.append("G4 is judged against the candidate this run builds: a changed "
-                               "candidate needs a new review before it can be published")
+                reasons.append(
+                    "G4 is judged against the candidate this run builds: a changed "
+                    "candidate needs a new review before it can be published"
+                )
             stages.append({"stage": name, "action": "after_upstream", "reasons": reasons})
     return _out({
         "status": "dry_run", "dry_run": True, "revision": state["revision"], "run": state["run"],
@@ -641,6 +646,24 @@ class _Build:
             self.save()
             _log(f"stage {tag}: needs_review")
             return findings
+        # As the engine: publishing the candidate already published (same candidate, same
+        # review, outputs intact) reuses the package, and the run reports already_current.
+        pkg = _load(self.root, PACKAGE) or {}
+        outs = pkg.get("outputs") if isinstance(pkg.get("outputs"), dict) else {}
+        if (
+            pkg.get("mode") == "release"
+            and pkg.get("candidate_manifest_sha256") == _sha(self.root / CAND)
+            and pkg.get("final_review_sha256") == _sha(self.root / REVIEW)
+            and outs
+            and all(_sha(self.root / k) == v for k, v in outs.items())
+            and not self.ran
+        ):
+            rec.update(status="completed", finished_at=_now(), outputs=outs, error_code=None)
+            self.save()
+            self.reused.append("package")
+            _log(f"stage {tag}: completed (reused)")
+            self.published = outs
+            return None
         outputs = {
             "output/video.mp4": _write(self.root, "output/video.mp4",
                                        (self.root / paths["video"]).read_bytes()),

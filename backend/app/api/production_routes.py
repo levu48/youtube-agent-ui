@@ -179,15 +179,21 @@ def _busy_error(run: object) -> ApiError:
     )
 
 
-async def _precheck(s: AppState, row: ProjectRow, root, expected_revision: str) -> dict:
+async def _precheck(
+    s: AppState, row: ProjectRow, root, expected_revision: str, before_revision=None
+) -> dict:
     """Refuse before any engine command when the engine's state, read now, has a pending
     publication, a run holding the lease, or another revision. Always a fresh
-    ``production-state`` run, never the kept snapshot. The engine checks again."""
+    ``production-state`` run, never the kept snapshot. The engine checks again.
+    ``before_revision(snap)`` runs the command's own checks that the engine makes before the
+    revision (the final review checks the candidate first), so the refusal is as specific."""
     snap = await _snapshot(s, row, root, fresh=True)
     if snap.get("recovery_required"):
         raise _recovery_error(snap, "backend")
     if snap.get("run"):
         raise _busy_error(snap.get("run"))
+    if before_revision is not None:
+        before_revision(snap)
     if snap.get("revision") != expected_revision:
         raise ApiError(
             409,
@@ -288,7 +294,7 @@ def _production_failure(res, what: str) -> ApiError:
             "history).",
             {"problems": [redact(str(p))[:300] for p in problems][:20]},
         )
-    if code in ("production_blocked", "release_blocked"):
+    if code == "production_blocked":
         return ApiError(
             409,
             "production_blocked",
@@ -610,6 +616,14 @@ def _check_review(snap: dict, body: ReviewRequest) -> None:
     if body.decision == "approve":
         fr = snap.get("final_review") if isinstance(snap.get("final_review"), dict) else {}
         checklist = fr.get("checklist") if isinstance(fr.get("checklist"), list) else None
+        if checklist and any(item not in checklist for item in body.confirmed_checklist):
+            raise ApiError(
+                409,
+                "checklist_changed",
+                "The engine's final-review checklist changed since you opened the review (an "
+                "engine update). Nothing was recorded. Reload and confirm the current checklist.",
+                {"checklist": [redact(str(i))[:500] for i in checklist][:20]},
+            )
         if not checklist or list(body.confirmed_checklist) != checklist:
             raise ApiError(
                 422,
@@ -632,8 +646,9 @@ async def production_review(project_id: str, body: ReviewRequest, s: State) -> d
     row = s.projects.require(project_id)
     root = s.projects.confined_root(row)
     with s.jobs.exclusive(row.id):
-        snap = await _precheck(s, row, root, body.expected_revision)
-        _check_review(snap, body)
+        await _precheck(
+            s, row, root, body.expected_revision, lambda snap: _check_review(snap, body)
+        )
         try:
             args = commands.production_review_args(
                 root, expect_revision=body.expected_revision,

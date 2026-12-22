@@ -26,7 +26,7 @@ export const CANDIDATE_VTT = "render/production/release/captions.vtt";
 const card = "space-y-3 rounded-[var(--radius-card)] border bg-surface p-4";
 const REFRESH_ON = [
   "revision_conflict", "candidate_changed", "candidate_missing", "candidate_not_current", "recovery_required",
-  "engine_busy", "engine_conflict", "engine_timeout", "history_tampered",
+  "engine_busy", "engine_conflict", "engine_timeout", "history_tampered", "checklist_changed",
 ];
 
 /** Why the release candidate cannot be built now (null: the engine's dry run decides). */
@@ -54,6 +54,15 @@ export function publishBlockReason(v: ProductionStudio, running: boolean): strin
   const base = releaseBlockReason(v, running);
   if (base) return base;
   if (v.final_review?.status !== "approved") return "Publishing needs the final review (G4) to approve the current candidate.";
+  const pkg = v.package;
+  if (
+    pkg?.mode === "release" &&
+    pkg.intact &&
+    pkg.qa?.release_ready &&
+    pkg.candidate_manifest_sha256 &&
+    pkg.candidate_manifest_sha256 === v.candidate?.manifest_sha256
+  )
+    return "This approved candidate is already published in output/; there is nothing new to publish.";
   return null;
 }
 
@@ -326,6 +335,13 @@ export function ReleaseSection({
             {recorded.decision === "approve" ? " Nothing has been published; use Publish final package… when you are ready." : ""}
             {recorded.observed_external_change ? " The engine also recorded that the review file had been changed outside the tool." : ""}
             {recorded.history_reset ? ` A damaged history was archived (${recorded.history_reset.damaged_file ?? "file"}) and a new one started.` : ""}
+          </p>
+        ) : null}
+        {fr?.status === "final_review_rejected" && review && cand && review.candidate_manifest_sha256 !== cand.manifest_sha256 ? (
+          <p className="rounded-lg border bg-surface-muted p-3 text-sm">
+            The rejection was for an earlier candidate ({shortHash(review.candidate_manifest_sha256)}). The engine holds every
+            candidate while the current decision is a rejection; this candidate ({shortHash(cand.manifest_sha256)}) has not been
+            reviewed yet. Watch it and record a review.
           </p>
         ) : null}
         <Findings items={fr?.status === "candidate_missing" ? [] : (fr?.findings ?? [])} label="What G4 needs" />

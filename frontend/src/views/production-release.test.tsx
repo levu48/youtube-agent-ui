@@ -351,6 +351,37 @@ describe("release and the final review (G4)", () => {
     expect(publishBlockReason(studio("approved"), false)).toBeNull();
   });
 
+  it("after a rejection, a new candidate is said to be unreviewed (the engine still reports it rejected)", async () => {
+    const NEW = "9b0c11aa22bb".padEnd(64, "4");
+    setup(studio("final_review_rejected", {}, NEW));
+    expect(await screen.findByText(/this candidate \(9b0c11aa22bb\) has not been reviewed yet/)).toBeInTheDocument();
+    expect(screen.getByText(/The rejection was for an earlier candidate \(4ae1faddc40c\)/)).toBeInTheDocument();
+    expect(button(/Review the final cut/)).toBeEnabled();
+  });
+
+  it("the rejected candidate itself gets no such note", async () => {
+    setup(studio("final_review_rejected"));
+    await release();
+    expect(screen.queryByText(/has not been reviewed yet/)).not.toBeInTheDocument();
+  });
+
+  it("publishing is not offered again once the approved candidate is published", async () => {
+    const published = (cand = CAND, over: Partial<NonNullable<ProductionStudio["package"]>> = {}) =>
+      studio("approved", {
+        package: {
+          mode: "release", built_at: "2026-12-22T04:24:35Z", title: "T", measured_duration_seconds: 58.5, outputs: {},
+          intact: true, qa: { technical_pass: true, release_ready: true, blockers: [] }, notice: null,
+          candidate_manifest_sha256: cand, final_reviewer: "Nguyễn Thị Lan", ...over,
+        },
+      });
+    expect(publishBlockReason(published(), false)).toMatch(/already published/);
+    expect(publishBlockReason(published("0".repeat(64)), false)).toBeNull();
+    expect(publishBlockReason(published(CAND, { intact: false }), false)).toBeNull();
+    setup(published());
+    await release();
+    expect(button(/Publish final package/)).toBeDisabled();
+  });
+
   it("G4 is shown in words with its tone, never by colour alone", async () => {
     expect(g4Presentation("needs_final_review")).toMatchObject({ label: "Needs the final review", tone: "warning" });
     expect(g4Presentation("final_review_rejected")).toMatchObject({ tone: "danger" });
