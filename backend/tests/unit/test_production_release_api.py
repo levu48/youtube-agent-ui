@@ -688,3 +688,30 @@ def test_dropping_chapters_from_an_approved_candidate_builds_a_new_candidate(cli
     v = _view(client)
     assert v["candidate"]["manifest_sha256"] != with_chapters["manifest_sha256"]
     assert v["final_review"]["status"] == "final_review_stale"
+
+
+def test_back_to_the_approved_narration_settings_with_chapters(client, candidate, settings):
+    """As the engine at P2: chapters files bound with other bytes also count as moved inputs.
+    Approve A (chapters), change the voice: Publish stops for a new review; change it back:
+    the first Publish fails with exit 9, the next publishes A."""
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, chapters=True)))
+    assert job["error_code"] == "awaiting_final_review"
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    a = _view(client)["candidate"]["manifest_sha256"]
+    ns = _root(settings) / "narration-settings.json"
+    original = ns.read_bytes() if ns.exists() else None
+    ns.write_text('{"provider": "local", "speed": 1.1}')
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)),
+               "failed")  # fmt: skip
+    assert job["error_code"] == "needs_new_review", job
+    if original is None:
+        ns.unlink()
+    else:
+        ns.write_bytes(original)
+    body = _release(client, publish=True, chapters=True)  # the approval is for an earlier one
+    job = _job(client, client.post(f"{API}/production/build", json=body), "failed")
+    assert job["error_code"] == "release_inputs_moved", job
+    v = _view(client)
+    assert v["candidate"]["manifest_sha256"] == a and v["final_review"]["status"] == "approved"
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
+    assert job["message"] == "Final package published: output/video.mp4 and its files", job

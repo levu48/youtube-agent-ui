@@ -686,9 +686,11 @@ class _Build:
         paths = PATHS["release"]
         files = {rel: _sha(self.root / rel) for rel in paths.values()}
         if self.chapters:  # as the engine: both chapters files are bound in the manifest
-            files[f"{RELEASE}/chapters.json"] = _write(self.root, f"{RELEASE}/chapters.json",
-                                                       {"chapters": self.scenes})  # fmt: skip
-            txt = "".join(f"00:{4 * i:02d} {sid}\n" for i, sid in enumerate(self.scenes))
+            # chapter times follow the narration, so the bytes change with its settings
+            key = self.man["settings_key"][:12]
+            doc = {"chapters": self.scenes, "timing": key}
+            files[f"{RELEASE}/chapters.json"] = _write(self.root, f"{RELEASE}/chapters.json", doc)
+            txt = "".join(f"00:{4 * i:02d} {sid} {key}\n" for i, sid in enumerate(self.scenes))
             files[f"{RELEASE}/chapters.txt"] = _write(self.root, f"{RELEASE}/chapters.txt", txt)
         cm = {"schema_version": "m6-candidate-1", "project_id": "prj-fake",
               "video": paths["video"], "files": dict(sorted(files.items()))}  # fmt: skip
@@ -698,13 +700,15 @@ class _Build:
             _write(self.root, CAND, raw)
         status, findings, review = _g4(self.root)
         # As the engine at P2 9ef2221 (orchestrator.py, after G4 passes): when G4 approves the
-        # candidate this run wrote and the previous manifest bound chapters files this one
-        # drops, those files count among the release inputs that "changed" while it checked
-        # the candidate: exit 9, nothing published (the manifest is already rewritten; the
-        # next run goes on). In practice: the way back to an approved candidate without
-        # chapters. When G4 does not approve it, the run stops for G4 (exit 16) instead.
+        # candidate this run wrote and the previous manifest bound chapters files that this one
+        # drops or binds with other bytes (they are rewritten after the engine's snapshot, and
+        # only files the snapshot did not list are its own), they count among the release
+        # inputs that "changed" while it checked the candidate: exit 9, nothing published (the
+        # manifest is already rewritten; the next run goes on). When G4 does not approve it,
+        # the run stops for G4 (exit 16) instead.
+        prev = before.get("files") or {}
         dropped = [r for r in (f"{RELEASE}/chapters.json", f"{RELEASE}/chapters.txt")
-                   if r in (before.get("files") or {}) and r not in files]  # fmt: skip
+                   if r in prev and files.get(r) != prev[r]]  # fmt: skip
         if dropped and not findings:
             raise _InputsMoved(f"release inputs changed while the candidate was checked "
                                f"({', '.join(dropped)}); nothing was published. Run resume "

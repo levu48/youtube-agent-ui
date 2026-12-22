@@ -203,7 +203,11 @@ export function BuildDialog({
               </p>
             ) : (
               <p className="text-sm" aria-live="polite">
-                {p.would_rebuild ? "Some stages would run." : "Everything is current: the build would reuse every stage."}
+                {p.would_rebuild
+                  ? "Some stages would run."
+                  : kind === "preview"
+                    ? "Everything is current: the build would reuse every stage."
+                    : "No media stage would run; the package stage is decided at run time (G4)."}
               </p>
             )}
             <Findings items={p.preflight} label="Preflight findings" />
