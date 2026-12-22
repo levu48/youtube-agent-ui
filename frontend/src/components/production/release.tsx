@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clapperboard, PackageCheck, UserCheck } from "lucide-react";
 import { useState } from "react";
 
@@ -15,6 +15,7 @@ import {
   type FinalReviewHistory,
   type ProductionFinding,
   type ProductionStudio,
+  type QaReport,
   type ReviewResponse,
 } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
@@ -45,24 +46,40 @@ export function reviewBlockReason(v: ProductionStudio, running: boolean): string
     return "This engine cannot record the final review from the browser (it needs the engine's G4 contract, P2). Update youtube-agent.";
   if (!v.candidate) return "There is no release candidate to review yet.";
   if (v.candidate.problem) return "The engine reports the candidate manifest as not valid. Build the release candidate again.";
-  if (!v.candidate.current) return "The candidate's files changed since it was built. Build the release candidate again.";
+  if (!v.candidate.current)
+    return approvalRecorded(v)
+      ? "The candidate's files changed since it was built. Use Publish final package…: the engine rebuilds it and publishes it only if it is the approved candidate, else it stops for a new review."
+      : "The candidate's files changed since it was built. Build the release candidate again.";
   return null;
 }
 
-/** Why the approved candidate cannot be published now (null: the engine's dry run decides). */
-export function publishBlockReason(v: ProductionStudio, running: boolean): string | null {
+/** Whether the engine's current final-review decision is an approval (of whichever candidate):
+ * then any release build that reproduces the approved candidate publishes it, so every build goes
+ * through Publish (decision 5), as the backend refuses a candidate build. */
+export function approvalRecorded(v: ProductionStudio): boolean {
+  return v.final_review?.review?.decision === "approve";
+}
+
+/** Why the approved candidate cannot be published now (null: the engine's dry run decides).
+ * `releaseCheck`: the engine's own release QA (`production-check --mode release`); when it reports
+ * the package of the current candidate release ready with no blocker, there is nothing to publish. */
+export function publishBlockReason(
+  v: ProductionStudio,
+  running: boolean,
+  releaseCheck?: Pick<QaReport, "release_ready" | "blockers"> | null,
+): string | null {
   const base = releaseBlockReason(v, running);
   if (base) return base;
-  if (v.final_review?.status !== "approved") return "Publishing needs the final review (G4) to approve the current candidate.";
+  if (!approvalRecorded(v)) return "Publishing needs a recorded final-review (G4) approval.";
   const pkg = v.package;
   if (
+    releaseCheck?.release_ready &&
+    releaseCheck.blockers.length === 0 &&
     pkg?.mode === "release" &&
-    pkg.intact &&
-    pkg.qa?.release_ready &&
     pkg.candidate_manifest_sha256 &&
     pkg.candidate_manifest_sha256 === v.candidate?.manifest_sha256
   )
-    return "This approved candidate is already published in output/; there is nothing new to publish.";
+    return "The engine reports this approved candidate published and release ready in output/; there is nothing new to publish.";
   return null;
 }
 
@@ -163,7 +180,9 @@ export function FinalReviewDialog({
   const [checked, setChecked] = useState<boolean[]>(() => bound.checklist.map(() => false));
   const [reviewer, setReviewer] = useState("");
   const [comment, setComment] = useState("");
-  const changed = view.revision !== bound.revision || (view.candidate?.manifest_sha256 ?? null) !== bound.candidate;
+  const checklistChanged = JSON.stringify(view.final_review?.checklist ?? []) !== JSON.stringify(bound.checklist);
+  const changed =
+    view.revision !== bound.revision || (view.candidate?.manifest_sha256 ?? null) !== bound.candidate || checklistChanged;
   const save = useMutation({
     mutationFn: (decision: "approve" | "reject") =>
       api.productionReview(projectId, {
@@ -173,6 +192,7 @@ export function FinalReviewDialog({
         reviewer: reviewer.trim(),
         comment: comment.trim() || null,
         confirmed_checklist: decision === "approve" ? bound.checklist : [],
+        shown_checklist: decision === "approve" ? bound.checklist : null,
       }),
     onSuccess: (r) => {
       if (r.production) qc.setQueryData(qk.production(projectId), r.production);
@@ -207,8 +227,9 @@ export function FinalReviewDialog({
         <Hashes manifest={bound.candidate} video={bound.video} />
         {locked ? (
           <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-danger">
-            The release candidate or the production state changed since you opened this review, so nothing can be
-            recorded here. Close it, watch the current candidate, and review it again.
+            {checklistChanged
+              ? "The engine's final-review checklist changed since you opened this review, so nothing can be recorded here. Close it and open the review again to confirm the current checklist."
+              : "The release candidate or the production state changed since you opened this review, so nothing can be recorded here. Close it, watch the current candidate, and review it again."}
           </p>
         ) : null}
         {view.final_review?.meaning ? <p className="text-xs text-muted-foreground">{view.final_review.meaning}</p> : null}
@@ -308,7 +329,14 @@ export function ReleaseSection({
   const cand = view.candidate;
   const buildBlock = releaseBlockReason(view, running);
   const reviewBlock = reviewBlockReason(view, running);
-  const publishBlock = publishBlockReason(view, running);
+  // The engine's own release QA (shared with the QA panel's query), read once a release package exists.
+  const releaseCheck = useQuery({
+    queryKey: [...qk.production(projectId), "check", "release", view.revision],
+    queryFn: () => api.productionCheck(projectId, "release"),
+    retry: false,
+    enabled: view.package?.mode === "release",
+  });
+  const publishBlock = publishBlockReason(view, running, releaseCheck.data);
   const video = cand?.video?.intact ? cand.video : null;
   const vttRec = cand?.files?.[CANDIDATE_VTT] ?? null;
   const vtt = vttRec?.intact ? vttRec : null;

@@ -1390,6 +1390,6 @@ test("release (fake engine): the engine's blockers, the candidate by hash, G4 re
   await expect(qa.getByText("Release ready", { exact: true })).toBeVisible({ timeout: 30_000 });
   // The approved candidate is published: nothing new to publish.
   await expect(page.getByRole("button", { name: "Publish final package…" })).toBeDisabled();
-  await expect(page.getByText(/already published in output\//)).toBeVisible();
+  await expect(page.getByText(/published and release ready in output\//)).toBeVisible();
   await axe(page);
 });

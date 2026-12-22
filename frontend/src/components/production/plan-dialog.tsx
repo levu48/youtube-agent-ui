@@ -12,7 +12,7 @@ import { qk } from "@/lib/queries";
 
 const REFRESH_ON = [
   "revision_conflict", "recovery_required", "engine_busy", "engine_conflict", "not_buildable",
-  "not_approved", "already_approved", "would_rebuild",
+  "not_approved", "already_approved",
 ];
 
 export type BuildKind = "preview" | "candidate" | "publish";
@@ -35,7 +35,7 @@ const TEXT: Record<BuildKind, { title: string; description: string; button: stri
   publish: {
     title: "Publish the final package",
     description:
-      "The engine checks everything again, rebuilds the approved candidate from the same inputs and, only if it is the very same candidate the final review approved, publishes it with its files to output/. Nothing is uploaded anywhere.",
+      "The engine checks everything again, rebuilds what is needed from the same inputs and, only if the result is the very same candidate the final review approved, publishes it with its files to output/. Otherwise it stops for a new review and nothing is published. Nothing is uploaded anywhere.",
     button: "Publish final package",
     pending: "Starting…",
   },
@@ -97,16 +97,11 @@ export function BuildDialog({
   });
   // Only a plan whose latest request succeeded may be confirmed.
   const p = plan.isError ? undefined : plan.data;
-  // As the backend: any preflight finding refuses the build, whatever its severity; a candidate
-  // build that would only publish the approved candidate, or a publication that would rebuild
-  // it (the approval would no longer apply), is refused too.
+  // As the backend: any preflight finding refuses the build, whatever its severity; so does a
+  // candidate build that could publish the approved candidate (an approval is recorded: a
+  // rebuild of the same inputs is that candidate, and the engine publishes it).
   const blocked = Boolean(
-    p &&
-      (p.stops_at ||
-        p.preflight.length > 0 ||
-        p.fixture_refused ||
-        (kind === "candidate" && p.would_publish) ||
-        (kind === "publish" && p.would_rebuild)),
+    p && (p.stops_at || p.preflight.length > 0 || p.fixture_refused || (kind === "candidate" && p.would_publish)),
   );
   const candidate = view.candidate;
   const err = (plan.error ?? start.error) as Error | null;
@@ -156,14 +151,15 @@ export function BuildDialog({
             ) : null}
             {kind === "candidate" && p.would_publish ? (
               <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-                The final review approves the current candidate and nothing would change, so this build would publish
-                it. Use Publish final package… instead.
+                A final-review approval is recorded, so a build that reproduces the approved candidate would publish it.
+                Use Publish final package… instead: the engine publishes only the approved candidate, and otherwise stops
+                for a new review with nothing published. To build without publishing, record a rejection first.
               </p>
             ) : null}
             {kind === "publish" && p.would_rebuild ? (
-              <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-danger">
-                The engine would rebuild part of the candidate, so the approved candidate would not be the one
-                published. Build the release candidate again and review it.
+              <p className="rounded-lg border bg-surface-muted p-3 text-sm">
+                The engine would rebuild part of the candidate first. It publishes only if the result is the candidate
+                the final review approved; otherwise it stops for a new review and nothing is published.
               </p>
             ) : null}
             {p.stops_at ? (

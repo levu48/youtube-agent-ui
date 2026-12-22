@@ -144,7 +144,7 @@ describe("release and the final review (G4)", () => {
     expect(button(/Build release candidate/)).toBeEnabled();
     expect(button(/Review the final cut/)).toBeDisabled();
     expect(button(/Publish final package/)).toBeDisabled();
-    expect(screen.getByText(/Publish: Publishing needs the final review/)).toBeInTheDocument();
+    expect(screen.getByText(/Publish: Publishing needs a recorded final-review \(G4\) approval/)).toBeInTheDocument();
   });
 
   it("shows the engine's release blockers and refuses the build", async () => {
@@ -235,7 +235,7 @@ describe("release and the final review (G4)", () => {
     await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1/production/review")).toBe(true));
     expect(calls.find((c) => c.path === "/projects/p1/production/review")!.body).toEqual({
       expected_revision: REV, expected_candidate: CAND, decision: "approve", reviewer: "Nguyễn Thị Lan", comment: null,
-      confirmed_checklist: CHECKLIST,
+      confirmed_checklist: CHECKLIST, shown_checklist: CHECKLIST,
     });
     const status = await screen.findByText(/Recorded: approved by Nguyễn Thị Lan \(fr-00002\)/);
     expect(status).toHaveTextContent("Nothing has been published");
@@ -300,7 +300,7 @@ describe("release and the final review (G4)", () => {
     expect(await within(dialog).findByText("G2 research review is not complete")).toBeInTheDocument();
   });
 
-  it("publishes the approved candidate as its own job; refuses a plan that would rebuild", async () => {
+  it("publishes the approved candidate as its own job; a plan that would rebuild says what the engine then does", async () => {
     let rebuild = false;
     const { calls, user } = setup(studio("approved"), {
       "POST /projects/p1/production/plan": () => ({ json: plan({ publish: true, would_rebuild: rebuild }) }),
@@ -323,18 +323,19 @@ describe("release and the final review (G4)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await user.click(button(/Publish final package/));
     dialog = await screen.findByRole("dialog", { name: "Publish the final package" });
-    expect(await within(dialog).findByText(/would rebuild part of the candidate/)).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: /^Publish final package$/ })).toBeDisabled();
+    expect(await within(dialog).findByText(/publishes only if the result is the candidate the final review approved/)).toBeInTheDocument();
+    // The engine publishes only the identical, approved candidate, else stops for a new review: allowed.
+    expect(within(dialog).getByRole("button", { name: /^Publish final package$/ })).toBeEnabled();
   });
 
-  it("a candidate build that would only publish is refused in the dialog", async () => {
+  it("a candidate build that could publish the approved candidate is refused in the dialog", async () => {
     const { user } = setup(studio("approved"), {
       "POST /projects/p1/production/plan": () => ({ json: plan({ would_publish: true }) }),
     });
     await release();
     await user.click(button(/Build release candidate/));
     const dialog = await screen.findByRole("dialog", { name: "Build the release candidate" });
-    expect(await within(dialog).findByText(/this build would publish/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/a build that reproduces the approved candidate would publish it/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: /^Build release candidate$/ })).toBeDisabled();
   });
 
@@ -347,7 +348,15 @@ describe("release and the final review (G4)", () => {
     expect(reviewBlockReason(old, false)).toMatch(/G4 contract, P2/);
     expect(reviewBlockReason(studio(), true)).toBe("A job is running for this project.");
     expect(reviewBlockReason({ ...studio(), candidate: { ...studio().candidate!, current: false } }, false)).toMatch(/changed since it was built/);
-    expect(publishBlockReason(studio("final_review_rejected"), false)).toMatch(/needs the final review/);
+    expect(publishBlockReason(studio("final_review_rejected"), false)).toMatch(/recorded final-review \(G4\) approval/);
+    // An approval of another candidate (stale) or a changed candidate: Publish rebuilds, and the
+    // engine publishes only the approved candidate.
+    const stale = studio("approved", {}, "9b0c11aa22bb".padEnd(64, "4"));
+    stale.final_review!.status = "final_review_stale";
+    expect(publishBlockReason(stale, false)).toBeNull();
+    const changedFiles = { ...studio("approved"), candidate: { ...studio("approved").candidate!, current: false } };
+    expect(publishBlockReason(changedFiles, false)).toBeNull();
+    expect(reviewBlockReason(changedFiles, false)).toMatch(/Use Publish final package/);
     expect(publishBlockReason(studio("approved"), false)).toBeNull();
   });
 
@@ -365,21 +374,70 @@ describe("release and the final review (G4)", () => {
     expect(screen.queryByText(/has not been reviewed yet/)).not.toBeInTheDocument();
   });
 
-  it("publishing is not offered again once the approved candidate is published", async () => {
-    const published = (cand = CAND, over: Partial<NonNullable<ProductionStudio["package"]>> = {}) =>
+  it("publishing is not offered again while the engine reports the current candidate published and release ready", async () => {
+    const published = (cand = CAND) =>
       studio("approved", {
         package: {
           mode: "release", built_at: "2026-12-22T04:24:35Z", title: "T", measured_duration_seconds: 58.5, outputs: {},
           intact: true, qa: { technical_pass: true, release_ready: true, blockers: [] }, notice: null,
-          candidate_manifest_sha256: cand, final_reviewer: "Nguyễn Thị Lan", ...over,
+          candidate_manifest_sha256: cand, final_reviewer: "Nguyễn Thị Lan",
         },
       });
-    expect(publishBlockReason(published(), false)).toMatch(/already published/);
-    expect(publishBlockReason(published("0".repeat(64)), false)).toBeNull();
-    expect(publishBlockReason(published(CAND, { intact: false }), false)).toBeNull();
-    setup(published());
+    const ready = { release_ready: true, blockers: [] };
+    expect(publishBlockReason(published(), false, ready)).toMatch(/nothing new to publish/);
+    expect(publishBlockReason(published("0".repeat(64)), false, ready)).toBeNull();
+    expect(publishBlockReason(published(), false, undefined)).toBeNull();
+    // Re-approved after publishing: the package keeps its old verdict, but the engine's release check
+    // reports final_review_changed, and publishing again is what it needs.
+    const changed = { release_ready: false, blockers: [{ ...NEEDS, code: "final_review_changed" }] };
+    expect(publishBlockReason(published(), false, changed)).toBeNull();
+
+    setup(published(), { "GET /projects/p1/production/check": () => ({ json: { ...QA, release_ready: true, blockers: [] } }) });
     await release();
-    expect(button(/Publish final package/)).toBeDisabled();
+    await waitFor(() => expect(button(/Publish final package/)).toBeDisabled());
+    expect(screen.getByText(/Publish: The engine reports this approved candidate published/)).toBeInTheDocument();
+  });
+
+  it("a re-approval after publishing leaves Publish available (the engine's check reports final_review_changed)", async () => {
+    const view = studio("approved", {
+      package: {
+        mode: "release", built_at: "2026-12-22T04:24:35Z", title: "T", measured_duration_seconds: 58.5, outputs: {},
+        intact: true, qa: { technical_pass: true, release_ready: true, blockers: [] }, notice: null,
+        candidate_manifest_sha256: CAND, final_reviewer: "Someone Else",
+      },
+    });
+    setup(view, {
+      "GET /projects/p1/production/check": () => ({
+        json: { ...QA, release_ready: false, blockers: [{ ...NEEDS, code: "final_review_changed" }] },
+      }),
+    });
+    await release();
+    expect(await screen.findAllByText("Not release ready")).not.toHaveLength(0);
+    expect(button(/Publish final package/)).toBeEnabled();
+  });
+
+  it("the review dialog locks when the engine's checklist changed while it was open", async () => {
+    let changed = false;
+    const view = () => {
+      const v = studio();
+      if (changed) v.final_review!.checklist = [...CHECKLIST, "A new item from an engine update."];
+      return v;
+    };
+    const { user, calls } = setup(view, {
+      "POST /projects/p1/production/review": () => {
+        changed = true;
+        return { status: 409, json: { error: { code: "checklist_changed", message: "The engine's final-review checklist changed since you opened the review." } } };
+      },
+    });
+    await release();
+    await user.click(button(/Review the final cut/));
+    const dialog = await screen.findByRole("dialog", { name: "Review the final cut (G4)" });
+    await user.type(within(dialog).getByRole("textbox", { name: /Your name/ }), "Lan");
+    for (const b of within(dialog).getAllByRole("checkbox")) await user.click(b);
+    await user.click(within(dialog).getByRole("button", { name: "Approve" }));
+    expect(await within(dialog).findByText(/open the review again to confirm the current checklist/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(calls.find((c) => c.path === "/projects/p1/production/review")!.body).toMatchObject({ shown_checklist: CHECKLIST });
   });
 
   it("G4 is shown in words with its tone, never by colour alone", async () => {

@@ -158,7 +158,7 @@ def _build_success(
     if status != "completed" or stopped:
         where = f" at {str(stopped)[:40]}" if stopped else ""
         return f"Build ended{where} (engine status: {str(status)[:40]})", None, None
-    if job_type == "production-candidate":  # G4 already approved this very candidate
+    if job_type == "production-candidate":  # G4 approved what it rebuilt (refused up front)
         msg = "The engine rebuilt the approved candidate and published the final package"
         return msg, None, None
     if job_type == "production-publish":
@@ -173,11 +173,11 @@ def _build_success(
     return f"Preview built: {len(ran)} stage(s) run, {len(reused)} reused", None, None
 
 
-def _g4_waiting(job_type: str, rc: int, stdout: list[str]) -> str | None:
-    """A release candidate build that stopped only because G4 is not approved for the
-    candidate it built (exit 16, ``production_blocked`` whose every blocker is a G4 finding):
-    the engine's message for it, else None."""
-    if job_type != "production-candidate" or rc != 16:
+def _g4_stop(job_type: str, rc: int, stdout: list[str]) -> str | None:
+    """The G4 code of a release run that stopped only because G4 does not approve the
+    candidate it built (exit 16, ``production_blocked`` whose every blocker is one G4 code),
+    else None."""
+    if job_type not in ("production-candidate", "production-publish") or rc != 16:
         return None
     err = _json_error(stdout)
     if not err or err.get("code") != "production_blocked":
@@ -188,7 +188,25 @@ def _g4_waiting(job_type: str, rc: int, stdout: list[str]) -> str | None:
     codes = {f.get("code") for f in blockers}
     if len(codes) != 1 or not codes <= set(G4_WAITING):
         return None
-    return G4_WAITING[codes.pop()]
+    return codes.pop()
+
+
+def _g4_waiting(job_type: str, rc: int, stdout: list[str]) -> str | None:
+    """A candidate build that stopped for G4: the candidate is built and waits for the final
+    review (a success), in the engine's terms; else None."""
+    if job_type != "production-candidate":
+        return None
+    code = _g4_stop(job_type, rc, stdout)
+    return G4_WAITING[code] if code else None
+
+
+# Publishing rebuilds what is needed and publishes only the very candidate G4 approved
+# (engine P2: the package stage judges G4 on the candidate it just built). A rebuild that
+# produced another candidate stops there: nothing published, the new candidate waits.
+PUBLISH_NEEDS_REVIEW = (
+    "Nothing was published: the engine rebuilt the candidate and it is not the one the final "
+    "review approved. The new candidate needs the final review (G4) before it can be published."
+)
 
 
 # A failed engine command that answered with the ``--json`` error envelope: its code is more
@@ -608,6 +626,8 @@ class JobManager:
             status, message, err, code = "cancelled", "Cancelled by user", None, "cancelled"
         elif (waiting := _g4_waiting(row["job_type"], rc, stdout_tail)) is not None:
             status, message, err, code = "succeeded", waiting, None, "awaiting_final_review"
+        elif row["job_type"] == "production-publish" and _g4_stop(row["job_type"], rc, stdout_tail):
+            status, message, err, code = "failed", PUBLISH_NEEDS_REVIEW, None, "needs_new_review"
         elif cls.expected_gate and row["job_type"] not in GATE_IS_FAILURE:
             status, message, err, code = "succeeded", cls.summary, engine_msg, cls.code
         elif rc in (130, 143) or rc < 0:  # 143: resume's SIGTERM handler (engine P1)

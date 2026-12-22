@@ -268,6 +268,21 @@ def test_approve_refused_when_the_engines_checklist_changed(client, candidate, s
     assert not _calls(settings, "production-review")
 
 
+def test_an_item_added_to_the_engines_checklist_is_a_changed_checklist(client, candidate, settings):
+    """The dialog sends the checklist it showed: an engine checklist with an item more is
+    ``checklist_changed``, not an incomplete confirmation."""
+    body = _review(client)
+    shown = body["confirmed_checklist"][:-1]  # the dialog showed one item fewer than now
+    body.update(confirmed_checklist=shown, shown_checklist=shown)
+    r = client.post(f"{API}/production/review", json=body)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "checklist_changed"
+    # without the shown list, a confirmation missing an item is incomplete
+    del body["shown_checklist"]
+    r = client.post(f"{API}/production/review", json=body)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "checklist_incomplete"
+    assert not _calls(settings, "production-review")
+
+
 def test_rebuilt_candidate_is_reported_before_the_revision(client, candidate, settings):
     """As the engine (candidate first): a candidate rebuilt since the dialog opened also
     changes the revision, and the refusal names the candidate."""
@@ -364,32 +379,83 @@ def test_publish_uses_the_candidates_chapters(client, ready, settings):
     assert "--chapters" in _calls(settings, "resume")[-1]
 
 
-def test_publish_refused_when_the_engine_would_rebuild(client, candidate, settings):
+def test_candidate_build_refused_once_an_approval_is_recorded(client, candidate, settings):
+    """With an approval recorded, a candidate build that reproduces the approved candidate
+    publishes it (engine P2: content-addressed manifest, bit-exact renders), whatever the dry
+    run says it rebuilds, so every such build goes through Publish (decision 5)."""
     assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
-    # the narration settings change after the approval: the engine would narrate again
-    (_root(settings) / "narration-settings.json").write_text('{"provider": "local", "speed": 1.1}')
+    (_root(settings) / REL_VIDEO).unlink()  # a candidate file lost after the approval
+    plan = client.post(f"{API}/production/plan", json=_release(client)).json()
+    assert plan["would_rebuild"] is True and plan["would_publish"] is True
+    r = client.post(f"{API}/production/build", json=_release(client))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "already_approved"
+    assert "Use Publish final package" in r.json()["error"]["message"]
+    assert len(_calls(settings, "resume")) == 1  # the first candidate build only
+
+
+def test_publish_rebuilds_and_publishes_the_identical_approved_candidate(
+    client, candidate, settings
+):
+    """A lost candidate file after the approval: Publish rebuilds it; the rebuild is the very
+    candidate G4 approved (same digest), and the engine publishes it."""
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    first = _view(client)["candidate"]["manifest_sha256"]
+    (_root(settings) / REL_VIDEO).unlink()
+    assert _view(client)["final_review"]["status"] != "approved"
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
+    assert job["status"] == "succeeded", job
+    assert job["message"] == "Final package published: output/video.mp4 and its files"
     v = _view(client)
-    assert v["final_review"]["status"] == "approved"
-    r = client.post(f"{API}/production/build", json=_release(client, publish=True))
-    assert r.status_code == 409 and r.json()["error"]["code"] == "would_rebuild"
-    assert len(_calls(settings, "resume")) == 1  # the candidate build only
+    assert v["candidate"]["manifest_sha256"] == first and v["final_review"]["status"] == "approved"
+    assert (_root(settings) / "output/video.mp4").exists()
 
 
-def test_candidate_rebuilt_after_an_approval_needs_a_new_review(client, candidate, settings):
-    """G4 approves the candidate, then an input changes: publishing is refused (the engine
-    would rebuild), and building the candidate is allowed; the engine judges G4 stale."""
+def test_publish_after_an_input_change_stops_for_a_new_review(client, candidate, settings):
+    """An input changes after the approval: Publish rebuilds, the result is another candidate,
+    and the engine stops for G4 with nothing published; the job says so."""
     assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
     first = _view(client)["candidate"]["manifest_sha256"]
     (_root(settings) / "narration-settings.json").write_text('{"provider": "local", "speed": 1.1}')
-    plan = client.post(f"{API}/production/plan", json=_release(client)).json()
-    assert plan["would_rebuild"] is True and plan["would_publish"] is False
-    job = _job(client, client.post(f"{API}/production/build", json=_release(client)))
-    assert job["status"] == "succeeded" and job["error_code"] == "awaiting_final_review"
-    assert "earlier review was for another candidate" in job["message"]
+    plan = client.post(f"{API}/production/plan", json=_release(client, publish=True)).json()
+    assert plan["would_rebuild"] is True
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)),
+               "failed")  # fmt: skip
+    assert job["status"] == "failed" and job["error_code"] == "needs_new_review", job
+    assert job["message"].startswith("Nothing was published: the engine rebuilt the candidate")
     v = _view(client)
     assert v["candidate"]["manifest_sha256"] != first
     assert v["final_review"]["status"] == "final_review_stale"
     assert not (_root(settings) / "output/video.mp4").exists()
+    # the new candidate is reviewed, then published
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
+    assert job["message"] == "Final package published: output/video.mp4 and its files"
+
+
+def test_publish_needs_a_recorded_approval(client, candidate, settings):
+    assert (
+        client.post(f"{API}/production/review", json=_review(client, "reject")).status_code == 200
+    )
+    r = client.post(f"{API}/production/build", json=_release(client, publish=True))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_approved"
+    # a rejection recorded: a candidate build is allowed again (it cannot publish)
+    plan = client.post(f"{API}/production/plan", json=_release(client)).json()
+    assert plan["would_publish"] is False
+
+
+def test_a_candidate_job_that_published_says_so():
+    """Refused up front, but if a candidate job does publish (a race), its message says so."""
+    from app import jobs
+
+    out = [json.dumps({"ok": True, "status": "completed", "stopped_at": None, "stages": {},
+                       "reused": [], "deliverables": {"output/video.mp4": "x"}})]  # fmt: skip
+    msg, _, _ = jobs._build_success("production-candidate", out, "fallback")
+    assert msg == "The engine rebuilt the approved candidate and published the final package"
+    out = [json.dumps({"ok": True, "status": "completed", "stopped_at": None, "stages": {},
+                       "reused": [], "already_current": True,
+                       "deliverables": {"output/video.mp4": "x"}})]  # fmt: skip
+    msg, _, _ = jobs._build_success("production-publish", out, "fallback")
+    assert msg == "Final package already published for this candidate: nothing changed"
 
 
 def test_new_candidate_after_a_rejection_is_reported_as_the_engine_does(client, candidate):
@@ -432,6 +498,11 @@ def test_chapters_changed_after_an_approval_builds_a_new_candidate(client, candi
     job = _job(client, client.post(f"{API}/production/build", json=_release(client, chapters=True)))
     assert job["error_code"] == "awaiting_final_review"
     assert _view(client)["final_review"]["status"] == "final_review_stale"
+    # back to the approved candidate's setting: that build would reproduce it, and publish
+    plan = client.post(f"{API}/production/plan", json=_release(client)).json()
+    assert plan["would_publish"] is True
+    r = client.post(f"{API}/production/build", json=_release(client))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "already_approved"
 
 
 def test_recorded_review_is_reported_when_the_state_cannot_be_read_again(client, candidate):

@@ -44,7 +44,8 @@ class ReviewRequest(_Strict):
     """``production-review --json --expect-revision R --expect-candidate C --reviewer N
     --decision D [--comment T] [--confirm-checklist]`` (engine P2, decision 4).
     ``confirmed_checklist``: the items the reviewer ticked; approving needs exactly the
-    engine's checklist, as the state the dialog was opened from reported it."""
+    engine's checklist, as the state the dialog was opened from reported it;
+    ``shown_checklist``: that checklist, as the dialog showed it."""
 
     expected_revision: Annotated[str, Field(pattern=HEX64)]
     expected_candidate: Annotated[str, Field(pattern=HEX64)]
@@ -52,3 +53,6 @@ class ReviewRequest(_Strict):
     reviewer: Annotated[str, Field(min_length=1, max_length=200)]
     comment: Annotated[str | None, Field(max_length=4000)] = None
     confirmed_checklist: Annotated[list[ChecklistItem], Field(max_length=20)] = []
+    # The checklist the dialog showed (optional): tells a changed engine checklist from an
+    # incomplete confirmation.
+    shown_checklist: Annotated[list[ChecklistItem] | None, Field(max_length=20)] = None

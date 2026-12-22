@@ -429,19 +429,27 @@ def _g4_status(snap: dict) -> str | None:
     return status if isinstance(status, str) else None
 
 
+def _approval_recorded(snap: dict) -> bool:
+    """Whether the engine's current final-review decision is an approval, of whichever
+    candidate (G4 status ``approved``, ``final_review_stale`` or a changed candidate)."""
+    fr = snap.get("final_review") if isinstance(snap.get("final_review"), dict) else {}
+    review = fr.get("review") if isinstance(fr.get("review"), dict) else None
+    return bool(review) and review.get("decision") == "approve"
+
+
 def _check_intent(snap: dict, body: BuildRequest) -> BuildRequest:
-    """A release build is either a candidate build or publishing (G4 approved for the current
-    candidate, decision 5), as the engine reports G4 now. Publishing uses the candidate's own
-    chapters setting."""
+    """A release build is either a candidate build or publishing (decision 5). Publishing
+    needs a recorded approval and uses the candidate's own chapters setting: the engine
+    rebuilds what is needed and publishes only the very candidate G4 approved, else stops for
+    a new review with nothing published."""
     if body.mode != "release":
         return body
-    approved = _g4_status(snap) == "approved"
-    if body.publish and not approved:
+    if body.publish and not _approval_recorded(snap):
         raise ApiError(
             409,
             "not_approved",
-            "The engine does not report the final review (G4) as approved for the current "
-            "candidate, so nothing can be published. Nothing was started.",
+            "No final-review approval is recorded, so nothing can be published. Nothing was "
+            "started.",
             {"g4": _g4_status(snap)},
         )
     if body.publish:
@@ -449,26 +457,28 @@ def _check_intent(snap: dict, body: BuildRequest) -> BuildRequest:
     return body
 
 
-def _would_publish(snap: dict, body: BuildRequest, plan: dict) -> bool:
-    """Whether a release run would publish: G4 approves the current candidate, the engine
-    plans to rebuild nothing, and the chapters setting is the candidate's (so the run rebuilds
-    the very same candidate, which the approval applies to). A candidate build that would
-    publish is refused: publishing is its own, explicit action (decision 5)."""
-    return (
-        body.mode == "release"
-        and _g4_status(snap) == "approved"
-        and not plan.get("would_rebuild")
-        and body.chapters == _candidate_chapters(snap)
-    )
+def _would_publish(snap: dict, body: BuildRequest) -> bool:
+    """Whether a release run could publish: an approval is recorded and the run could
+    reproduce the approved candidate. The candidate manifest is content-addressed and renders
+    are bit-exact (engine D-97, D-13), so a rebuild of the same inputs is the approved
+    candidate, and the engine publishes it (P2: G4 is judged on the candidate the run built),
+    whatever ``would_rebuild`` says. Only another chapters setting than an approved current
+    candidate's cannot. A candidate build that could publish is refused: publishing is its own,
+    explicit action (decision 5)."""
+    if body.mode != "release" or not _approval_recorded(snap):
+        return False
+    other_chapters = body.chapters != _candidate_chapters(snap)
+    return not (_g4_status(snap) == "approved" and other_chapters)
 
 
 def _already_approved() -> ApiError:
     return ApiError(
         409,
         "already_approved",
-        "The current candidate is approved and nothing would change, so building it again "
-        "would publish the final package. Use Publish final package… instead. Nothing was "
-        "started.",
+        "A final-review approval is recorded, so a release build that reproduces the approved "
+        "candidate would publish it. Use Publish final package… (the engine publishes only the "
+        "approved candidate, else it stops for a new review with nothing published), or record "
+        "a rejection first. Nothing was started.",
     )
 
 
@@ -488,7 +498,7 @@ async def production_plan(project_id: str, body: BuildRequest, s: State) -> dict
         and not s.settings.allow_fixture_provider
     )
     plan["publish"] = body.publish
-    plan["would_publish"] = _would_publish(snap, body, plan)
+    plan["would_publish"] = _would_publish(snap, body)
     return plan
 
 
@@ -519,16 +529,8 @@ async def production_build(project_id: str, body: BuildRequest, s: State) -> Job
                 f"The engine reports why it cannot build {what} now. Nothing was started.",
                 {"stops_at": plan["stops_at"], "findings": plan["preflight"][:10]},
             )
-        if not body.publish and _would_publish(snap, body, plan):
+        if not body.publish and _would_publish(snap, body):
             raise _already_approved()
-        if body.publish and plan["would_rebuild"]:
-            raise ApiError(
-                409,
-                "would_rebuild",
-                "The engine plans to rebuild part of the candidate, so the approved candidate "
-                "would not be the one published (the approval would no longer apply). Nothing "
-                "was started. Reload and review the current state.",
-            )
         args = _resume_args(s, root, body, dry_run=False)
     kind = "preview" if body.mode == "preview" else "publish" if body.publish else "candidate"
     job = s.jobs.submit(
@@ -616,7 +618,16 @@ def _check_review(snap: dict, body: ReviewRequest) -> None:
     if body.decision == "approve":
         fr = snap.get("final_review") if isinstance(snap.get("final_review"), dict) else {}
         checklist = fr.get("checklist") if isinstance(fr.get("checklist"), list) else None
-        if checklist and any(item not in checklist for item in body.confirmed_checklist):
+        # The checklist the dialog showed, when sent, tells a changed engine checklist (an
+        # item added, removed or renamed by an engine update) from an incomplete confirmation;
+        # without it, only an item the engine does not have shows a change.
+        shown = body.shown_checklist
+        changed = (
+            list(shown) != checklist
+            if shown is not None
+            else any(item not in checklist for item in body.confirmed_checklist)
+        )
+        if checklist and changed:
             raise ApiError(
                 409,
                 "checklist_changed",

@@ -1733,6 +1733,8 @@ export interface ReviewRequest {
   reviewer: string;
   comment?: string | null;
   confirmed_checklist: string[];
+  /** The checklist the dialog showed: tells a changed engine checklist from an incomplete one. */
+  shown_checklist?: string[] | null;
 }
 
 export interface ReviewResponse {

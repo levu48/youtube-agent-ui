@@ -488,6 +488,12 @@ def _plan(root: Path, mode: str, chapters: bool) -> int:
     for name in MEDIA:
         r = rows.get(name)
         upstream = any(x["action"] not in ("reuse", "checked_at_run_time") for x in stages)
+        # As the engine: a composite whose output was changed or removed is run, not checked
+        # at run time (a lost candidate video is rebuilt; bit-exact, so the same candidate).
+        lost = name == "composite" and r is not None and r["status"] != "completed"
+        if lost and mode == "release" and not pre and not upstream:
+            stages.append({"stage": name, "action": "run", "reasons": [f"stage is {r['status']}"]})
+            continue
         if mode == "release" and not pre and not upstream and name in ("composite", "package"):
             reasons = (["the overlay plan is rebuilt and compared; an unchanged video is reused"]
                        if name == "composite" else _package_reasons(root))  # fmt: skip
