@@ -201,12 +201,25 @@ def _g4_waiting(job_type: str, rc: int, stdout: list[str]) -> str | None:
 
 
 # Publishing rebuilds what is needed and publishes only the very candidate G4 approved
-# (engine P2: the package stage judges G4 on the candidate it just built). A rebuild that
-# produced another candidate stops there: nothing published, the new candidate waits.
-PUBLISH_NEEDS_REVIEW = (
-    "Nothing was published: the engine rebuilt the candidate and it is not the one the final "
-    "review approved. The new candidate needs the final review (G4) before it can be published."
-)
+# (engine P2: the package stage judges G4 on the candidate the run built or reused). When G4
+# does not approve that candidate, the run stops there with nothing published; why, by code.
+PUBLISH_NEEDS_REVIEW = {
+    "final_review_stale": "Nothing was published: the candidate this run built or reused is "
+    "not the one the final review approved. It needs the final review (G4) before it can be "
+    "published",
+    "final_review_rejected": "Nothing was published: the final review's current decision is a "
+    "rejection",
+    "needs_final_review": "Nothing was published: the candidate has no final review (G4) yet",
+}
+# The engine refuses a release run whose inputs moved while it checked the candidate
+# (orchestrator.py, P2; seen on the first run back to an earlier chapters setting).
+RELEASE_INPUTS_MOVED = "release inputs changed while the candidate was checked"
+RELEASE_RETRY = {
+    "production-candidate": "The engine reports that the release inputs changed while it "
+    "checked the candidate, so it stopped. Nothing was published. Run the build again.",
+    "production-publish": "The engine reports that the release inputs changed while it "
+    "checked the candidate, so nothing was published. Publish again.",
+}
 
 
 # A failed engine command that answered with the ``--json`` error envelope: its code is more
@@ -626,8 +639,11 @@ class JobManager:
             status, message, err, code = "cancelled", "Cancelled by user", None, "cancelled"
         elif (waiting := _g4_waiting(row["job_type"], rc, stdout_tail)) is not None:
             status, message, err, code = "succeeded", waiting, None, "awaiting_final_review"
-        elif row["job_type"] == "production-publish" and _g4_stop(row["job_type"], rc, stdout_tail):
-            status, message, err, code = "failed", PUBLISH_NEEDS_REVIEW, None, "needs_new_review"
+        elif row["job_type"] == "production-publish" and (
+            g4 := _g4_stop(row["job_type"], rc, stdout_tail)
+        ):
+            message = PUBLISH_NEEDS_REVIEW[g4]
+            status, err, code = "failed", None, "needs_new_review"
         elif cls.expected_gate and row["job_type"] not in GATE_IS_FAILURE:
             status, message, err, code = "succeeded", cls.summary, engine_msg, cls.code
         elif rc in (130, 143) or rc < 0:  # 143: resume's SIGTERM handler (engine P1)
@@ -648,6 +664,10 @@ class JobManager:
             if jcode == "production_blocked" and row["job_type"] in RELEASE_JOBS:
                 # A release run can stop late (the package stage, G4): stages may have run.
                 message = RELEASE_JOBS[row["job_type"]]
+            if jcode == "concurrency" and row["job_type"] in RELEASE_RETRY:
+                je = _json_error(stdout_tail) or {}
+                if RELEASE_INPUTS_MOVED in str(je.get("message") or ""):
+                    message, code = RELEASE_RETRY[row["job_type"]], "release_inputs_moved"
         self._finish(job_id, status, rc, message, err, code)
 
     async def _pump(self, job_id, stream, name, logf, counter, tail) -> None:

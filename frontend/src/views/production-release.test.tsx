@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { publishBlockReason, reviewBlockReason } from "@/components/production/release";
+import { approvalRecorded, approvesCurrent, publishBlockReason, reviewBlockReason } from "@/components/production/release";
 import type { BuildPlan, FinalReviewHistoryEntry, ProductionStudio } from "@/lib/api";
 import { g4Presentation, gateStatePresentation } from "@/lib/production-status";
 import { mockFetch, renderWithQuery } from "@/test/utils";
@@ -438,6 +438,53 @@ describe("release and the final review (G4)", () => {
     expect(await within(dialog).findByText(/open the review again to confirm the current checklist/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(calls.find((c) => c.path === "/projects/p1/production/review")!.body).toMatchObject({ shown_checklist: CHECKLIST });
+  });
+
+  it("a pending decision is the one the engine acts on (an interrupted approval or rejection)", async () => {
+    const pendingApprove = studio("final_review_pending", {
+      effective_decision: { decision: "approve", candidate_manifest_sha256: CAND, pending: true },
+    });
+    pendingApprove.final_review!.review = { ...pendingApprove.final_review!.review!, decision: "reject" } as never;
+    expect(approvalRecorded(pendingApprove)).toBe(true);
+    expect(approvesCurrent(pendingApprove)).toBe(true);
+    expect(publishBlockReason(pendingApprove, false)).toBeNull();
+    const pendingReject = studio("approved", {
+      effective_decision: { decision: "reject", candidate_manifest_sha256: CAND, pending: true },
+    });
+    expect(approvalRecorded(pendingReject)).toBe(false);
+    expect(publishBlockReason(pendingReject, false)).toMatch(/recorded final-review \(G4\) approval/);
+  });
+
+  it("Publish lets the reviewer choose the chapters when the approval is for an earlier candidate", async () => {
+    const NEW = "9b0c11aa22bb".padEnd(64, "4");
+    const v = studio("approved", { effective_decision: { decision: "approve", candidate_manifest_sha256: CAND, pending: false } }, NEW);
+    v.final_review!.status = "final_review_stale";
+    const { calls, user } = setup(v, {
+      "POST /projects/p1/production/plan": () => ({ json: plan({ publish: true }) }),
+      "POST /projects/p1/production/build": () => ({ status: 202, json: { job_id: "job-1", project_id: "p1", status: "queued" } }),
+    });
+    await release();
+    await user.click(button(/Publish final package/));
+    const dialog = await screen.findByRole("dialog", { name: "Publish the final package" });
+    expect(within(dialog).getByText(/The recorded approval is for an earlier candidate/)).toBeInTheDocument();
+    const box = within(dialog).getByRole("checkbox", { name: /Add chapter markers/ });
+    await user.click(box);
+    const go = within(dialog).getByRole("button", { name: /^Publish final package$/ });
+    await waitFor(() => expect(go).toBeEnabled());
+    await user.click(go);
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/projects/p1/production/build")).toBe(true));
+    expect(calls.find((c) => c.path === "/projects/p1/production/build")!.body).toEqual({
+      mode: "release", expected_revision: REV, publish: true, chapters: true,
+    });
+  });
+
+  it("a candidate with changed files and an approval points to Publish", async () => {
+    const v = studio("approved", { effective_decision: { decision: "approve", candidate_manifest_sha256: CAND, pending: false } });
+    v.candidate = { ...v.candidate!, current: false };
+    v.final_review!.status = "candidate_changed";
+    setup(v);
+    await release();
+    expect(screen.getByText(/A final-review approval is recorded: use Publish final package…/)).toBeInTheDocument();
   });
 
   it("G4 is shown in words with its tone, never by colour alone", async () => {

@@ -57,7 +57,17 @@ export function reviewBlockReason(v: ProductionStudio, running: boolean): string
  * then any release build that reproduces the approved candidate publishes it, so every build goes
  * through Publish (decision 5), as the backend refuses a candidate build. */
 export function approvalRecorded(v: ProductionStudio): boolean {
+  // The decision the engine will act on: a pending one (recorded in the history, not yet written)
+  // is completed by the next run first. Older backends: the review file's.
+  if (v.effective_decision !== undefined) return v.effective_decision?.decision === "approve";
   return v.final_review?.review?.decision === "approve";
+}
+
+/** Whether that approval is of the current candidate manifest (Publish then rebuilds exactly it). */
+export function approvesCurrent(v: ProductionStudio): boolean {
+  const eff = v.effective_decision;
+  const sha = eff ? eff.candidate_manifest_sha256 : v.final_review?.review?.candidate_manifest_sha256;
+  return approvalRecorded(v) && Boolean(sha) && sha === v.candidate?.manifest_sha256;
 }
 
 /** Why the approved candidate cannot be published now (null: the engine's dry run decides).
@@ -407,8 +417,9 @@ export function ReleaseSection({
               <Hashes manifest={cand.manifest_sha256} video={cand.video?.sha256} />
               {!cand.current ? (
                 <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-                  The engine reports that files of this candidate changed after it was built. It cannot be reviewed or
-                  published; build the release candidate again.
+                  {approvalRecorded(view)
+                    ? "The engine reports that files of this candidate changed after it was built, so it cannot be reviewed. A final-review approval is recorded: use Publish final package…, which rebuilds it and publishes only the approved candidate (otherwise it stops for a new review)."
+                    : "The engine reports that files of this candidate changed after it was built. It cannot be reviewed or published; build the release candidate again."}
                 </p>
               ) : null}
               {!video ? (

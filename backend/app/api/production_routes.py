@@ -83,6 +83,9 @@ def _view(s: AppState, row: ProjectRow, snap: dict) -> dict:
         out["run"] = {**run, "command": redact(str(run.get("command") or ""))[:40] or None}
     out["active_job_id"] = active.id if active else None
     out["review_supported"] = review_supported(snap)
+    # The decision the engine will act on (a pending one included): what Publish and the
+    # candidate build are offered by.
+    out["effective_decision"] = effective_decision(snap)
     out["fixture_allowed"] = s.settings.allow_fixture_provider
     out["render"] = {
         "workers": s.settings.render_workers,
@@ -429,19 +432,57 @@ def _g4_status(snap: dict) -> str | None:
     return status if isinstance(status, str) else None
 
 
-def _approval_recorded(snap: dict) -> bool:
-    """Whether the engine's current final-review decision is an approval, of whichever
-    candidate (G4 status ``approved``, ``final_review_stale`` or a changed candidate)."""
+def effective_decision(snap: dict) -> dict | None:
+    """The final-review decision the engine will act on, ``{decision, candidate_manifest_sha256}``:
+    a decision recorded in the history but never written to the review file
+    (``history.pending``, interrupted after the history's commit point) is completed by the
+    next ``resume`` or ``production-review`` before G4 is judged (engine P2,
+    ``complete_pending``), so it counts; otherwise the review file's. None: no decision, or a
+    pending one the snapshot does not list."""
     fr = snap.get("final_review") if isinstance(snap.get("final_review"), dict) else {}
-    review = fr.get("review") if isinstance(fr.get("review"), dict) else None
-    return bool(review) and review.get("decision") == "approve"
+    hist = fr.get("history") if isinstance(fr.get("history"), dict) else {}
+    pending = hist.get("pending")
+    if pending:
+        entries = hist.get("entries") if isinstance(hist.get("entries"), list) else []
+        found = [e for e in entries if isinstance(e, dict) and e.get("id") == pending]
+        rec = {"decision": found[0].get("action"), **found[0]} if found else None
+    else:
+        rec = fr.get("review") if isinstance(fr.get("review"), dict) else None
+    if not rec or rec.get("decision") not in ("approve", "reject"):
+        return None
+    return {
+        "decision": rec["decision"],
+        "candidate_manifest_sha256": _rev(rec.get("candidate_manifest_sha256")),
+        "pending": bool(pending),
+    }
+
+
+def _approval_recorded(snap: dict) -> bool:
+    """Whether the decision the engine will act on is an approval, of whichever candidate
+    (G4 ``approved``, ``final_review_stale``, ``final_review_pending`` or a changed
+    candidate)."""
+    eff = effective_decision(snap)
+    return bool(eff) and eff["decision"] == "approve"
+
+
+def _approves_current(snap: dict) -> bool:
+    """Whether that approval is of the current candidate manifest (its files may have changed
+    since: a rebuild then reproduces it, with the manifest's own chapters setting)."""
+    eff = effective_decision(snap)
+    cand = snap.get("candidate") if isinstance(snap.get("candidate"), dict) else {}
+    return (
+        bool(eff)
+        and eff["decision"] == "approve"
+        and eff["candidate_manifest_sha256"] is not None
+        and eff["candidate_manifest_sha256"] == cand.get("manifest_sha256")
+    )
 
 
 def _check_intent(snap: dict, body: BuildRequest) -> BuildRequest:
     """A release build is either a candidate build or publishing (decision 5). Publishing
-    needs a recorded approval and uses the candidate's own chapters setting: the engine
-    rebuilds what is needed and publishes only the very candidate G4 approved, else stops for
-    a new review with nothing published."""
+    needs a recorded approval (the decision the engine will act on): the engine rebuilds what
+    is needed and publishes only the very candidate G4 approved, else stops for a new review
+    with nothing published."""
     if body.mode != "release":
         return body
     if body.publish and not _approval_recorded(snap):
@@ -452,8 +493,12 @@ def _check_intent(snap: dict, body: BuildRequest) -> BuildRequest:
             "started.",
             {"g4": _g4_status(snap)},
         )
-    if body.publish:
+    if body.publish and _approves_current(snap):
+        # the approval is for the current candidate manifest: rebuild exactly it
         return body.model_copy(update={"chapters": _candidate_chapters(snap)})
+    # The approval is for another candidate (stale, changed, pending): the request chooses the
+    # chapters setting, so the way back to the approved candidate's setting exists; the engine
+    # publishes only if the rebuild is that candidate.
     return body
 
 
@@ -462,13 +507,14 @@ def _would_publish(snap: dict, body: BuildRequest) -> bool:
     reproduce the approved candidate. The candidate manifest is content-addressed and renders
     are bit-exact (engine D-97, D-13), so a rebuild of the same inputs is the approved
     candidate, and the engine publishes it (P2: G4 is judged on the candidate the run built),
-    whatever ``would_rebuild`` says. Only another chapters setting than an approved current
-    candidate's cannot. A candidate build that could publish is refused: publishing is its own,
+    whatever ``would_rebuild`` says. Only another chapters setting than the approved current
+    candidate manifest's cannot (chapters are bound in the manifest). A candidate build
+    that could publish is refused: publishing is its own,
     explicit action (decision 5)."""
     if body.mode != "release" or not _approval_recorded(snap):
         return False
     other_chapters = body.chapters != _candidate_chapters(snap)
-    return not (_g4_status(snap) == "approved" and other_chapters)
+    return not (_approves_current(snap) and other_chapters)
 
 
 def _already_approved() -> ApiError:
@@ -476,9 +522,10 @@ def _already_approved() -> ApiError:
         409,
         "already_approved",
         "A final-review approval is recorded, so a release build that reproduces the approved "
-        "candidate would publish it. Use Publish final package… (the engine publishes only the "
-        "approved candidate, else it stops for a new review with nothing published), or record "
-        "a rejection first. Nothing was started.",
+        "candidate would publish it. Use Publish final package… (when the approval is for an "
+        "earlier candidate, choose that candidate's chapter-markers setting there); the engine "
+        "publishes only the approved candidate, else it stops for a new review with nothing "
+        "published. Or record a rejection first. Nothing was started.",
     )
 
 

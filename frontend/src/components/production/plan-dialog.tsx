@@ -6,6 +6,7 @@ import { Clapperboard, PackageCheck } from "lucide-react";
 import { Findings } from "@/components/production/panels";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { approvesCurrent } from "@/components/production/release";
 import { ApiError, api, type BuildRequest, type ProductionStudio } from "@/lib/api";
 import { planAction, shortHash, stageLabel } from "@/lib/production-status";
 import { qk } from "@/lib/queries";
@@ -70,14 +71,20 @@ export function BuildDialog({
 }) {
   const qc = useQueryClient();
   const text = TEXT[kind];
+  // Publishing rebuilds the approved candidate manifest with its own chapters setting; when the
+  // approval is for an earlier candidate, the reviewer chooses the setting (the engine publishes
+  // only if the rebuild is the approved candidate).
+  const publishChooses = kind === "publish" && !approvesCurrent(view);
   const body: BuildRequest =
     kind === "preview"
       ? { mode: "preview", expected_revision: view.revision, chapters }
       : kind === "candidate"
         ? { mode: "release", expected_revision: view.revision, chapters }
-        : { mode: "release", expected_revision: view.revision, publish: true };
+        : publishChooses
+          ? { mode: "release", expected_revision: view.revision, publish: true, chapters }
+          : { mode: "release", expected_revision: view.revision, publish: true };
   const plan = useQuery({
-    queryKey: [...qk.production(projectId), "plan", kind, view.revision, kind === "publish" ? null : chapters],
+    queryKey: [...qk.production(projectId), "plan", kind, view.revision, kind === "publish" && !publishChooses ? null : chapters],
     queryFn: () => api.productionPlan(projectId, body),
     enabled: open,
     retry: false,
@@ -112,7 +119,26 @@ export function BuildDialog({
           <DialogTitle>{text.title}</DialogTitle>
           <DialogDescription>{text.description}</DialogDescription>
         </DialogHeader>
-        {kind === "publish" ? (
+        {kind === "publish" && publishChooses ? (
+          <div className="space-y-2 text-sm">
+            <p className="rounded-lg border bg-surface-muted p-3">
+              The recorded approval is for an earlier candidate (
+              <code>{shortHash(view.effective_decision?.candidate_manifest_sha256 ?? view.final_review?.review?.candidate_manifest_sha256)}</code>
+              ), not the current one. Choose the chapter-markers setting that candidate was built with: the engine publishes
+              only if the rebuild is the approved candidate; otherwise it stops for a new review and nothing is published.
+            </p>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                className="size-4"
+                checked={chapters}
+                onChange={(e) => onChapters(e.target.checked)}
+                disabled={start.isPending}
+              />
+              Add chapter markers (one per scene)
+            </label>
+          </div>
+        ) : kind === "publish" ? (
           <p className="text-sm">
             Approved candidate <code title={candidate?.manifest_sha256}>{shortHash(candidate?.manifest_sha256)}</code>,
             video <code title={candidate?.video?.sha256}>{shortHash(candidate?.video?.sha256)}</code>. Chapter markers as

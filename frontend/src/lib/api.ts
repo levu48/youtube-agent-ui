@@ -1716,6 +1716,8 @@ export interface ProductionStudio {
   render: { workers: number; max_work_disk_gb: number | null };
   /** Whether the engine has the G4 contract (P2): G4 can be recorded from the browser. */
   review_supported?: boolean;
+  /** The final-review decision the engine will act on (a pending one included), by the backend. */
+  effective_decision?: { decision: "approve" | "reject"; candidate_manifest_sha256: string | null; pending: boolean } | null;
 }
 
 export interface BuildRequest {

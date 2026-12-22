@@ -25,7 +25,10 @@ records each decision in a hash-chained history (``production-review-history.jso
 
 Modes (FAKE_MODE): ``production_slow`` (each scene takes 0.3 s), ``production_fail`` (render
 fails, exit 1 ``internal_error``), ``production_busy`` (another run holds the lease),
-``production_recovery`` (an interrupted publication is pending), ``production_cli_captions``
+``production_review_crash`` (a G4 decision killed after the history's commit point: pending),
+``production_inputs_moved`` (a release run refused with the engine's exit 9 "release inputs
+changed while the candidate was checked"), ``production_recovery`` (an interrupted
+publication is pending), ``production_cli_captions``
 (a CLI ``resume --through captions`` that re-runs render and captions and stops before
 composite), ``production_captions_rebuilt`` (captions rebuilt, render and composite reused:
 a genuine pair), ``production_terminated``
@@ -62,6 +65,7 @@ RELEASE = "render/production/release"
 CAND = f"{RELEASE}/candidate-manifest.json"
 REVIEW = "production-review.json"
 HISTORY = "production-review-history.json"
+PENDING = "production-review.pending.json"  # engine P2 (review_history.FINAL_REVIEW_PENDING)
 PATHS = {
     "preview": {"video": VIDEO, "vtt": VTT, "srt": SRT},
     "release": {"video": f"{RELEASE}/final-candidate.mp4", "vtt": f"{RELEASE}/captions.vtt",
@@ -76,7 +80,7 @@ NOT_PEOPLE = {"test", "reviewer", "your name", "admin", "user"}
 MEDIA = ("narration", "render", "captions", "composite", "package")
 EARLY = ("intake", "draft", "research", "visuals", "reconcile")
 REVISION_INPUTS = ("input.json", "review.json", "narration-settings.json", "storyboard.draft.json",
-                   MANIFEST, PACKAGE, CAND, REVIEW, HISTORY)  # fmt: skip
+                   MANIFEST, PACKAGE, CAND, REVIEW, HISTORY, PENDING)  # fmt: skip
 CHECKLIST = [
     "Watched and listened to the whole candidate video (exact file and digest below).",
     "Vietnamese pronunciation of names, dates and quotations is acceptable.",
@@ -195,7 +199,7 @@ def _gates(root: Path, mode: str) -> dict:
 # ---------------------------------------------------------------------- G4 (engine P2)
 
 
-def _g4_finding(code: str, detail: str, nxt: str) -> dict:
+def _g4_finding(code: str, detail: str, nxt: str | None) -> dict:
     return {"severity": "blocker", "stage": "package", "code": code, "artifact": None,
             "detail": detail, "next_action": nxt}  # fmt: skip
 
@@ -217,8 +221,31 @@ def _history(root: Path) -> dict:
     problems = ["entry fr-00001: prev_sha256 does not chain"] if damaged else []
     return {"file": HISTORY, "sha256": hashlib.sha256(data).hexdigest() if data else None,
             "intact": not problems, "problems": problems,
-            "entries": [] if problems else entries, "pending": None,
+            "entries": [] if problems else entries, "pending": _pending_id(root, entries),
             "changed_outside_tool": False}  # fmt: skip
+
+
+def _pending_id(root: Path, entries: list[dict]) -> str | None:
+    """As the engine (review_history.pending_entry): the marker names the history's last
+    decision, and the review file is not that decision's."""
+    marker = _load(root, PENDING)
+    if not marker or not entries or marker.get("entry_id") != entries[-1]["id"]:
+        return None
+    return None if _sha(root / REVIEW) == entries[-1]["review_file_sha256"] else entries[-1]["id"]
+
+
+def _complete_pending(root: Path) -> str | None:
+    """As the engine's complete_pending (run by resume and production-review first): write
+    the review the pending decision recorded, then remove the marker."""
+    if not (root / PENDING).exists():
+        return None
+    doc = _load(root, HISTORY) or {"entries": []}
+    pid = _pending_id(root, doc["entries"])
+    if pid is not None:
+        raw = json.dumps(doc["entries"][-1]["review"], indent=2, ensure_ascii=False).encode()
+        _write(root, REVIEW, raw)
+    (root / PENDING).unlink(missing_ok=True)
+    return pid
 
 
 def _g4(root: Path) -> tuple[str, list[dict], dict | None]:
@@ -236,6 +263,14 @@ def _g4(root: Path) -> tuple[str, list[dict], dict | None]:
         f = _g4_finding("candidate_changed", "candidate files changed after the candidate was "
                         "built", "resume --through package --mode release")  # fmt: skip
         return "candidate_changed", [f], review
+    doc = _load(root, HISTORY) or {"entries": []}
+    if (pid := _pending_id(root, doc["entries"])) is not None:
+        e = doc["entries"][-1]
+        f = _g4_finding("final_review_pending", f"G4: the {e['action']} recorded by "
+                        f"{e['by_reviewer']} ({pid}) was not written to {REVIEW}; the file is "
+                        "not the current decision",
+                        "ytagent resume or ytagent production-review completes it")  # fmt: skip
+        return "final_review_pending", [f], review
     if review is None:
         f = _g4_finding("needs_final_review", f"G4: no final human review of candidate "
                         f"{cand['manifest_sha256'][:12]} (video {video.get('sha256', '')[:12]})",
@@ -492,7 +527,8 @@ def _plan(root: Path, mode: str, chapters: bool) -> int:
         # at run time (a lost candidate video is rebuilt; bit-exact, so the same candidate).
         lost = name == "composite" and r is not None and r["status"] != "completed"
         if lost and mode == "release" and not pre and not upstream:
-            stages.append({"stage": name, "action": "run", "reasons": [f"stage is {r['status']}"]})
+            why = [f"no intact composited {mode} video"]  # the engine's words
+            stages.append({"stage": name, "action": "run", "reasons": why})
             continue
         if mode == "release" and not pre and not upstream and name in ("composite", "package"):
             reasons = (["the overlay plan is rebuilt and compared; an unchanged video is reused"]
@@ -741,8 +777,14 @@ class _Build:
         self.save()
 
     def run(self) -> int:
+        if os.environ.get("FAKE_MODE") == "production_inputs_moved" and self.mode == "release":
+            return _error("concurrency", 9, "release inputs changed while the candidate was "
+                          "checked (render/production/release/chapters.json); nothing was "
+                          "published. Run resume again.")  # fmt: skip
         _write(self.root, RUN, {"command": "resume", "pid": os.getpid(), "started_at": _now(),
                                 "run_id": self.run_id})  # fmt: skip
+        # As the engine (P2): a G4 decision recorded but never written is completed first.
+        _complete_pending(self.root)
         try:
             for name in EARLY:
                 _log(f"stage {name}: started")
@@ -857,6 +899,7 @@ def _review(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0911
         return _error("revision_mismatch", 9, "production revision mismatch: the project changed "
                       "since it was read. Nothing was done by production-review",
                       current_revision=previous)  # fmt: skip
+    completed = _complete_pending(root)  # as the engine, before the new decision
     hist = _history(root)
     if decision == "approve" and not hist["intact"]:
         return _error("history_tampered", 2, f"the G4 history {HISTORY} is not intact",
@@ -899,8 +942,12 @@ def _review(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0911
         "history_reset": None,
     }  # fmt: skip
     entries.append(entry)
-    _write(root, HISTORY, doc)
-    _write(root, REVIEW, review)
+    _write(root, PENDING, {"entry_id": entry["id"]})
+    _write(root, HISTORY, doc)  # the commit point
+    if os.environ.get("FAKE_MODE") == "production_review_crash":
+        return _error("internal_error", 1, "killed after the history commit")  # as a timeout
+    _write(root, REVIEW, review_raw)
+    (root / PENDING).unlink(missing_ok=True)
     if os.environ.get("FAKE_MODE") == "production_review_hang":
         time.sleep(30)  # the decision is recorded, but the answer never comes in time
     return _out({
@@ -910,7 +957,7 @@ def _review(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0911
         "candidate_video_sha256": review["candidate_video_sha256"],
         "checklist_confirmed": confirmed, "checklist": CHECKLIST,
         "history_entry": {"id": entry["id"], "seq": entry["seq"], "action": decision},
-        "observed_external_change": False, "completed_pending": None, "history_reset": None,
+        "observed_external_change": False, "completed_pending": completed, "history_reset": None,
         "previous_revision": previous, "revision": _revision(root), "meaning": G4_MEANING,
     })  # fmt: skip
 
@@ -932,6 +979,17 @@ def _check(root: Path, mode: str) -> int:
             {"severity": "blocker", "stage": "package", "code": "not_published",
              "artifact": "output/video.mp4", "detail": "the approved candidate is not published",
              "next_action": "resume --through package --mode release"}]  # fmt: skip
+    if mode == "release" and published:
+        # As the engine (production_check, P2): G4 is judged again, and the package must be the
+        # reviewed candidate under the review file it was packaged with.
+        blockers += state["final_review"]["findings"]
+        raw = _load(root, PACKAGE) or {}
+        if raw.get("candidate_manifest_sha256") != _sha(root / CAND):
+            why = "the package is not the reviewed candidate"
+            blockers.append(_g4_finding("candidate_mismatch", why, None))
+        if raw.get("final_review_sha256") != _sha(root / REVIEW):
+            why = f"{REVIEW} changed after packaging"
+            blockers.append(_g4_finding("final_review_changed", why, None))
     if not built:
         blockers.append({"severity": "blocker", "stage": "package", "code": "video_missing",
                          "artifact": VIDEO, "detail": "no video has been built",

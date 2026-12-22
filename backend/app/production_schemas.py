@@ -21,7 +21,9 @@ class _Strict(BaseModel):
 class BuildRequest(_Strict):
     """``resume --through package --mode M --expect-revision R --json [--chapters]``
     (``/plan`` adds ``--dry-run``). ``publish`` (release only): publish the candidate G4
-    approved; its chapters setting is the candidate's own, so ``chapters`` must be false."""
+    approved. While G4 approves the current candidate, its own chapters setting is used (the
+    request's is ignored); while the approval is for another candidate, ``chapters`` chooses
+    the setting the rebuild uses (the engine publishes only the approved candidate)."""
 
     mode: Literal["preview", "release"]
     expected_revision: Annotated[str, Field(pattern=HEX64)]
@@ -32,8 +34,6 @@ class BuildRequest(_Strict):
     def _publish_is_release(self) -> BuildRequest:
         if self.publish and self.mode != "release":
             raise ValueError("publish applies to the release mode only")
-        if self.publish and self.chapters:
-            raise ValueError("publishing uses the approved candidate's own chapters setting")
         return self
 
 

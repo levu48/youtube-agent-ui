@@ -5,8 +5,10 @@ The release candidate is built by ``resume --through package --mode release``, w
 at the package stage (exit 16) until G4 approves that exact candidate; the job reports it
 built and waiting. G4 is ``production-review --json --expect-revision --expect-candidate``,
 refused first by the backend when the candidate is not the one the reviewer loaded, or when
-approving without the engine's whole checklist. Publishing is a separate job, offered only
-while the engine reports G4 approved, and refused if the engine would rebuild the candidate.
+approving without the engine's whole checklist. Publishing is a separate job, offered while
+the decision the engine will act on (a pending one included) is an approval; it may rebuild,
+and the engine publishes only the approved candidate. Once an approval is recorded, a
+candidate build that could reproduce the approved candidate is refused (it would publish).
 """
 
 from __future__ import annotations
@@ -140,7 +142,6 @@ def test_reject_needs_no_checklist(tmp_path):
     "body",
     [
         {"mode": "preview", "publish": True},
-        {"mode": "release", "publish": True, "chapters": True},
         {"mode": "release", "force": True},
     ],
 )
@@ -421,7 +422,7 @@ def test_publish_after_an_input_change_stops_for_a_new_review(client, candidate,
     job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)),
                "failed")  # fmt: skip
     assert job["status"] == "failed" and job["error_code"] == "needs_new_review", job
-    assert job["message"].startswith("Nothing was published: the engine rebuilt the candidate")
+    assert job["message"].startswith("Nothing was published: the candidate this run built or")
     v = _view(client)
     assert v["candidate"]["manifest_sha256"] != first
     assert v["final_review"]["status"] == "final_review_stale"
@@ -522,3 +523,126 @@ def test_recorded_review_is_reported_when_the_state_cannot_be_read_again(client,
     r = client.post(f"{API}/production/review", json=body)
     assert r.status_code == 200, r.text
     assert r.json()["result"]["decision"] == "reject" and r.json()["production"] is None
+
+
+# --------------------------------------------------------------------------- review round 3
+
+
+def test_a_pending_approval_counts_as_the_engines_decision(client, candidate, fake_cli, settings):
+    """An approval killed after the history's commit point (pending): the next run completes
+    it before judging G4 (engine P2), so a candidate build would publish: refused; Publish
+    publishes."""
+    assert (
+        client.post(f"{API}/production/review", json=_review(client, "reject")).status_code == 200
+    )
+    body = _review(client)
+    fake_cli.env["FAKE_MODE"] = "production_review_crash"
+    r = client.post(f"{API}/production/review", json=body)
+    assert r.status_code >= 500, r.text
+    fake_cli.env.pop("FAKE_MODE")
+    v = _view(client)
+    assert v["final_review"]["status"] == "final_review_pending"
+    assert v["final_review"]["review"]["decision"] == "reject"  # the file is not yet written
+    assert v["effective_decision"]["decision"] == "approve"
+    assert v["effective_decision"]["pending"] is True
+    r = client.post(f"{API}/production/build", json=_release(client))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "already_approved"
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
+    assert job["message"] == "Final package published: output/video.mp4 and its files", job
+    assert _view(client)["final_review"]["status"] == "approved"
+
+
+def test_a_pending_rejection_blocks_publishing(client, candidate, fake_cli):
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    body = _review(client, "reject", comment="x")
+    fake_cli.env["FAKE_MODE"] = "production_review_crash"
+    assert client.post(f"{API}/production/review", json=body).status_code >= 500
+    fake_cli.env.pop("FAKE_MODE")
+    v = _view(client)
+    assert v["final_review"]["review"]["decision"] == "approve"  # the file is the old one
+    assert v["effective_decision"]["decision"] == "reject"
+    r = client.post(f"{API}/production/build", json=_release(client, publish=True))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_approved"
+    # a candidate build is allowed: the engine completes the rejection first and stops
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client)))
+    assert job["error_code"] == "awaiting_final_review"
+    assert "current decision is a rejection" in job["message"]
+
+
+def test_back_to_the_approved_candidates_chapters_through_publish(client, candidate, settings):
+    """Approve A (no chapters), build B with chapters: the approval is now for an earlier
+    candidate. Following the refusal's advice, Publish with A's setting rebuilds A and
+    publishes it; with B's setting it stops for a new review, nothing published."""
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    a = _view(client)["candidate"]["manifest_sha256"]
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, chapters=True)))
+    assert job["error_code"] == "awaiting_final_review"
+    r = client.post(f"{API}/production/build", json=_release(client))
+    assert r.status_code == 409 and "choose that candidate's chapter-markers" in r.text
+    body = _release(client, publish=True, chapters=True)
+    job = _job(client, client.post(f"{API}/production/build", json=body), "failed")
+    assert job["error_code"] == "needs_new_review"
+    assert job["message"].startswith(
+        "Nothing was published: the candidate this run built or reused"
+    )
+    assert not (_root(settings) / "output/video.mp4").exists()
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
+    assert job["message"] == "Final package published: output/video.mp4 and its files", job
+    assert _view(client)["candidate"]["manifest_sha256"] == a
+    resume = _calls(settings, "resume")[-1]
+    assert "--chapters" not in resume
+
+
+def test_publish_of_the_approved_current_candidate_ignores_the_chapters_asked(
+    client, candidate, settings
+):
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    job = _job(client, client.post(f"{API}/production/build",
+                                   json=_release(client, publish=True, chapters=True)))  # fmt: skip
+    assert job["message"] == "Final package published: output/video.mp4 and its files"
+    assert "--chapters" not in _calls(settings, "resume")[-1]
+
+
+def test_publish_stopped_on_a_rejection_says_so(client, candidate):
+    from app import jobs
+
+    details = {"findings": [_finding("final_review_rejected")]}
+    err = {"ok": False, "error": {"code": "production_blocked", "message": "x", "details": details}}
+    lines = json.dumps(err, indent=2).splitlines()
+    assert jobs._g4_stop("production-publish", 16, lines) == "final_review_rejected"
+    assert jobs.PUBLISH_NEEDS_REVIEW["final_review_rejected"].endswith("a rejection")
+
+
+def test_release_inputs_moved_is_reported_in_the_engines_terms(client, candidate, fake_cli):
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    fake_cli.env["FAKE_MODE"] = "production_inputs_moved"
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)),
+               "failed")  # fmt: skip
+    assert job["error_code"] == "release_inputs_moved", job
+    assert job["message"].endswith("so nothing was published. Publish again.")
+
+
+def test_the_release_check_reports_a_review_changed_after_publishing(client, candidate):
+    """As the engine: after a re-approval, the package was made under another review file,
+    so the release check is not ready (final_review_changed) and publishing again is needed."""
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
+    check = client.get(f"{API}/production/check", params={"mode": "release"}).json()
+    assert check["release_ready"] is True
+    assert (
+        client.post(f"{API}/production/review", json=_review(client, "reject")).status_code == 200
+    )
+    assert client.post(f"{API}/production/review",
+                       json=_review(client, reviewer="Trần Văn B")).status_code == 200  # fmt: skip
+    check = client.get(f"{API}/production/check", params={"mode": "release"}).json()
+    assert check["release_ready"] is False
+    assert "final_review_changed" in [b["code"] for b in check["blockers"]]
+    job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
+    assert job["message"] == "Final package published: output/video.mp4 and its files", job
+    check = client.get(f"{API}/production/check", params={"mode": "release"}).json()
+    assert check["release_ready"] is True, check
+
+
+def _finding(code: str) -> dict:
+    return {"severity": "blocker", "stage": "package", "code": code, "artifact": None,
+            "detail": code, "next_action": None}  # fmt: skip
