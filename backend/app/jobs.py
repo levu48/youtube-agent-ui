@@ -211,14 +211,17 @@ PUBLISH_NEEDS_REVIEW = {
     "rejection",
     "needs_final_review": "Nothing was published: the candidate has no final review (G4) yet",
 }
-# The engine refuses a release run whose inputs moved while it checked the candidate
-# (orchestrator.py, P2; seen on the first run back to an earlier chapters setting).
-RELEASE_INPUTS_MOVED = "release inputs changed while the candidate was checked"
+# The engine refuses a release run whose inputs moved under it, exit 9 ``concurrency``, in two
+# places (orchestrator.py, P2): "release inputs changed while the candidate was checked" (seen
+# on the first run back to an earlier chapters setting) and "... while the package was being
+# prepared"; nothing is published either way.
+RELEASE_INPUTS_MOVED = "release inputs changed while"
 RELEASE_RETRY = {
-    "production-candidate": "The engine reports that the release inputs changed while it "
-    "checked the candidate, so it stopped. Nothing was published. Run the build again.",
-    "production-publish": "The engine reports that the release inputs changed while it "
-    "checked the candidate, so nothing was published. Publish again.",
+    "production-candidate": "The engine reports that the release inputs changed during the "
+    "run, so it stopped. Nothing was published. Run the build again.",
+    "production-publish": "The engine reports that the release inputs changed during the run, "
+    "so nothing was published (output/ is unchanged). Publish again; if the approval or the "
+    "candidate changed, it needs a new review first.",
 }
 
 

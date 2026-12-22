@@ -455,6 +455,39 @@ describe("release and the final review (G4)", () => {
     expect(publishBlockReason(pendingReject, false)).toMatch(/recorded final-review \(G4\) approval/);
   });
 
+  it("a pending approval over a rejection is shown as the current decision; the review file is labelled", async () => {
+    const v = studio("final_review_pending", {
+      effective_decision: { decision: "approve", candidate_manifest_sha256: CAND, pending: true },
+    });
+    v.final_review!.review = { ...v.final_review!.review!, decision: "reject" } as never;
+    v.final_review!.history = { ...v.final_review!.history!, entries: [entry(1, "reject"), entry(2, "approve")], pending: "fr-00002" };
+    setup(v);
+    await release();
+    const current = screen.getByText("Current decision (pending):").closest("div")!;
+    expect(within(current).getByText("Approved")).toBeInTheDocument();
+    expect(within(current).getByText(/fr-00002/)).toBeInTheDocument();
+    const file = screen.getByText("Review file (not the current decision):").closest("div")!;
+    expect(within(file).getByText("Rejected")).toBeInTheDocument();
+    expect(screen.queryByText("Current decision:")).not.toBeInTheDocument();
+    expect(screen.getByText(/An approval by Nguyễn Thị Lan \(fr-00002\) is pending\./)).toBeInTheDocument();
+    expect(button(/Publish final package/)).toBeEnabled();
+  });
+
+  it("a pending rejection over an approval is the current decision: Publish refused", async () => {
+    const w = studio("final_review_pending", {
+      effective_decision: { decision: "reject", candidate_manifest_sha256: CAND, pending: true },
+    });
+    w.final_review!.review = { ...w.final_review!.review!, decision: "approve" } as never;
+    w.final_review!.history = { ...w.final_review!.history!, entries: [entry(1, "approve"), entry(2, "reject")], pending: "fr-00002" };
+    setup(w);
+    await release();
+    const cur = screen.getByText("Current decision (pending):").closest("div")!;
+    expect(within(cur).getByText("Rejected")).toBeInTheDocument();
+    expect(within(screen.getByText("Review file (not the current decision):").closest("div")!).getByText("Approved")).toBeInTheDocument();
+    expect(screen.getByText(/A rejection by Nguyễn Thị Lan \(fr-00002\) is pending\./)).toBeInTheDocument();
+    expect(button(/Publish final package/)).toBeDisabled();
+  });
+
   it("Publish lets the reviewer choose the chapters when the approval is for an earlier candidate", async () => {
     const NEW = "9b0c11aa22bb".padEnd(64, "4");
     const v = studio("approved", { effective_decision: { decision: "approve", candidate_manifest_sha256: CAND, pending: false } }, NEW);
@@ -467,6 +500,7 @@ describe("release and the final review (G4)", () => {
     await user.click(button(/Publish final package/));
     const dialog = await screen.findByRole("dialog", { name: "Publish the final package" });
     expect(within(dialog).getByText(/The recorded approval is for an earlier candidate/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/was built without chapter markers/)).toBeInTheDocument();
     const box = within(dialog).getByRole("checkbox", { name: /Add chapter markers/ });
     await user.click(box);
     const go = within(dialog).getByRole("button", { name: /^Publish final package$/ });

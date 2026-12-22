@@ -1724,7 +1724,8 @@ export interface BuildRequest {
   mode: ProductionMode;
   expected_revision: string;
   chapters?: boolean;
-  /** Release only: publish the candidate G4 approved (its own chapters setting is used). */
+  /** Release only: publish the approved candidate. When the approval (the decision the engine will act
+   * on) is of the current candidate manifest, its chapters setting is used; otherwise `chapters` chooses. */
   publish?: boolean;
 }
 

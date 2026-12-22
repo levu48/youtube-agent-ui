@@ -48,6 +48,8 @@ export function ProductionView() {
   const [recorded, setRecorded] = useState<ReviewResponse["result"] | null>(null);
   const [chapters, setChapters] = useState(false);
   const [releaseChapters, setReleaseChapters] = useState(false);
+  // Publishing has its own choice (used only when the approval is for an earlier candidate).
+  const [publishChapters, setPublishChapters] = useState(false);
   const failed = useRef(new Set<string>());
   const v = view.data;
   // As in the narration studio: the backend's active job first, else the one started here,
@@ -151,8 +153,8 @@ export function ProductionView() {
             open={planning !== null}
             onClose={() => setPlanning(null)}
             onStarted={onStarted}
-            chapters={planning === "preview" ? chapters : releaseChapters}
-            onChapters={planning === "preview" ? setChapters : setReleaseChapters}
+            chapters={planning === "preview" ? chapters : planning === "publish" ? publishChapters : releaseChapters}
+            onChapters={planning === "preview" ? setChapters : planning === "publish" ? setPublishChapters : setReleaseChapters}
           />
           {reviewing > 0 ? (
             <FinalReviewDialog

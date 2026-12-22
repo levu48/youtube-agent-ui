@@ -571,8 +571,9 @@ def test_a_pending_rejection_blocks_publishing(client, candidate, fake_cli):
 
 def test_back_to_the_approved_candidates_chapters_through_publish(client, candidate, settings):
     """Approve A (no chapters), build B with chapters: the approval is now for an earlier
-    candidate. Following the refusal's advice, Publish with A's setting rebuilds A and
-    publishes it; with B's setting it stops for a new review, nothing published."""
+    candidate. Following the refusal's advice: Publish with B's setting stops for a new review,
+    nothing published; with A's setting the engine first fails with exit 9 (P2 9ef2221), then
+    publishes A."""
     assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
     a = _view(client)["candidate"]["manifest_sha256"]
     job = _job(client, client.post(f"{API}/production/build", json=_release(client, chapters=True)))
@@ -586,11 +587,20 @@ def test_back_to_the_approved_candidates_chapters_through_publish(client, candid
         "Nothing was published: the candidate this run built or reused"
     )
     assert not (_root(settings) / "output/video.mp4").exists()
+    # As the engine at P2: the first run back to A's setting fails with exit 9 (the chapters
+    # files it dropped "changed"), with the candidate already A again and G4 approved; the
+    # next Publish publishes A.
+    body = _release(client, publish=True)
+    job = _job(client, client.post(f"{API}/production/build", json=body), "failed")
+    assert job["error_code"] == "release_inputs_moved", job
+    assert "nothing was published" in job["message"]
+    assert "--chapters" not in _calls(settings, "resume")[-1]
+    v = _view(client)
+    assert v["candidate"]["manifest_sha256"] == a and v["final_review"]["status"] == "approved"
+    assert not (_root(settings) / "output/video.mp4").exists()
     job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)))
     assert job["message"] == "Final package published: output/video.mp4 and its files", job
     assert _view(client)["candidate"]["manifest_sha256"] == a
-    resume = _calls(settings, "resume")[-1]
-    assert "--chapters" not in resume
 
 
 def test_publish_of_the_approved_current_candidate_ignores_the_chapters_asked(
@@ -619,7 +629,7 @@ def test_release_inputs_moved_is_reported_in_the_engines_terms(client, candidate
     job = _job(client, client.post(f"{API}/production/build", json=_release(client, publish=True)),
                "failed")  # fmt: skip
     assert job["error_code"] == "release_inputs_moved", job
-    assert job["message"].endswith("so nothing was published. Publish again.")
+    assert "so nothing was published (output/ is unchanged). Publish again" in job["message"]
 
 
 def test_the_release_check_reports_a_review_changed_after_publishing(client, candidate):
@@ -646,3 +656,17 @@ def test_the_release_check_reports_a_review_changed_after_publishing(client, can
 def _finding(code: str) -> dict:
     return {"severity": "blocker", "stage": "package", "code": code, "artifact": None,
             "detail": code, "next_action": None}  # fmt: skip
+
+
+def test_a_damaged_history_reports_no_pending_decision(client, candidate, fake_cli):
+    """As the engine (review_history.pending_entry): never a pending decision on a damaged
+    history; the review file is then the decision."""
+    assert (
+        client.post(f"{API}/production/review", json=_review(client, "reject")).status_code == 200
+    )
+    fake_cli.env["FAKE_MODE"] = "production_review_crash"
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code >= 500
+    fake_cli.env["FAKE_MODE"] = "production_history_damaged"
+    v = _view(client)
+    assert v["final_review"]["history"]["pending"] is None
+    assert v["effective_decision"]["decision"] == "reject"

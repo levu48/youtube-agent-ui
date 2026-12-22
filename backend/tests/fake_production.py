@@ -27,7 +27,7 @@ Modes (FAKE_MODE): ``production_slow`` (each scene takes 0.3 s), ``production_fa
 fails, exit 1 ``internal_error``), ``production_busy`` (another run holds the lease),
 ``production_review_crash`` (a G4 decision killed after the history's commit point: pending),
 ``production_inputs_moved`` (a release run refused with the engine's exit 9 "release inputs
-changed while the candidate was checked"), ``production_recovery`` (an interrupted
+changed while the package was being prepared"), ``production_recovery`` (an interrupted
 publication is pending), ``production_cli_captions``
 (a CLI ``resume --through captions`` that re-runs render and captions and stops before
 composite), ``production_captions_rebuilt`` (captions rebuilt, render and composite reused:
@@ -199,6 +199,10 @@ def _gates(root: Path, mode: str) -> dict:
 # ---------------------------------------------------------------------- G4 (engine P2)
 
 
+class _InputsMoved(Exception):
+    """The engine's ConcurrencyError for release inputs that moved during the run (exit 9)."""
+
+
 def _g4_finding(code: str, detail: str, nxt: str | None) -> dict:
     return {"severity": "blocker", "stage": "package", "code": code, "artifact": None,
             "detail": detail, "next_action": nxt}  # fmt: skip
@@ -221,15 +225,23 @@ def _history(root: Path) -> dict:
     problems = ["entry fr-00001: prev_sha256 does not chain"] if damaged else []
     return {"file": HISTORY, "sha256": hashlib.sha256(data).hexdigest() if data else None,
             "intact": not problems, "problems": problems,
-            "entries": [] if problems else entries, "pending": _pending_id(root, entries),
+            "entries": [] if problems else entries,
+            "pending": None if problems else _pending_id(root, entries),
             "changed_outside_tool": False}  # fmt: skip
 
 
 def _pending_id(root: Path, entries: list[dict]) -> str | None:
-    """As the engine (review_history.pending_entry): the marker names the history's last
-    decision, and the review file is not that decision's."""
+    """As the engine (review_history.pending_entry; never for a damaged history, which the
+    caller checks): the marker names the history's last decision by id and digest, that
+    decision carries a review, and the review file is not that decision's."""
+    if os.environ.get("FAKE_MODE") == "production_history_damaged":
+        return None
     marker = _load(root, PENDING)
     if not marker or not entries or marker.get("entry_id") != entries[-1]["id"]:
+        return None
+    last = entries[-1]
+    digest = hashlib.sha256(json.dumps(last, sort_keys=True).encode()).hexdigest()
+    if marker.get("entry_sha256") != digest or not last.get("review"):
         return None
     return None if _sha(root / REVIEW) == entries[-1]["review_file_sha256"] else entries[-1]["id"]
 
@@ -678,8 +690,19 @@ class _Build:
         cm = {"schema_version": "m6-candidate-1", "project_id": "prj-fake",
               "video": paths["video"], "files": dict(sorted(files.items()))}  # fmt: skip
         raw = json.dumps(cm, sort_keys=True, indent=2).encode()
+        before = _load(self.root, CAND) or {}
         if _sha(self.root / CAND) != hashlib.sha256(raw).hexdigest():
             _write(self.root, CAND, raw)
+        # As the engine at P2 9ef2221: the first run back from a candidate with chapters to one
+        # without finds the chapters files it dropped among the release inputs that "changed"
+        # while it checked the candidate, exit 9 (the manifest is already rewritten; the next
+        # run goes on).
+        dropped = [r for r in (f"{RELEASE}/chapters.json", f"{RELEASE}/chapters.txt")
+                   if r in (before.get("files") or {}) and r not in files]  # fmt: skip
+        if dropped:
+            raise _InputsMoved(f"release inputs changed while the candidate was checked "
+                               f"({', '.join(dropped)}); nothing was published. Run resume "
+                               "again.")  # fmt: skip
         status, findings, review = _g4(self.root)
         rec = {"status": "running", "started_at": None, "attempts": 1, "outputs": {}}
         self.recs["package"] = rec
@@ -778,9 +801,11 @@ class _Build:
 
     def run(self) -> int:
         if os.environ.get("FAKE_MODE") == "production_inputs_moved" and self.mode == "release":
-            return _error("concurrency", 9, "release inputs changed while the candidate was "
-                          "checked (render/production/release/chapters.json); nothing was "
-                          "published. Run resume again.")  # fmt: skip
+            # the engine's other exit 9 (orchestrator._check_dependencies)
+            return _error("concurrency", 9, "release inputs changed while the package was being "
+                          "prepared (production-review.json); nothing was published and the "
+                          "previous package is unchanged. Run resume again (a changed approval "
+                          "or candidate needs a new review).")  # fmt: skip
         _write(self.root, RUN, {"command": "resume", "pid": os.getpid(), "started_at": _now(),
                                 "run_id": self.run_id})  # fmt: skip
         # As the engine (P2): a G4 decision recorded but never written is completed first.
@@ -795,6 +820,9 @@ class _Build:
             for name in MEDIA[: MEDIA.index(through) + 1]:
                 self.stage(name, getattr(self, name))
             g4 = self.release_package() if self.mode == "release" else None
+        except _InputsMoved as exc:
+            self.metrics("failed", "concurrency")
+            return _error("concurrency", 9, str(exc))
         except KeyboardInterrupt:
             self.fail("interrupted", "KeyboardInterrupt")
             _log(f"stage {self.current} ({self.mode}): interrupted")
@@ -942,7 +970,8 @@ def _review(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0911
         "history_reset": None,
     }  # fmt: skip
     entries.append(entry)
-    _write(root, PENDING, {"entry_id": entry["id"]})
+    digest = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+    _write(root, PENDING, {"entry_id": entry["id"], "entry_sha256": digest})
     _write(root, HISTORY, doc)  # the commit point
     if os.environ.get("FAKE_MODE") == "production_review_crash":
         return _error("internal_error", 1, "killed after the history commit")  # as a timeout
@@ -975,10 +1004,10 @@ def _check(root: Path, mode: str) -> int:
     pkg = state["package"]
     published = mode == "release" and bool(pkg) and pkg["mode"] == "release"
     if mode == "release" and built and not published:
-        blockers += state["final_review"]["findings"] or [
-            {"severity": "blocker", "stage": "package", "code": "not_published",
-             "artifact": "output/video.mp4", "detail": "the approved candidate is not published",
-             "next_action": "resume --through package --mode release"}]  # fmt: skip
+        # As the engine: G4 judged again, and no release package in output/ yet.
+        blockers += state["final_review"]["findings"]
+        blockers.append(_g4_finding("package_missing", "no release package in output/",
+                                    "ytagent resume --through package --mode release"))  # fmt: skip
     if mode == "release" and published:
         # As the engine (production_check, P2): G4 is judged again, and the package must be the
         # reviewed candidate under the review file it was packaged with.

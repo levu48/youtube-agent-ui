@@ -11,6 +11,9 @@ import { ApiError, api, type BuildRequest, type ProductionStudio } from "@/lib/a
 import { planAction, shortHash, stageLabel } from "@/lib/production-status";
 import { qk } from "@/lib/queries";
 
+/** Bound in the candidate manifest when the candidate was built with chapter markers (engine P2). */
+const CANDIDATE_CHAPTERS = "render/production/release/chapters.json";
+
 const REFRESH_ON = [
   "revision_conflict", "recovery_required", "engine_busy", "engine_conflict", "not_buildable",
   "not_approved", "already_approved",
@@ -126,6 +129,10 @@ export function BuildDialog({
               <code>{shortHash(view.effective_decision?.candidate_manifest_sha256 ?? view.final_review?.review?.candidate_manifest_sha256)}</code>
               ), not the current one. Choose the chapter-markers setting that candidate was built with: the engine publishes
               only if the rebuild is the approved candidate; otherwise it stops for a new review and nothing is published.
+            </p>
+            <p>
+              The current candidate (<code>{shortHash(candidate?.manifest_sha256)}</code>) was built{" "}
+              {candidate?.files?.[CANDIDATE_CHAPTERS] ? "with" : "without"} chapter markers.
             </p>
             <label className="flex items-center gap-2">
               <input

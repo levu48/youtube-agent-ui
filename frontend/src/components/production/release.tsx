@@ -13,6 +13,7 @@ import {
   ApiError,
   api,
   type FinalReviewHistory,
+  type FinalReviewHistoryEntry,
   type ProductionFinding,
   type ProductionStudio,
   type QaReport,
@@ -107,6 +108,19 @@ function Hashes({ manifest, video }: { manifest: string | null | undefined; vide
   );
 }
 
+/** The pending decision (recorded in the history, its review file not written), in words. */
+export function pendingEntry(history: FinalReviewHistory | undefined | null): FinalReviewHistoryEntry | null {
+  if (!history?.pending) return null;
+  return history.entries.find((e) => e.id === history.pending) ?? null;
+}
+
+function pendingText(history: FinalReviewHistory): string {
+  const e = pendingEntry(history);
+  if (!e) return `Decision ${history.pending} is pending.`;
+  const what = e.action === "approve" ? "An approval" : e.action === "reject" ? "A rejection" : "A decision";
+  return `${what} by ${e.by_reviewer ?? "an unnamed reviewer"} (${e.id}) is pending.`;
+}
+
 /** The G4 history as the engine reports it (engine P2): every decision, newest first. */
 export function ReviewHistory({ history }: { history: FinalReviewHistory | undefined }) {
   if (!history) return null;
@@ -126,7 +140,8 @@ export function ReviewHistory({ history }: { history: FinalReviewHistory | undef
       ) : null}
       {history.pending ? (
         <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-          Decision {history.pending} is recorded in the history but its review file was not written; the engine completes it on its next run or review.
+          {pendingText(history)} It is recorded in the history but its review file was not written; the engine completes it on
+          its next run or review.
         </p>
       ) : null}
       {history.changed_outside_tool ? (
@@ -351,6 +366,7 @@ export function ReleaseSection({
   const vttRec = cand?.files?.[CANDIDATE_VTT] ?? null;
   const vtt = vttRec?.intact ? vttRec : null;
   const review = fr?.review ?? null;
+  const pending = pendingEntry(fr?.history);
   return (
     <section aria-labelledby="p-release-h" className="space-y-5">
       <div className={card}>
@@ -439,10 +455,27 @@ export function ReleaseSection({
               {video && !vtt ? <p className="text-sm text-danger">The candidate&apos;s captions file is missing or changed; no captions are shown.</p> : null}
             </>
           )}
+          {pending && (pending.action === "approve" || pending.action === "reject") ? (
+            <div className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <p className="flex flex-wrap items-center gap-2">
+                <span>Current decision (pending):</span>
+                <StatusBadge presentation={reviewActionPresentation(pending.action)} prefix="Decision" />
+                <span>
+                  by {pending.by_reviewer}, {formatDateTime(pending.at)} ({pending.id})
+                </span>
+              </p>
+              <p className="text-xs">
+                Recorded in the history; its review file was not written. The engine completes it on its next run or review,
+                and acts on it. For candidate{" "}
+                <code title={pending.candidate_manifest_sha256 ?? undefined}>{shortHash(pending.candidate_manifest_sha256)}</code>
+                {cand && pending.candidate_manifest_sha256 !== cand.manifest_sha256 ? " — not the current candidate" : ""}
+              </p>
+            </div>
+          ) : null}
           {review ? (
             <div className="space-y-1 rounded-lg border bg-surface-muted p-3 text-sm">
               <p className="flex flex-wrap items-center gap-2">
-                <span>Current decision:</span>
+                <span>{pending ? "Review file (not the current decision):" : "Current decision:"}</span>
                 <StatusBadge presentation={reviewActionPresentation(review.decision)} prefix="Decision" />
                 <span>
                   by {review.reviewer}, {formatDateTime(review.reviewed_at)}

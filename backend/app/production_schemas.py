@@ -21,9 +21,10 @@ class _Strict(BaseModel):
 class BuildRequest(_Strict):
     """``resume --through package --mode M --expect-revision R --json [--chapters]``
     (``/plan`` adds ``--dry-run``). ``publish`` (release only): publish the candidate G4
-    approved. While G4 approves the current candidate, its own chapters setting is used (the
-    request's is ignored); while the approval is for another candidate, ``chapters`` chooses
-    the setting the rebuild uses (the engine publishes only the approved candidate)."""
+    approved. When the approval (the decision the engine will act on) is of the current
+    candidate manifest, that manifest's chapters setting is used (the request's is ignored);
+    when it is of another candidate, ``chapters`` chooses the setting the rebuild uses (the
+    engine publishes only the approved candidate)."""
 
     mode: Literal["preview", "release"]
     expected_revision: Annotated[str, Field(pattern=HEX64)]
