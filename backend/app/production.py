@@ -1,5 +1,7 @@
-"""Production (M6 UI-A): the engine's ``production-state`` snapshot, kept current, and the
-preview video and its captions read by mode and expected content hash.
+"""Production (M6 UI-A, UI-B): the engine's ``production-state`` snapshot, kept current, and
+each mode's video and its captions read by mode and expected content hash: the preview from
+the preview composite's record, the release candidate from the engine's candidate manifest
+(which binds the video and its captions together, so they always belong to each other).
 
 The engine is authoritative. This module never writes a project file. It keeps the latest
 ``production-state`` result per project and, before that result authorises a media read,
@@ -30,8 +32,14 @@ from app.visuals import _StatCache
 
 # The engine's fixed production paths (engine production/models.py). A record naming any
 # other path is never served.
-VIDEO_PATHS = {"preview": "render/production/preview/preview.mp4"}
-CAPTIONS_PATHS = {"preview": "render/production/preview/captions.vtt"}
+VIDEO_PATHS = {
+    "preview": "render/production/preview/preview.mp4",
+    "release": "render/production/release/final-candidate.mp4",
+}
+CAPTIONS_PATHS = {
+    "preview": "render/production/preview/captions.vtt",
+    "release": "render/production/release/captions.vtt",
+}
 MAX_CAPTIONS_BYTES = 16 * 1024 * 1024
 MEDIA_VERIFICATIONS = 2  # whole-file hashes of new videos/captions running at once
 # Records whose identity a kept snapshot depends on (any change: run production-state again).
@@ -45,10 +53,13 @@ ANCHORS = (
     "render/production/run.json",
     "render/production/release/candidate-manifest.json",
     "production-review.json",
+    "production-review-history.json",
+    "production-review.pending.json",
+    "voice-clearance.json",
 )
 
-__all__ = ["CAPTIONS_PATHS", "VIDEO_PATHS", "ProductionSnapshots", "captions_record",
-           "open_captions", "open_video", "video_record"]  # fmt: skip
+__all__ = ["CAPTIONS_PATHS", "VIDEO_PATHS", "ProductionSnapshots", "candidate_record",
+           "captions_record", "open_captions", "open_video", "video_record"]  # fmt: skip
 
 
 @dataclass
@@ -80,6 +91,10 @@ def hashed_files(data: dict[str, Any]) -> dict[str, str]:
         caps = mode.get("captions") if isinstance(mode.get("captions"), dict) else {}
         for rec in (caps.get("files") or {}).values():
             out.update(_files(rec))
+    cand = candidate_record(data)
+    if cand is not None:
+        out.update(_files(cand.get("video")))
+        out.update(_files((cand.get("files") or {}).get(CAPTIONS_PATHS["release"])))
     # Not the package outputs: nothing is served from them, and output/ holds a full copy of
     # the video (hashing it would double the cost of every first media read).
     return out
@@ -148,13 +163,33 @@ def _mode_record(snapshot: dict, mode: str, key: str) -> dict | None:
     return rec if isinstance(rec, dict) else None
 
 
+def candidate_record(snapshot: dict) -> dict | None:
+    """The release candidate as the engine reports it, if its manifest is valid (a
+    ``problem`` means it is not)."""
+    cand = snapshot.get("candidate")
+    if not isinstance(cand, dict) or "problem" in cand or not isinstance(cand.get("files"), dict):
+        return None
+    return cand
+
+
 def video_record(snapshot: dict, mode: str) -> dict | None:
-    """The mode's video as the engine reports it (``modes[mode].video``)."""
+    """The mode's video as the engine reports it: the preview composite's video
+    (``modes.preview.video``), or the release candidate's (``candidate.video``), the exact
+    file a final review is bound to."""
+    if mode == "release":
+        cand = candidate_record(snapshot)
+        rec = cand.get("video") if cand else None
+        return rec if isinstance(rec, dict) else None
     return _mode_record(snapshot, mode, "video")
 
 
 def captions_record(snapshot: dict, mode: str) -> dict | None:
-    """The mode's WebVTT captions file as the engine reports it."""
+    """The mode's WebVTT captions file as the engine reports it (for the release, the file the
+    candidate manifest binds to its video)."""
+    if mode == "release":
+        cand = candidate_record(snapshot)
+        rec = (cand.get("files") or {}).get(CAPTIONS_PATHS["release"]) if cand else None
+        return rec if isinstance(rec, dict) else None
     caps = _mode_record(snapshot, mode, "captions") or {}
     files = caps.get("files") if isinstance(caps.get("files"), dict) else {}
     rec = files.get("vtt")

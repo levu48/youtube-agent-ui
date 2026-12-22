@@ -1,8 +1,9 @@
-"""Production API (M6 UI-A): the engine's production snapshot, its QA report and run metrics,
-the dry-run plan of a preview build, the build as a job, and the preview video and its
-captions served by mode and expected hash.
+"""Production API (M6 UI-A, UI-B): the engine's production snapshot, its QA report and run
+metrics, the dry-run plan of a build, the build as a job (a preview, the release candidate, or
+publishing the approved candidate), the final review (G4) bound to the candidate, and each
+mode's video and its captions served by mode and expected hash.
 
-Video is built only through ``resume --through package --mode preview`` (decision 1), with the
+Video is built only through ``resume --through package --mode M`` (decision 1), with the
 engine's render defaults and the backend's ``--render-workers`` / ``--max-work-disk-gb``
 (decision 2); never standalone ``render``, never a provider, network, paid, quality or output
 flag. Every build and plan is pre-checked against a fresh ``production-state`` (pending
@@ -28,7 +29,7 @@ from app.engine import commands
 from app.engine.errors import redact
 from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
 from app.errors import ApiError
-from app.production_schemas import BuildRequest
+from app.production_schemas import BuildRequest, ReviewRequest
 from app.projects import ProjectRow
 from app.schemas import JobCreated
 from app.state import AppState, get_state
@@ -81,12 +82,19 @@ def _view(s: AppState, row: ProjectRow, snap: dict) -> dict:
         run = out["run"]
         out["run"] = {**run, "command": redact(str(run.get("command") or ""))[:40] or None}
     out["active_job_id"] = active.id if active else None
+    out["review_supported"] = review_supported(snap)
     out["fixture_allowed"] = s.settings.allow_fixture_provider
     out["render"] = {
         "workers": s.settings.render_workers,
         "max_work_disk_gb": s.settings.max_work_disk_gb,
     }
     return out
+
+
+def review_supported(snap: dict) -> bool:
+    """Whether the engine has the G4 contract (P2, D-129): its snapshot reports the history."""
+    fr = snap.get("final_review")
+    return isinstance(fr, dict) and isinstance(fr.get("history"), dict)
 
 
 @router.get("/projects/{project_id}/production")
@@ -218,6 +226,9 @@ def _findings(value: object) -> list[dict]:
 
 
 _PLAIN = {"ffmpeg_missing", "provider_unavailable", "voice_not_installed", "g1_not_current"}
+# G4 (engine P2): the decision the engine refuses to record, and why.
+G4_CODES = ("needs_final_review", "final_review_rejected", "final_review_stale",
+            "final_review_invalid", "final_review_pending")  # fmt: skip
 
 
 def _production_failure(res, what: str) -> ApiError:
@@ -251,7 +262,33 @@ def _production_failure(res, what: str) -> ApiError:
             "Another engine run is using this project. Nothing was started; try again when it "
             "has finished.",
         )
-    if code == "production_blocked":
+    if code == "candidate_changed":
+        return ApiError(
+            409,
+            "candidate_changed",
+            "The release candidate is no longer the one you watched (a build changed it). "
+            "Nothing was recorded. Reload, watch the current candidate, and review it.",
+            {"current_candidate": _rev(details.get("current"))},
+        )
+    if code == "release_blocked":
+        return ApiError(
+            409,
+            "release_blocked",
+            "The engine's objective release checks fail, so the candidate cannot be approved. "
+            "Nothing was recorded. You can still reject it.",
+            {"findings": _findings(details.get("findings"))},
+        )
+    if code == "history_tampered":
+        problems = details.get("problems") if isinstance(details.get("problems"), list) else []
+        return ApiError(
+            409,
+            "history_tampered",
+            "The final-review history is not intact, so the engine records no approval on it. "
+            "Restore it, or record a rejection (which keeps the damaged file and starts a new "
+            "history).",
+            {"problems": [redact(str(p))[:300] for p in problems][:20]},
+        )
+    if code in ("production_blocked", "release_blocked"):
         return ApiError(
             409,
             "production_blocked",
@@ -265,6 +302,10 @@ def _production_failure(res, what: str) -> ApiError:
     if res.exit_code == 9:
         return ApiError(409, "engine_conflict", "Another engine run is using this project.")
     return ApiError(502, res.classification.code, first or res.classification.summary)
+
+
+def _rev(value: object) -> str | None:
+    return value if engine_revision({"revision": value}) else None
 
 
 def _ok_json(res) -> dict:
@@ -369,50 +410,266 @@ async def _plan(s: AppState, root, body: BuildRequest) -> dict:
 # ---------------------------------------------------------------------- plan and build
 
 
+def _candidate_chapters(snap: dict) -> bool:
+    """Whether the release candidate was built with chapter markers: the candidate binds its
+    staged ``chapters.json`` (engine D-109). Publishing must rebuild exactly that candidate."""
+    cand = P.candidate_record(snap) or {}
+    return "render/production/release/chapters.json" in (cand.get("files") or {})
+
+
+def _g4_status(snap: dict) -> str | None:
+    fr = snap.get("final_review") if isinstance(snap.get("final_review"), dict) else {}
+    status = fr.get("status")
+    return status if isinstance(status, str) else None
+
+
+def _check_intent(snap: dict, body: BuildRequest) -> BuildRequest:
+    """A release build is either a candidate build or publishing (G4 approved for the current
+    candidate, decision 5), as the engine reports G4 now. Publishing uses the candidate's own
+    chapters setting."""
+    if body.mode != "release":
+        return body
+    approved = _g4_status(snap) == "approved"
+    if body.publish and not approved:
+        raise ApiError(
+            409,
+            "not_approved",
+            "The engine does not report the final review (G4) as approved for the current "
+            "candidate, so nothing can be published. Nothing was started.",
+            {"g4": _g4_status(snap)},
+        )
+    if body.publish:
+        return body.model_copy(update={"chapters": _candidate_chapters(snap)})
+    return body
+
+
+def _would_publish(snap: dict, body: BuildRequest, plan: dict) -> bool:
+    """Whether a release run would publish: G4 approves the current candidate, the engine
+    plans to rebuild nothing, and the chapters setting is the candidate's (so the run rebuilds
+    the very same candidate, which the approval applies to). A candidate build that would
+    publish is refused: publishing is its own, explicit action (decision 5)."""
+    return (
+        body.mode == "release"
+        and _g4_status(snap) == "approved"
+        and not plan.get("would_rebuild")
+        and body.chapters == _candidate_chapters(snap)
+    )
+
+
+def _already_approved() -> ApiError:
+    return ApiError(
+        409,
+        "already_approved",
+        "The current candidate is approved and nothing would change, so building it again "
+        "would publish the final package. Use Publish final package… instead. Nothing was "
+        "started.",
+    )
+
+
 @router.post("/projects/{project_id}/production/plan")
 async def production_plan(project_id: str, body: BuildRequest, s: State) -> dict:
-    """``resume --through package --mode preview --dry-run --expect-revision R --json``: what a
+    """``resume --through package --mode M --dry-run --expect-revision R --json``: what a
     build would run, reuse or stop at, and why (the engine's preflight blockers). The engine
     reads one snapshot and writes nothing (no lock, no file)."""
     await _supported(s)
     row = s.projects.require(project_id)
     root = s.projects.confined_root(row)
-    await _precheck(s, row, root, body.expected_revision)
+    snap = await _precheck(s, row, root, body.expected_revision)
+    body = _check_intent(snap, body)
     plan = await _plan(s, root, body)
     plan["fixture_refused"] = bool(
         (plan.get("voice") or {}).get("provider") == "fixture"
         and not s.settings.allow_fixture_provider
     )
+    plan["publish"] = body.publish
+    plan["would_publish"] = _would_publish(snap, body, plan)
     return plan
+
+
+BUILD_JOBS = {"preview": "production-build", "candidate": "production-candidate",
+              "publish": "production-publish"}  # fmt: skip
 
 
 @router.post("/projects/{project_id}/production/build", response_model=JobCreated, status_code=202)
 async def production_build(project_id: str, body: BuildRequest, s: State) -> JobCreated:
-    """``resume --through package --mode preview --expect-revision R --json [--chapters]`` as
-    a job. Refused first when the engine's own dry run reports a blocker (nothing would be
-    built) or a fixture voice this app does not allow. The engine re-checks everything."""
+    """``resume --through package --mode M --expect-revision R --json [--chapters]`` as a
+    job: a preview, the release candidate, or publishing the approved candidate (decision 5:
+    a separate, explicit action, never started by an approval). Refused first when the
+    engine's own dry run reports a blocker (nothing would be built) or a fixture voice this app
+    does not allow. The engine re-checks everything, G4 included."""
     await _supported(s)
     row = s.projects.require(project_id)
     root = s.projects.confined_root(row)
     with s.jobs.exclusive(row.id):
-        await _precheck(s, row, root, body.expected_revision)
+        snap = await _precheck(s, row, root, body.expected_revision)
+        body = _check_intent(snap, body)
         plan = await _plan(s, root, body)
         _fixture_refused(s, plan)
         if plan["stops_at"] is not None or plan["preflight"]:
+            what = {"preview": "the preview", "release": "the release candidate"}[body.mode]
             raise ApiError(
                 409,
                 "not_buildable",
-                "The engine reports why it cannot build the preview now. Nothing was started.",
+                f"The engine reports why it cannot build {what} now. Nothing was started.",
                 {"stops_at": plan["stops_at"], "findings": plan["preflight"][:10]},
             )
+        if not body.publish and _would_publish(snap, body, plan):
+            raise _already_approved()
+        if body.publish and plan["would_rebuild"]:
+            raise ApiError(
+                409,
+                "would_rebuild",
+                "The engine plans to rebuild part of the candidate, so the approved candidate "
+                "would not be the one published (the approval would no longer apply). Nothing "
+                "was started. Reload and review the current state.",
+            )
         args = _resume_args(s, root, body, dry_run=False)
+    kind = "preview" if body.mode == "preview" else "publish" if body.publish else "candidate"
     job = s.jobs.submit(
-        project_id, "production-build", args, {"mode": body.mode, "chapters": body.chapters}
-    )
+        project_id, BUILD_JOBS[kind], args,
+        {"mode": body.mode, "chapters": body.chapters, "publish": body.publish},
+    )  # fmt: skip
     s.production.invalidate(row.id)
     s.engine.invalidate(row.id)
     s.projects.touch(project_id)
     return JobCreated(job_id=job.id, project_id=project_id, status=job.status)
+
+
+# ---------------------------------------------------------------------- final review (G4)
+
+
+def _reset(value: object) -> dict | None:
+    """A damaged history archived and a new one started (engine P2): the archive's name."""
+    if not isinstance(value, dict):
+        return None
+    damaged = value.get("damaged_file")
+    return {"damaged_file": redact(str(damaged))[:200] if damaged else None}
+
+
+def _review_result(data: dict) -> dict:
+    entry = data.get("history_entry") if isinstance(data.get("history_entry"), dict) else {}
+    return {
+        "decision": data.get("decision") if data.get("decision") in ("approve", "reject") else None,
+        "reviewer": redact(str(data.get("reviewer") or ""))[:200],
+        "reviewed_at": str(data.get("reviewed_at") or "")[:40] or None,
+        "candidate_manifest_sha256": _rev(data.get("candidate_manifest_sha256")),
+        "candidate_video_sha256": _rev(data.get("candidate_video_sha256")),
+        "checklist_confirmed": data.get("checklist_confirmed") is True,
+        "history_entry": {
+            "id": str(entry.get("id") or "")[:20] or None,
+            "seq": entry.get("seq") if isinstance(entry.get("seq"), int) else None,
+            "action": str(entry.get("action") or "")[:20] or None,
+        },
+        "observed_external_change": data.get("observed_external_change") is True,
+        "completed_pending": (
+            str(data["completed_pending"])[:20] if data.get("completed_pending") else None
+        ),
+        "history_reset": _reset(data.get("history_reset")),
+        "previous_revision": _rev(data.get("previous_revision")),
+        "revision": _rev(data.get("revision")),
+        "meaning": redact(str(data.get("meaning") or ""))[:600] or None,
+    }
+
+
+def _check_review(snap: dict, body: ReviewRequest) -> None:
+    """Refuse before the engine runs when the candidate is not the one the reviewer watched,
+    is not current, or (approving) the confirmed checklist is not the engine's."""
+    if not review_supported(snap):
+        raise ApiError(
+            502,
+            "engine_unsupported",
+            "This engine has no final-review contract (engine P2, D-129: production-review "
+            "--json --expect-candidate and its history). Update youtube-agent to the pinned "
+            "ENGINE_REF.",
+        )
+    cand = P.candidate_record(snap)
+    raw = snap.get("candidate") if isinstance(snap.get("candidate"), dict) else None
+    current = raw.get("manifest_sha256") if raw else None
+    if current is None:
+        raise ApiError(
+            409,
+            "candidate_missing",
+            "There is no release candidate to review: build the release candidate first. "
+            "Nothing was recorded.",
+        )
+    if current != body.expected_candidate:
+        raise ApiError(
+            409,
+            "candidate_changed",
+            "The release candidate is no longer the one you watched (a build changed it). "
+            "Nothing was recorded. Reload, watch the current candidate, and review it.",
+            {"current_candidate": _rev(current), "checked_by": "backend"},
+        )
+    if cand is None or cand.get("current") is not True:
+        raise ApiError(
+            409,
+            "candidate_not_current",
+            "The engine reports the release candidate's files as missing or changed, so it "
+            "cannot be reviewed. Rebuild the release candidate. Nothing was recorded.",
+        )
+    if body.decision == "approve":
+        fr = snap.get("final_review") if isinstance(snap.get("final_review"), dict) else {}
+        checklist = fr.get("checklist") if isinstance(fr.get("checklist"), list) else None
+        if not checklist or list(body.confirmed_checklist) != checklist:
+            raise ApiError(
+                422,
+                "checklist_incomplete",
+                "Approving needs every item of the engine's final-review checklist confirmed. "
+                "Nothing was recorded.",
+            )
+
+
+@router.post("/projects/{project_id}/production/review")
+async def production_review(project_id: str, body: ReviewRequest, s: State) -> dict:
+    """``production-review --json --expect-revision R --expect-candidate C --reviewer N
+    --decision D [--comment T] [--confirm-checklist]`` (engine P2, decision 4): G4 for exactly
+    the candidate the reviewer watched. The engine refuses a changed candidate
+    (``candidate_changed``), another revision, or an approval while an objective release check
+    fails (``release_blocked``), and records every decision in its hash-chained history.
+    Approving never publishes. If the answer is lost (timeout), the outcome is unknown: the
+    page reads the state again."""
+    await _supported(s)
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    with s.jobs.exclusive(row.id):
+        snap = await _precheck(s, row, root, body.expected_revision)
+        _check_review(snap, body)
+        try:
+            args = commands.production_review_args(
+                root, expect_revision=body.expected_revision,
+                expect_candidate=body.expected_candidate, reviewer=body.reviewer,
+                decision=body.decision, comment=body.comment,
+                confirm_checklist=body.decision == "approve",
+            )  # fmt: skip
+        except commands.ArgumentError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from None
+        try:
+            res = await s.engine.production_review(args)
+        except Exception as exc:
+            pe = to_public(exc, operation="production-review")
+            raise ApiError(pe.status, pe.code, pe.message) from None
+        finally:
+            s.production.invalidate(row.id)
+            s.engine.invalidate(row.id)
+            s.projects.touch(row.id)
+        if res.timed_out:
+            raise ApiError(
+                504,
+                "engine_timeout",
+                "The engine did not answer in time, so whether the review was recorded is "
+                "unknown. Reload the studio to see the engine's final-review history before "
+                "trying again.",
+            )
+        if res.exit_code != 0:
+            raise _production_failure(res, "record the final review")
+        data = _ok_json(res)
+    # The decision is recorded: report it even if the state cannot be read again right now
+    # (the page then reads it itself).
+    try:
+        production = _view(s, row, await _snapshot(s, row, root, fresh=True))
+    except ApiError:
+        production = None
+    return {"result": _review_result(data), "production": production}
 
 
 # ---------------------------------------------------------------------- media

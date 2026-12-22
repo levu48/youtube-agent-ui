@@ -1199,6 +1199,20 @@ def _cli_json(*args: str) -> dict:
     return json.loads(out.stdout) if out.stdout.strip().startswith("{") else {}
 
 
+def _cli_err(*args: str) -> dict:
+    """A refused engine command's ``--json`` error envelope (``error``)."""
+    out = subprocess.run(
+        ["uv", "run", "--no-sync", "ytagent", *args],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert out.returncode != 0, out.stdout[-2000:]
+    return json.loads(out.stdout)["error"]
+
+
 def test_narration_studio_with_real_engine(settings):
     """M5 UI-A on the real engine (D-125, fixture voice, offline): the read-only snapshot and
     catalogue, settings written by the engine, the dry-run plan, narration as a job with
@@ -1475,7 +1489,8 @@ def test_production_preview_with_real_engine(settings):
     after G1, the engine's dry run, a preview build as a job with progress lines, stopped
     (the engine records the stage ``interrupted``), built again to completion, the video and
     captions served by hash (an outdated hash refused), the QA report and metrics (no network,
-    no cost), and the same revision from the CLI."""
+    no cost), and the same revision from the CLI. UI-B: a release refused with the engine's
+    blockers, and G4 with no candidate (decision 9)."""
     import hashlib
 
     settings.allow_fixture_provider = True
@@ -1585,3 +1600,34 @@ def test_production_preview_with_real_engine(settings):
         cli = _cli_json("production-state", f"--project-root={root}", "--json")
         assert cli["revision"] == view["revision"]
         assert cli["modes"]["preview"]["video"]["sha256"] == video["sha256"]
+
+        # M6 UI-B: a release is refused with the engine's own blockers (G2, G3 open on a
+        # fixture project), and G4 has no candidate to review.
+        rel = {"mode": "release", "expected_revision": view["revision"]}
+        plan = c.post(f"{api}/production/plan", json=rel)
+        assert plan.status_code == 200, plan.text
+        plan = plan.json()
+        assert plan["stops_at"] is not None and plan["preflight"], plan
+        assert {f["severity"] for f in plan["preflight"]} == {"blocker"}
+        r = c.post(f"{api}/production/build", json=rel)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "not_buildable", r.text
+        assert r.json()["error"]["details"]["findings"]
+        r = c.post(f"{api}/production/build", json={**rel, "publish": True})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "not_approved", r.text
+        view = c.get(f"{api}/production").json()
+        assert view["candidate"] is None
+        assert view["final_review"]["status"] == "candidate_missing"
+        assert view["modes"]["release"]["gates"]["G4 final cut"] == "candidate_missing"
+        review = {"expected_revision": view["revision"], "expected_candidate": "0" * 64,
+                  "decision": "reject", "reviewer": "Nguyễn Văn A"}  # fmt: skip
+        r = c.post(f"{api}/production/review", json=review)
+        if view["review_supported"]:  # the engine has P2 (D-129)
+            assert view["final_review"]["history"]["entries"] == []
+            assert r.status_code == 409 and r.json()["error"]["code"] == "candidate_missing"
+            # the engine itself refuses a review without a candidate
+            cli = _cli_err("production-review", f"--project-root={root}", "--reviewer=Nguyễn Văn A",
+                           "--decision=reject", "--json")  # fmt: skip
+            assert cli["code"] == "production_blocked"
+            assert cli["details"]["findings"][0]["code"] == "candidate_missing"
+        else:  # an engine before P2: no G4 from the browser
+            assert r.status_code == 502 and r.json()["error"]["code"] == "engine_unsupported"

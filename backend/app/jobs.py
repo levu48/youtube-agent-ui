@@ -58,11 +58,30 @@ SUCCESS_MESSAGES = {
     "visuals-acquire": "Image search finished",
     "narrate": "Narration finished",
     "production-build": "Preview build finished",
+    "production-candidate": "Release candidate built",
+    "production-publish": "Final package published",
 }
 
 # Job types whose exit 16 is a refusal, not a gate report: ``resume`` exits 16 when a blocker
 # stopped it before building anything (engine P1, ``production_blocked``).
-GATE_IS_FAILURE = {"production-build"}
+GATE_IS_FAILURE = {"production-build", "production-candidate", "production-publish"}
+BUILD_JOBS = GATE_IS_FAILURE
+RELEASE_JOBS = {
+    "production-candidate": "The engine stopped before completing the release candidate. "
+    "Nothing was published; see the log and the release section for its findings.",
+    "production-publish": "The engine stopped before publishing, so nothing was published "
+    "(output/ is unchanged). See the log and the release section for its findings.",
+}
+# A release candidate build stops at the package stage, exit 16 (engine P1/P2), when G4 is not
+# approved for the candidate it built: the candidate exists and waits for the final review.
+G4_WAITING = {
+    "needs_final_review": "Release candidate built: it needs the final review (G4) before it "
+    "can be published",
+    "final_review_rejected": "Release candidate built: it is the candidate the final review "
+    "rejected; fix the issues and build again",
+    "final_review_stale": "Release candidate built: it needs a new final review (G4), because "
+    "the earlier review was for another candidate",
+}
 MEDIA_STAGES = ("narration", "render", "captions", "composite", "package")
 
 # research-add-url outcomes (engine research/fetch.py) for a page that was not saved, in words.
@@ -85,8 +104,8 @@ def _success(job_type: str, stdout: list[str]) -> tuple[str, str | None, str | N
     message = SUCCESS_MESSAGES.get(job_type, "Finished")
     if job_type == "narrate":
         return _narrate_success(stdout, message)
-    if job_type == "production-build":
-        return _build_success(stdout, message)
+    if job_type in BUILD_JOBS:
+        return _build_success(job_type, stdout, message)
     if job_type != "research-add-url":
         return message, None, None
     doc = _json_result(stdout)
@@ -118,7 +137,9 @@ def _narrate_success(stdout: list[str], fallback: str) -> tuple[str, str | None,
     return message, None, None
 
 
-def _build_success(stdout: list[str], fallback: str) -> tuple[str, str | None, str | None]:
+def _build_success(
+    job_type: str, stdout: list[str], fallback: str
+) -> tuple[str, str | None, str | None]:
     """The engine's own account of a ``resume --through package`` run (engine P1): the stages
     it ran and reused, or that everything was already current."""
     doc = _json_result(stdout)
@@ -133,9 +154,34 @@ def _build_success(stdout: list[str], fallback: str) -> tuple[str, str | None, s
     if status != "completed" or stopped:
         where = f" at {str(stopped)[:40]}" if stopped else ""
         return f"Build ended{where} (engine status: {str(status)[:40]})", None, None
+    if job_type == "production-candidate":  # G4 already approved this very candidate
+        msg = "The engine rebuilt the approved candidate and published the final package"
+        return msg, None, None
+    if job_type == "production-publish":
+        video = "output/video.mp4" in (doc.get("deliverables") or {})
+        where = ": output/video.mp4 and its files" if video else ""
+        return f"Final package published{where}", None, None
     if doc.get("already_current"):
         return f"Preview already current ({len(reused)} stage(s) reused)", None, None
     return f"Preview built: {len(ran)} stage(s) run, {len(reused)} reused", None, None
+
+
+def _g4_waiting(job_type: str, rc: int, stdout: list[str]) -> str | None:
+    """A release candidate build that stopped only because G4 is not approved for the
+    candidate it built (exit 16, ``production_blocked`` whose every blocker is a G4 finding):
+    the engine's message for it, else None."""
+    if job_type != "production-candidate" or rc != 16:
+        return None
+    err = _json_error(stdout)
+    if not err or err.get("code") != "production_blocked":
+        return None
+    details = err.get("details") if isinstance(err.get("details"), dict) else {}
+    findings = details.get("findings") if isinstance(details.get("findings"), list) else []
+    blockers = [f for f in findings if isinstance(f, dict) and f.get("severity") == "blocker"]
+    codes = {f.get("code") for f in blockers}
+    if len(codes) != 1 or not codes <= set(G4_WAITING):
+        return None
+    return G4_WAITING[codes.pop()]
 
 
 # A failed engine command that answered with the ``--json`` error envelope: its code is more
@@ -553,6 +599,8 @@ class JobManager:
             status = "succeeded"
         elif cancel_requested:
             status, message, err, code = "cancelled", "Cancelled by user", None, "cancelled"
+        elif (waiting := _g4_waiting(row["job_type"], rc, stdout_tail)) is not None:
+            status, message, err, code = "succeeded", waiting, None, "awaiting_final_review"
         elif cls.expected_gate and row["job_type"] not in GATE_IS_FAILURE:
             status, message, err, code = "succeeded", cls.summary, engine_msg, cls.code
         elif rc in (130, 143) or rc < 0:  # 143: resume's SIGTERM handler (engine P1)
@@ -570,6 +618,9 @@ class JobManager:
                 jcode = "production_blocked"
             if jcode in ENGINE_JSON_ERRORS:
                 message, code = ENGINE_JSON_ERRORS[jcode], jcode
+            if jcode == "production_blocked" and row["job_type"] in RELEASE_JOBS:
+                # A release run can stop late (the package stage, G4): stages may have run.
+                message = RELEASE_JOBS[row["job_type"]]
         self._finish(job_id, status, rc, message, err, code)
 
     async def _pump(self, job_id, stream, name, logf, counter, tail) -> None:
@@ -643,8 +694,8 @@ def _json_result(lines: list[str]) -> dict | None:
     return None
 
 
-def _json_error_code(lines: list[str]) -> str | None:
-    """The ``error.code`` of the engine's ``--json`` error envelope at the end of stdout."""
+def _json_error(lines: list[str]) -> dict | None:
+    """The engine's ``--json`` error envelope (``ok: false``) at the end of stdout."""
     for i in range(len(lines) - 1, -1, -1):
         if not lines[i].startswith("{"):
             continue
@@ -653,9 +704,14 @@ def _json_error_code(lines: list[str]) -> str | None:
         except ValueError:
             continue
         err = doc.get("error") if isinstance(doc, dict) and doc.get("ok") is False else None
-        code = err.get("code") if isinstance(err, dict) else None
-        return code if isinstance(code, str) else None
+        return err if isinstance(err, dict) else None
     return None
+
+
+def _json_error_code(lines: list[str]) -> str | None:
+    """The ``error.code`` of the engine's ``--json`` error envelope at the end of stdout."""
+    code = (_json_error(lines) or {}).get("code")
+    return code if isinstance(code, str) else None
 
 
 def _job_out(row) -> JobOut:

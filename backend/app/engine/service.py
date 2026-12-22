@@ -49,6 +49,7 @@ CAPABILITIES = [
     "production-check",
     "production-metrics",
     "resume",
+    "production-review",
 ]
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
@@ -459,6 +460,12 @@ class EngineService:
         if not isinstance(data, dict):
             raise EngineReadError("engine_bad_json", "The engine returned unrecognised metrics.")
         return data
+
+    async def production_review(self, args: list[str]) -> EngineResult:
+        """``production-review --json`` (engine P2, D-129), argv from the builder. Takes the
+        run lease: a busy project is refused at once (exit 9, ``concurrency``)."""
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
 
     async def resume_plan(self, args: list[str]) -> EngineResult:
         """``resume --dry-run --json`` (argv from ``commands.resume_args``): what a build would

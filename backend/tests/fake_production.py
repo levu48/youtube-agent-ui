@@ -12,7 +12,16 @@ the running stage ``interrupted`` and the later ones ``stale`` (exit 130), as th
 
 G1 is "approved" when ``review.json`` exists. The fake keeps its stage records in
 ``render/production/manifest.json`` (an anchor of the UI's kept snapshot). Release mode is
-always blocked (G2, G3, G4), as on a fixture project.
+blocked by G2 and G3, as on a fixture project, unless the project's idea contains
+``[release]``: then every objective release gate passes (G2 approved, G3 ready, the voice
+cleared; a fixture voice is still ``voice_placeholder``, as in the engine) and the release
+path of engine P2 (D-129) works as captured from the real engine:
+``resume --mode release`` builds the candidate (``render/production/release/``, its manifest
+binding the video and captions) and stops at the package stage with exit 16 and a G4 finding
+(``needs_final_review``, ``final_review_rejected`` or ``final_review_stale``) until
+``production-review`` approves that exact candidate; the next release run publishes
+``output/video.mp4``. ``production-review --json --expect-revision --expect-candidate``
+records each decision in a hash-chained history (``production-review-history.json``).
 
 Modes (FAKE_MODE): ``production_slow`` (each scene takes 0.3 s), ``production_fail`` (render
 fails, exit 1 ``internal_error``), ``production_busy`` (another run holds the lease),
@@ -22,8 +31,12 @@ composite), ``production_captions_rebuilt`` (captions rebuilt, render and compos
 a genuine pair), ``production_terminated``
 (resume exits 143, as on SIGTERM), ``production_blocked_long`` (an indented exit-16 refusal
 longer than the job's stdout tail), ``production_state_fail``
-(production-state exits 1), ``production_no_check`` (production-check exits 1). Every argv is
-appended to ``production-calls.jsonl``.
+(production-state exits 1), ``production_no_check`` (production-check exits 1),
+``production_review_hang`` (production-review records the decision, then does not answer),
+``production_history_damaged`` (the G4 history is reported damaged), ``production_no_p2`` (an
+engine before P2: no G4 history in the snapshot), ``production_release_fail``
+(release checks fail when approving: ``release_blocked``). Every argv is appended to
+``production-calls.jsonl``.
 """
 
 from __future__ import annotations
@@ -45,10 +58,25 @@ VTT = f"{PREVIEW}/captions.vtt"
 SRT = f"{PREVIEW}/captions.srt"
 PACKAGE = "output/package.json"
 METRICS = "render/production/metrics.json"
+RELEASE = "render/production/release"
+CAND = f"{RELEASE}/candidate-manifest.json"
+REVIEW = "production-review.json"
+HISTORY = "production-review-history.json"
+PATHS = {
+    "preview": {"video": VIDEO, "vtt": VTT, "srt": SRT},
+    "release": {"video": f"{RELEASE}/final-candidate.mp4", "vtt": f"{RELEASE}/captions.vtt",
+                "srt": f"{RELEASE}/captions.srt"},
+}  # fmt: skip
+G4_MEANING = (
+    "A named reviewer watched and listened to this exact candidate video and checked its "
+    "captions, credits, sources and on-screen labels. It is an editorial sign-off, not legal "
+    "advice, not a guarantee of historical truth, and not an upload."
+)
+NOT_PEOPLE = {"test", "reviewer", "your name", "admin", "user"}
 MEDIA = ("narration", "render", "captions", "composite", "package")
 EARLY = ("intake", "draft", "research", "visuals", "reconcile")
 REVISION_INPUTS = ("input.json", "review.json", "narration-settings.json", "storyboard.draft.json",
-                   MANIFEST, RUN, PACKAGE)  # fmt: skip
+                   MANIFEST, PACKAGE, CAND, REVIEW, HISTORY)  # fmt: skip
 CHECKLIST = [
     "Watched and listened to the whole candidate video (exact file and digest below).",
     "Vietnamese pronunciation of names, dates and quotations is acceptable.",
@@ -140,14 +168,88 @@ def _voice(root: Path) -> dict:
     }
 
 
+def _release_ready(root: Path) -> bool:
+    """Every objective release gate passes (the idea contains ``[release]``)."""
+    inp = _load(root, "input.json") or {}
+    return "[release]" in str(inp.get("idea") or "")
+
+
 def _gates(root: Path, mode: str) -> dict:
+    ready = _release_ready(root)
+    if mode == "preview":
+        g4 = "not applicable (preview)"
+    else:
+        status, _f, review = _g4(root)
+        g4 = f"approved by {review['reviewer']}" if status == "approved" and review else status
     return {
         "G1 editorial": "approved" if (root / "review.json").is_file() else "pending",
-        "G2 research": "needs_review",
-        "G3 visuals": "needs_review",
-        "voice": "not_cleared (not_applicable)",
-        "G4 final cut": "not applicable (preview)" if mode == "preview" else "candidate_missing",
+        "G2 research": "approved" if ready else "needs_review",
+        "G3 visuals": "ready" if ready else "needs_review",
+        "voice": "human_attestation (voice-clearance.json)" if ready
+        else "not_cleared (not_applicable)",
+        "G4 final cut": g4,
     }
+
+
+# ---------------------------------------------------------------------- G4 (engine P2)
+
+
+def _g4_finding(code: str, detail: str, nxt: str) -> dict:
+    return {"severity": "blocker", "stage": "package", "code": code, "artifact": None,
+            "detail": detail, "next_action": nxt}  # fmt: skip
+
+
+def _candidate(root: Path) -> dict | None:
+    cm_sha = _sha(root / CAND)
+    if cm_sha is None:
+        return None
+    cm = _load(root, CAND) or {}
+    files = {rel: _file(root, rel, h) for rel, h in sorted((cm.get("files") or {}).items())}
+    return {"manifest": CAND, "manifest_sha256": cm_sha, "video": files.get(cm.get("video")),
+            "files": files, "current": all(f and f["intact"] for f in files.values())}  # fmt: skip
+
+
+def _history(root: Path) -> dict:
+    data = (root / HISTORY).read_bytes() if (root / HISTORY).is_file() else None
+    entries = (json.loads(data) or {}).get("entries", []) if data else []
+    damaged = os.environ.get("FAKE_MODE") == "production_history_damaged"
+    problems = ["entry fr-00001: prev_sha256 does not chain"] if damaged else []
+    return {"file": HISTORY, "sha256": hashlib.sha256(data).hexdigest() if data else None,
+            "intact": not problems, "problems": problems,
+            "entries": [] if problems else entries, "pending": None,
+            "changed_outside_tool": False}  # fmt: skip
+
+
+def _g4(root: Path) -> tuple[str, list[dict], dict | None]:
+    """G4 as the engine judges it: (status, findings, the recorded review)."""
+    review = _load(root, REVIEW)
+    cand = _candidate(root)
+    if cand is None:
+        f = _g4_finding("candidate_missing", "no release candidate exists",
+                        "resume --through package --mode release")  # fmt: skip
+        return "candidate_missing", [f], review
+    video = cand["video"] or {}
+    nxt = (f"watch {PATHS['release']['video']} completely, then ytagent production-review "
+           "--reviewer 'Your name' --decision approve --confirm-checklist")  # fmt: skip
+    if not cand["current"]:
+        f = _g4_finding("candidate_changed", "candidate files changed after the candidate was "
+                        "built", "resume --through package --mode release")  # fmt: skip
+        return "candidate_changed", [f], review
+    if review is None:
+        f = _g4_finding("needs_final_review", f"G4: no final human review of candidate "
+                        f"{cand['manifest_sha256'][:12]} (video {video.get('sha256', '')[:12]})",
+                        nxt)  # fmt: skip
+        return "needs_final_review", [f], review
+    if review["candidate_manifest_sha256"] != cand["manifest_sha256"]:
+        f = _g4_finding("final_review_stale", "the final review is for a different candidate "
+                        "(it is never carried forward)", nxt)  # fmt: skip
+        return "final_review_stale", [f], review
+    if review["decision"] != "approve":
+        f = _g4_finding("final_review_rejected", f"{review['reviewer']} rejected the candidate: "
+                        f"{review.get('comment') or 'no comment'}",
+                        "fix the issues, rebuild the candidate, review again")  # fmt: skip
+        return "final_review_rejected", [f], review
+    return "approved", [], review
 
 
 def _file(root: Path, rel: str, want: str | None) -> dict | None:
@@ -223,12 +325,13 @@ def _mode_view(root: Path, man: dict, mode: str) -> dict:
     if not rows:
         return out
     out["voice"] = m.get("voice")
+    paths = PATHS[mode]
     if m.get("video_sha256"):
-        out["video"] = _file(root, VIDEO, m["video_sha256"])
+        out["video"] = _file(root, paths["video"], m["video_sha256"])
     if m.get("vtt_sha256"):
         out["captions"] = {
-            "files": {"srt": _file(root, SRT, m.get("srt_sha256")),
-                      "vtt": _file(root, VTT, m["vtt_sha256"])},
+            "files": {"srt": _file(root, paths["srt"], m.get("srt_sha256")),
+                      "vtt": _file(root, paths["vtt"], m["vtt_sha256"])},
             "report": {"timing_method": "narration_segment_aligned",
                        "timing_note": "Sentence starts follow the measured narration.",
                        "cues": len(m.get("scenes") or []), "coverage_ok": True, "problems": [],
@@ -253,15 +356,21 @@ def _package(root: Path, man: dict) -> dict | None:
     if not pkg:
         return None
     outputs = {rel: _file(root, rel, h) for rel, h in (pkg.get("outputs") or {}).items()}
+    release = pkg["mode"] == "release"
     return {
         "mode": pkg["mode"], "built_at": pkg["built_at"], "title": pkg.get("title"),
         "measured_duration_seconds": pkg.get("measured_duration_seconds"), "outputs": outputs,
         "intact": all(o and o["intact"] for o in outputs.values()),
-        "video": outputs.get("output/preview.mp4"),
-        "qa": {"technical_pass": True, "release_ready": False,
-               "blockers": ["research_review_needed", "visuals_selection_needed"]},
-        "voice": pkg.get("voice"), "notice": "REVIEW PREVIEW - NOT FOR PUBLICATION",
-        "candidate_manifest_sha256": None, "final_review_sha256": None, "final_reviewer": None,
+        "video": outputs.get("output/video.mp4" if release else "output/preview.mp4"),
+        "qa": {"technical_pass": True, "release_ready": True, "blockers": []} if release
+        else {"technical_pass": True, "release_ready": False,
+              "blockers": ["research_review_needed", "visuals_selection_needed"]},
+        "voice": pkg.get("voice"),
+        "notice": "Release-ready local package for a human upload decision; nothing was "
+        "uploaded." if release else "REVIEW PREVIEW - NOT FOR PUBLICATION",
+        "candidate_manifest_sha256": pkg.get("candidate_manifest_sha256"),
+        "final_review_sha256": pkg.get("final_review_sha256"),
+        "final_reviewer": pkg.get("final_reviewer"),
     }  # fmt: skip
 
 
@@ -282,6 +391,15 @@ def _recovery() -> bool:
     return os.environ.get("FAKE_MODE") == "production_recovery"
 
 
+def _final_review(root: Path) -> dict:
+    status, findings, review = _g4(root)
+    out = {"status": status, "findings": findings, "review": review, "checklist": CHECKLIST,
+           "meaning": G4_MEANING, "history": _history(root)}  # fmt: skip
+    if os.environ.get("FAKE_MODE") == "production_no_p2":  # an engine before P2 (D-129)
+        del out["history"]
+    return out
+
+
 def _state(root: Path) -> dict:
     man = _load(root, MANIFEST) or {}
     recovery = _recovery()
@@ -298,23 +416,8 @@ def _state(root: Path) -> dict:
         "modes": {m: _mode_view(root, man, m) for m in ("preview", "release")},
         "package": _package(root, man),
         "package_problem": None,
-        "candidate": None,
-        "final_review": {
-            "status": "candidate_missing",
-            "findings": [
-                {
-                    "severity": "blocker",
-                    "stage": "package",
-                    "code": "candidate_missing",
-                    "artifact": None,
-                    "detail": "no release candidate exists",
-                    "next_action": "resume --through package --mode release",
-                }
-            ],
-            "review": None,
-            "checklist": CHECKLIST,
-            "meaning": "G4 is a human final-cut review of one exact candidate.",
-        },  # fmt: skip
+        "candidate": _candidate(root),
+        "final_review": _final_review(root),
         "media_stages": list(MEDIA),
         "last_failure": man.get("last_failure"),
         "revision": _revision(root),
@@ -344,7 +447,13 @@ def _preflight(root: Path, mode: str) -> list[dict]:
         out.append({"severity": "blocker", "stage": "draft", "code": "g1_not_current",
                     "artifact": "review.json", "detail": "G1: the draft is not approved",
                     "next_action": "ytagent draft-approve"})  # fmt: skip
-    if mode == "release":
+    if mode == "release" and _release_ready(root) and _voice(root)["synthetic_placeholder"]:
+        prov = _voice(root)["provider"]
+        out.append({"severity": "blocker", "stage": "narration", "code": "voice_placeholder",
+                    "artifact": None,
+                    "detail": f"{prov} produces test tones, not speech: never publishable",
+                    "next_action": "narrate with a real voice (--tts-provider local)"})  # fmt: skip
+    if mode == "release" and not _release_ready(root):
         out += [
             {"severity": "blocker", "stage": "research", "code": "research_review_needed",
              "artifact": None, "detail": "G2: research approval is not_approved",
@@ -365,9 +474,22 @@ def _plan(root: Path, mode: str, chapters: bool) -> int:
                 "next_action": "ytagent resume --project-root <project>"}]  # fmt: skip
     rows = {r["stage"]: r for r in state["modes"][mode]["stages"]}
     stages: list[dict] = []
+    if mode == "release":  # as the engine: reconcile (the storyboard export) comes first
+        if pre:
+            stages.append({"stage": "reconcile", "action": "blocked", "reasons": ["stopped here"]})
+        elif rows:
+            stages.append({"stage": "reconcile", "action": "reuse", "reasons": []})
+        else:
+            why = ["exports the approved draft to storyboard.json"]
+            stages.append({"stage": "reconcile", "action": "run", "reasons": why})
     for name in MEDIA:
         r = rows.get(name)
-        upstream = any(x["action"] != "reuse" for x in stages)
+        upstream = any(x["action"] not in ("reuse", "checked_at_run_time") for x in stages)
+        if mode == "release" and not pre and not upstream and name in ("composite", "package"):
+            reasons = (["the overlay plan is rebuilt and compared; an unchanged video is reused"]
+                       if name == "composite" else _package_reasons(root))  # fmt: skip
+            stages.append({"stage": name, "action": "checked_at_run_time", "reasons": reasons})
+            continue
         if pre:
             stages.append(
                 {"stage": name, "action": "not_reached", "reasons": ["a blocker stops it"]}
@@ -386,14 +508,27 @@ def _plan(root: Path, mode: str, chapters: bool) -> int:
             )
             stages.append({"stage": name, "action": "run", "reasons": [why]})
         else:
-            stages.append({"stage": name, "action": "after_upstream",
-                           "reasons": ["decided after narration runs"]})  # fmt: skip
+            reasons = ["decided after narration runs"]
+            if mode == "release" and name == "package":
+                reasons.append("G4 is judged against the candidate this run builds: a changed "
+                               "candidate needs a new review before it can be published")
+            stages.append({"stage": name, "action": "after_upstream", "reasons": reasons})
     return _out({
         "status": "dry_run", "dry_run": True, "revision": state["revision"], "run": state["run"],
         "mode": mode, "through": "package", "chapters": chapters,
         "stops_at": pre[0]["stage"] if pre else None, "preflight": pre, "stages": stages,
-        "voice": _voice(root), "would_rebuild": any(s["action"] != "reuse" for s in stages),
+        "voice": _voice(root),
+        "would_rebuild": not pre and any(s["action"] in ("run", "after_upstream")
+                                         for s in stages if s["stage"] != "reconcile"),
     })  # fmt: skip
+
+
+def _package_reasons(root: Path) -> list[str]:
+    status, findings, _review = _g4(root)
+    g4 = (f"G4 now: {status}: {findings[0]['detail']}" if findings else
+          "G4 now approves the current candidate; it applies only if the run rebuilds the very "
+          "same candidate (any change needs a new review)")  # fmt: skip
+    return ["the package files are rebuilt in memory and published only if they differ", g4]
 
 
 class _Build:
@@ -417,6 +552,7 @@ class _Build:
         # Captions rebuilt (their files were deleted, or their fingerprint changed) while
         # render and composite are reused: a genuine pair, whose composite keeps its old times.
         self.captions_rebuilt = os.environ.get("FAKE_MODE") == "production_captions_rebuilt"
+        self.published: dict | None = None
 
     def save(self) -> None:
         _write(self.root, MANIFEST, self.man)
@@ -471,14 +607,61 @@ class _Build:
         return {}
 
     def captions(self, tag: str) -> dict:
-        self.m["vtt_sha256"] = _write(self.root, VTT, _vtt(self.scenes))
-        self.m["srt_sha256"] = _write(self.root, SRT, _srt(self.scenes))
-        return {VTT: self.m["vtt_sha256"], SRT: self.m["srt_sha256"]}
+        vtt, srt = PATHS[self.mode]["vtt"], PATHS[self.mode]["srt"]
+        self.m["vtt_sha256"] = _write(self.root, vtt, _vtt(self.scenes))
+        self.m["srt_sha256"] = _write(self.root, srt, _srt(self.scenes))
+        return {vtt: self.m["vtt_sha256"], srt: self.m["srt_sha256"]}
 
     def composite(self, tag: str) -> dict:
-        seed = f"{self.man['settings_key']}:{self.chapters}"
-        self.m["video_sha256"] = _write(self.root, VIDEO, _mp4(4.0 * len(self.scenes), seed))
-        return {VIDEO: self.m["video_sha256"]}
+        video = PATHS[self.mode]["video"]
+        seed = f"{self.mode}:{self.man['settings_key']}:{self.chapters}"
+        self.m["video_sha256"] = _write(self.root, video, _mp4(4.0 * len(self.scenes), seed))
+        return {video: self.m["video_sha256"]}
+
+    def release_package(self) -> list[dict] | None:
+        """The release package stage: write the candidate manifest (content-addressed, so an
+        identical rebuild keeps its digest), then stop for G4 (its findings) or publish."""
+        tag = f"package ({self.mode})"
+        _log(f"stage {tag}: started")
+        paths = PATHS["release"]
+        files = {rel: _sha(self.root / rel) for rel in paths.values()}
+        if self.chapters:
+            files[f"{RELEASE}/chapters.json"] = _write(self.root, f"{RELEASE}/chapters.json",
+                                                       {"chapters": self.scenes})  # fmt: skip
+        cm = {"schema_version": "m6-candidate-1", "project_id": "prj-fake",
+              "video": paths["video"], "files": dict(sorted(files.items()))}  # fmt: skip
+        raw = json.dumps(cm, sort_keys=True, indent=2).encode()
+        if _sha(self.root / CAND) != hashlib.sha256(raw).hexdigest():
+            _write(self.root, CAND, raw)
+        status, findings, review = _g4(self.root)
+        rec = {"status": "running", "started_at": None, "attempts": 1, "outputs": {}}
+        self.recs["package"] = rec
+        if findings:
+            rec.update(status="needs_review", finished_at=_now(), error_code=None)
+            self.save()
+            _log(f"stage {tag}: needs_review")
+            return findings
+        outputs = {
+            "output/video.mp4": _write(self.root, "output/video.mp4",
+                                       (self.root / paths["video"]).read_bytes()),
+            "output/captions.vtt": _write(self.root, "output/captions.vtt",
+                                          (self.root / paths["vtt"]).read_bytes()),
+            "output/captions.srt": _write(self.root, "output/captions.srt",
+                                          (self.root / paths["srt"]).read_bytes()),
+            "output/report.md": _write(self.root, "output/report.md", "# Report\n"),
+        }  # fmt: skip
+        _write(self.root, PACKAGE, {
+            "mode": "release", "built_at": _now(), "title": "Bản phát hành",
+            "measured_duration_seconds": 4.0 * len(self.scenes), "outputs": outputs,
+            "voice": self.m.get("voice"), "candidate_manifest_sha256": _sha(self.root / CAND),
+            "final_review_sha256": _sha(self.root / REVIEW),
+            "final_reviewer": review["reviewer"] if review else None,
+        })  # fmt: skip
+        rec.update(status="completed", finished_at=_now(), outputs=outputs, error_code=None)
+        self.save()
+        _log(f"stage {tag}: completed")
+        self.published = outputs
+        return None
 
     def package(self, tag: str) -> dict:
         outputs = {
@@ -536,8 +719,11 @@ class _Build:
                 _log(f"stage {name}: started")
                 _log(f"stage {name}: completed (reused)")
             through = "captions" if self.cli_through_captions else "package"
+            if self.mode == "release" and through == "package":
+                through = "composite"  # the release package stage: release_package below
             for name in MEDIA[: MEDIA.index(through) + 1]:
                 self.stage(name, getattr(self, name))
+            g4 = self.release_package() if self.mode == "release" else None
         except KeyboardInterrupt:
             self.fail("interrupted", "KeyboardInterrupt")
             _log(f"stage {self.current} ({self.mode}): interrupted")
@@ -551,14 +737,23 @@ class _Build:
             (self.root / RUN).unlink(missing_ok=True)
         self.man["last_failure"] = None
         self.save()
+        if g4:  # as the engine: a release target not completed is exit 16
+            self.metrics("stopped", None)
+            warn = {"severity": "warning", "stage": "captions", "code": "caption_readability",
+                    "artifact": None, "detail": "cue 3 (scene-001): shown 8.27s, longer than 7.0s",
+                    "next_action": None}  # fmt: skip
+            return _error("production_blocked", 16, "stopped at package (needs_review) before "
+                          "completing package", details={"findings": [warn, *g4]})  # fmt: skip
         self.metrics("completed", None)
         rows = _stage_rows(self.root, self.man, self.mode)
+        video = PATHS[self.mode]["video"]
         return _out({
             "status": "completed", "dry_run": False, "run_id": self.run_id, "mode": self.mode,
             "through": "package", "stopped_at": None, "reached": "package",
             "stages": dict.fromkeys(EARLY, "completed") | {r["stage"]: r["status"] for r in rows},
             "reused": [*EARLY, *self.reused], "already_current": len(self.reused) == len(MEDIA),
-            "findings": [], "deliverables": {VIDEO: self.m.get("video_sha256")},
+            "findings": [],
+            "deliverables": self.published or {video: self.m.get("video_sha256")},
             "revision": _revision(self.root),
         })  # fmt: skip
 
@@ -596,6 +791,101 @@ def _resume(root: Path, o: dict, argv: list[str]) -> int:
     return _Build(root, mode, chapters).run()
 
 
+# ---------------------------------------------------------------------- production-review (P2)
+
+
+def _review(root: Path, o: dict, argv: list[str]) -> int:  # noqa: C901, PLR0911
+    """``production-review --json`` (engine P2, D-129), in the engine's order of checks."""
+    if "--json" not in argv:
+        return _error("invalid_input", 2, "the fake supports --json only")
+    decision, reviewer = o.get("decision"), " ".join(str(o.get("reviewer") or "").split())
+    comment = o.get("comment")
+    if decision not in ("approve", "reject"):
+        return _error("invalid_input", 2, "--decision must be approve or reject")
+    if not reviewer or reviewer.casefold() in NOT_PEOPLE:
+        return _error("invalid_input", 2, "--reviewer must name the human who watched the "
+                      "candidate")  # fmt: skip
+    if comment is not None and len(comment) > 4000:
+        return _error("invalid_input", 2, "--comment is longer than 4000 characters")
+    confirmed = "--confirm-checklist" in argv
+    if decision == "approve" and not confirmed:
+        return _error("invalid_input", 2, "approving needs --confirm-checklist: the reviewer "
+                      "confirms every item of the final-review checklist")  # fmt: skip
+    if _run_record(root):
+        return _error("concurrency", 9, "another resume, production-review, narrate or "
+                      "narration-settings is running for this project")  # fmt: skip
+    cm_sha = _sha(root / CAND)
+    want = o.get("expect-candidate")
+    if want is not None and want != cm_sha:
+        return _error("candidate_changed", 9, "the release candidate is not the one reviewed: "
+                      f"expected manifest {want[:12]}, found "
+                      f"{'no candidate' if cm_sha is None else cm_sha[:12]}. Nothing was "
+                      "recorded; watch the current candidate and review it.",
+                      details={"expected": want, "current": cm_sha})  # fmt: skip
+    rev = o.get("expect-revision")
+    previous = _revision(root)
+    if rev is not None and rev != previous:
+        return _error("revision_mismatch", 9, "production revision mismatch: the project changed "
+                      "since it was read. Nothing was done by production-review",
+                      current_revision=previous)  # fmt: skip
+    hist = _history(root)
+    if decision == "approve" and not hist["intact"]:
+        return _error("history_tampered", 2, f"the G4 history {HISTORY} is not intact",
+                      details={"problems": hist["problems"]})  # fmt: skip
+    cand = _candidate(root)
+    if cand is None:
+        f = _g4_finding("candidate_missing", "no release candidate exists",
+                        "resume --through package --mode release")  # fmt: skip
+        return _error("production_blocked", 16, "there is no release candidate to review: run "
+                      "resume --through package --mode release (a preview can never be signed "
+                      "off for release)", details={"findings": [f]})  # fmt: skip
+    if decision == "approve" and (
+        not _release_ready(root) or os.environ.get("FAKE_MODE") == "production_release_fail"
+    ):
+        f = {"severity": "blocker", "stage": "reconcile", "code": "research_gate_open",
+             "artifact": None, "detail": "G2 research review is not complete",
+             "next_action": "ytagent research-check"}  # fmt: skip
+        return _error("release_blocked", 16, "objective release gates fail, so the candidate "
+                      "cannot be approved", details={"findings": [f]})  # fmt: skip
+    review = {
+        "schema_version": "m6-final-review-1", "decision": decision, "reviewer": reviewer,
+        "reviewed_at": _now(), "comment": comment,
+        "candidate_manifest_sha256": cand["manifest_sha256"],
+        "candidate_video_sha256": (cand["video"] or {}).get("sha256"),
+        "checklist": CHECKLIST, "meaning": G4_MEANING,
+    }  # fmt: skip
+    doc = _load(root, HISTORY) or {"schema_version": "m6-final-review-history-1", "entries": []}
+    entries = doc["entries"]
+    last = json.dumps(entries[-1], sort_keys=True).encode() if entries else None
+    prev = hashlib.sha256(last).hexdigest() if last else None
+    review_raw = json.dumps(review, indent=2, ensure_ascii=False).encode()
+    review_sha = hashlib.sha256(review_raw).hexdigest()
+    entry = {
+        "id": f"fr-{len(entries) + 1:05d}", "seq": len(entries) + 1, "prev_sha256": prev,
+        "action": decision, "at": review["reviewed_at"], "by_reviewer": reviewer,
+        "comment": comment, "candidate_manifest_sha256": review["candidate_manifest_sha256"],
+        "candidate_video_sha256": review["candidate_video_sha256"],
+        "checklist_confirmed": confirmed, "review": review,
+        "previous_file_sha256": _sha(root / REVIEW), "review_file_sha256": review_sha,
+        "history_reset": None,
+    }  # fmt: skip
+    entries.append(entry)
+    _write(root, HISTORY, doc)
+    _write(root, REVIEW, review)
+    if os.environ.get("FAKE_MODE") == "production_review_hang":
+        time.sleep(30)  # the decision is recorded, but the answer never comes in time
+    return _out({
+        "status": "recorded", "decision": decision, "reviewer": reviewer,
+        "reviewed_at": review["reviewed_at"], "comment": comment,
+        "candidate_manifest_sha256": review["candidate_manifest_sha256"],
+        "candidate_video_sha256": review["candidate_video_sha256"],
+        "checklist_confirmed": confirmed, "checklist": CHECKLIST,
+        "history_entry": {"id": entry["id"], "seq": entry["seq"], "action": decision},
+        "observed_external_change": False, "completed_pending": None, "history_reset": None,
+        "previous_revision": previous, "revision": _revision(root), "meaning": G4_MEANING,
+    })  # fmt: skip
+
+
 # ---------------------------------------------------------------------- reports
 
 
@@ -606,13 +896,21 @@ def _check(root: Path, mode: str) -> int:
     state = _state(root)
     built = bool(state["modes"][mode]["video"])
     blockers = _preflight(root, mode)
+    pkg = state["package"]
+    published = mode == "release" and bool(pkg) and pkg["mode"] == "release"
+    if mode == "release" and built and not published:
+        blockers += state["final_review"]["findings"] or [
+            {"severity": "blocker", "stage": "package", "code": "not_published",
+             "artifact": "output/video.mp4", "detail": "the approved candidate is not published",
+             "next_action": "resume --through package --mode release"}]  # fmt: skip
     if not built:
         blockers.append({"severity": "blocker", "stage": "package", "code": "video_missing",
                          "artifact": VIDEO, "detail": "no video has been built",
                          "next_action": f"resume --through package --mode {mode}"})  # fmt: skip
     report = {
         "schema_version": "m7-qa-1", "mode": mode, "project_id": "prj-fake", "title": "Bản nháp",
-        "language": "vi", "technical_pass": built, "release_ready": False,
+        "language": "vi", "technical_pass": built,
+        "release_ready": published and not blockers,
         "target_duration_seconds": 60, "measured_duration_seconds": 12.0 if built else None,
         "caption_timing_method": "narration_segment_aligned" if built else None,
         "gates": _gates(root, mode), "blockers": blockers,
@@ -656,4 +954,6 @@ def main(cmd: str, root: Path, o: dict, argv: list[str]) -> int:
         return _check(root, o.get("mode", "preview"))
     if cmd == "production-metrics":
         return _metrics(root, o.get("run"))
+    if cmd == "production-review":
+        return _review(root, o, argv)
     return _error("invalid_input", 2, f"unknown command {cmd}")
