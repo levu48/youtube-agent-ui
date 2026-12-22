@@ -398,7 +398,7 @@ Captured from the real engine at `9ef2221` along the whole release path (a synth
 - **The candidate manifest is content-addressed**, so an identical rebuild keeps its digest (and the approval); any change (narration settings, chapters) gives a new candidate that needs a new review.
 
 ### Verified at `9ef2221`
-- See "M6 UI-B" in `docs/milestones/milestone-6.md` for the test results on this head and on `bf795b5`.
+- Real-engine integration (the production test, with UI-B's release refusal and G4 `candidate_missing`) passed; Playwright E2E 21 passed, 2 skipped (the allowed slow-job cancel test, and the fake-only release journey). The same results on `bf795b5`, where G4 is not offered from the browser.
 
 ## Milestone 6: production CLI contract P1 (engine D-127), verified at `bf795b5` (2026-12-20)
 
