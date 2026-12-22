@@ -3,7 +3,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { productionCaptionsUrl, productionVideoUrl, type ProductionStudio } from "@/lib/api";
+import {
+  productionCaptionsUrl,
+  productionVideoUrl,
+  type ProductionFile,
+  type ProductionMode,
+  type ProductionStudio,
+} from "@/lib/api";
 import { qk } from "@/lib/queries";
 import { productionStagePresentation, secs, shortHash } from "@/lib/production-status";
 
@@ -65,10 +71,100 @@ export function isPair(render: StageTimes | null, captions: StageTimes | null, c
 }
 
 /**
- * The preview video, by its content hash, with its WebVTT captions and a text transcript of
+ * A video by its content hash, with its WebVTT captions (when given) and a text transcript of
  * the cues. No autoplay; the browser's own labelled controls. A file that no longer loads is
  * outdated or no longer intact: `onError` asks the page to read the state again.
  */
+export function VideoWithCaptions({
+  projectId,
+  mode,
+  video,
+  vtt,
+  label,
+  transcriptLabel,
+  lang,
+  onError,
+}: {
+  projectId: string;
+  mode: ProductionMode;
+  video: ProductionFile;
+  vtt: ProductionFile | null;
+  label: string;
+  transcriptLabel: string;
+  lang: string;
+  onError: (url: string) => void;
+}) {
+  const videoUrl = productionVideoUrl(projectId, mode, video.sha256);
+  const captionsUrl = vtt ? productionCaptionsUrl(projectId, mode, vtt.sha256) : null;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const transcript = useQuery({
+    queryKey: [...qk.production(projectId), "captions", mode, vtt?.sha256 ?? ""],
+    queryFn: async ({ signal }) => {
+      const res = await fetch(captionsUrl!, { credentials: "same-origin", signal });
+      if (!res.ok) {
+        let message = `status ${res.status}`;
+        try {
+          message = ((await res.json()) as { error?: { message?: string } }).error?.message ?? message;
+        } catch {
+          // not JSON: keep the status
+        }
+        throw new Error(`The captions could not be read: ${message}`);
+      }
+      return parseVtt(await res.text());
+    },
+    enabled: Boolean(captionsUrl),
+    staleTime: Infinity,
+    retry: false,
+  });
+  return (
+    <>
+      {failedUrl === videoUrl ? (
+        <p role="alert" className="text-sm text-danger">
+          The video could not be loaded: the backend refused it or could not verify it. Use Check production to read
+          the engine&apos;s state again.
+        </p>
+      ) : null}
+      {/* No autoplay; captions on by default. */}
+      <video
+        key={videoUrl}
+        controls
+        preload="metadata"
+        playsInline
+        aria-label={label}
+        className="aspect-video w-full rounded-lg bg-black"
+        src={videoUrl}
+        onError={() => {
+          setFailedUrl(videoUrl);
+          onError(videoUrl);
+        }}
+      >
+        {captionsUrl ? <track kind="captions" src={captionsUrl} srcLang={lang} label="Captions" default /> : null}
+      </video>
+      {vtt ? (
+        <details>
+          <summary className="cursor-pointer text-sm font-medium">Transcript</summary>
+          {transcript.isError ? (
+            <p className="mt-2 text-sm text-danger">{(transcript.error as Error).message}</p>
+          ) : transcript.data ? (
+            <ol aria-label={transcriptLabel} tabIndex={0} className="mt-2 max-h-72 space-y-1 overflow-auto text-sm">
+              {transcript.data.map((c, i) => (
+                <li key={i} className="grid grid-cols-[max-content_1fr] gap-3">
+                  <span className="font-mono text-xs text-muted-foreground">{c.start}</span>
+                  <span className="whitespace-pre-line break-words">{c.text}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="mt-2 text-sm text-muted-foreground">Loading…</p>
+          )}
+        </details>
+      ) : null}
+    </>
+  );
+}
+
+/** The preview video, paired with its captions only when the engine's records show both come
+ * from the same render (`isPair`). */
 export function PreviewPlayer({
   view,
   projectId,
@@ -87,29 +183,6 @@ export function PreviewPlayer({
   const paired = isPair(row("render"), captions, composite);
   const video = mode.video?.intact ? mode.video : null;
   const vtt = paired && mode.captions?.files?.vtt?.intact ? mode.captions.files.vtt : null;
-  const videoUrl = video ? productionVideoUrl(projectId, "preview", video.sha256) : null;
-  const captionsUrl = vtt ? productionCaptionsUrl(projectId, "preview", vtt.sha256) : null;
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const transcript = useQuery({
-    queryKey: [...qk.production(projectId), "captions", vtt?.sha256 ?? ""],
-    queryFn: async ({ signal }) => {
-      const res = await fetch(captionsUrl!, { credentials: "same-origin", signal });
-      if (!res.ok) {
-        let message = `status ${res.status}`;
-        try {
-          message = ((await res.json()) as { error?: { message?: string } }).error?.message ?? message;
-        } catch {
-          // not JSON: keep the status
-        }
-        throw new Error(`The captions could not be read: ${message}`);
-      }
-      return parseVtt(await res.text());
-    },
-    enabled: Boolean(captionsUrl),
-    staleTime: Infinity,
-    retry: false,
-  });
-  const lang = view.language ?? "vi";
   return (
     <section aria-labelledby="p-video-h" className="space-y-3 rounded-[var(--radius-card)] border bg-surface p-4">
       <h2 id="p-video-h" className="text-base font-semibold">
@@ -140,29 +213,16 @@ export function PreviewPlayer({
               run: open Build preview… to see the engine&apos;s plan.
             </p>
           ) : null}
-          {failedUrl === videoUrl ? (
-            <p role="alert" className="text-sm text-danger">
-              The video could not be loaded: the backend refused it or could not verify it. Use Check production to read
-              the engine&apos;s state again.
-            </p>
-          ) : null}
-          {/* No autoplay; captions on by default. */}
-          <video
-            key={videoUrl}
-            controls
-            preload="metadata"
-            playsInline
-            aria-label="Preview video player"
-            className="aspect-video w-full rounded-lg bg-black"
-            src={videoUrl ?? undefined}
-            onError={() => {
-              if (!videoUrl) return;
-              setFailedUrl(videoUrl);
-              onError(videoUrl);
-            }}
-          >
-            {captionsUrl ? <track kind="captions" src={captionsUrl} srcLang={lang} label="Captions" default /> : null}
-          </video>
+          <VideoWithCaptions
+            projectId={projectId}
+            mode="preview"
+            video={video}
+            vtt={vtt}
+            label="Preview video player"
+            transcriptLabel="Transcript"
+            lang={view.language ?? "vi"}
+            onError={onError}
+          />
           {mode.captions?.report ? (
             <p className="text-xs text-muted-foreground">
               Captions: {mode.captions.report.cues ?? "?"} cue(s),{" "}
@@ -171,25 +231,6 @@ export function PreviewPlayer({
             </p>
           ) : null}
           {paired && !vtt ? <p className="text-sm text-danger">The captions file is missing or changed; no captions are shown.</p> : null}
-          {vtt ? (
-            <details>
-              <summary className="cursor-pointer text-sm font-medium">Transcript</summary>
-              {transcript.isError ? (
-                <p className="mt-2 text-sm text-danger">{(transcript.error as Error).message}</p>
-              ) : transcript.data ? (
-                <ol aria-label="Transcript" tabIndex={0} className="mt-2 max-h-72 space-y-1 overflow-auto text-sm">
-                  {transcript.data.map((c, i) => (
-                    <li key={i} className="grid grid-cols-[max-content_1fr] gap-3">
-                      <span className="font-mono text-xs text-muted-foreground">{c.start}</span>
-                      <span className="whitespace-pre-line break-words">{c.text}</span>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="mt-2 text-sm text-muted-foreground">Loading…</p>
-              )}
-            </details>
-          ) : null}
         </>
       )}
     </section>

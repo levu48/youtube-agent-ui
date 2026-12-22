@@ -31,6 +31,16 @@ const CANCEL_COPY: Record<string, { title: string; confirm: string; after: strin
     confirm: "Stop building",
     after: "the engine records the stage as interrupted; the next build continues, reusing every stage still current",
   },
+  "production-candidate": {
+    title: "Stop this release candidate build?",
+    confirm: "Stop building",
+    after: "the engine records the stage as interrupted; the next build continues, reusing every stage still current",
+  },
+  "production-publish": {
+    title: "Stop publishing?",
+    confirm: "Stop publishing",
+    after: "the engine publishes the package as one journalled step: stopped before it, output/ is unchanged; stopped during it, the studio shows the recovery to run",
+  },
 };
 const CANCEL_FALLBACK = { title: "Stop this job?", confirm: "Stop job", after: "you can start it again later" };
 
@@ -44,6 +54,8 @@ const JOB_TITLES: Record<string, string> = {
   "visuals-acquire": "Visuals job",
   narrate: "Narration job",
   "production-build": "Preview build job",
+  "production-candidate": "Release candidate build job",
+  "production-publish": "Publish job",
 };
 
 export function jobTitle(type: string | undefined): string {
