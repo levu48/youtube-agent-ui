@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { SidebarNav } from "@/components/sidebar-nav";
-import { isPair, parseVtt } from "@/components/production/player";
+import { isPair, parseVtt, unpairedAdvice } from "@/components/production/player";
 import type { BuildPlan, ProductionStage, ProductionStudio } from "@/lib/api";
 import { gateStatePresentation } from "@/lib/production-status";
 import { mockFetch, renderWithQuery } from "@/test/utils";
@@ -277,7 +277,32 @@ describe("review round 1", () => {
     const video = await screen.findByLabelText("Preview video player");
     expect(video.querySelector("track")).toBeNull();
     expect(screen.getByText(/do not show this video and the captions as made from the same render/)).toBeInTheDocument();
-    expect(screen.getByText(/open Build preview… to see the engine.s plan/)).toBeInTheDocument();
+    expect(screen.getByText(/Building the preview again normally rebuilds it/)).toBeInTheDocument();
+    expect(screen.queryByText(/updates them only if its plan shows/)).toBeNull();
+  });
+
+  it("advises from the stage records why captions are withheld, never against the build that fixes it", () => {
+    const st = (status: string, started: string | null, finished: string | null = null) => ({ status, started_at: started, finished_at: finished });
+    const render = st("completed", "2026-12-20T10:00:00+00:00", "2026-12-20T10:05:00+00:00");
+    const capNew = st("completed", null, "2026-12-20T10:06:00+00:00");
+    const compNew = st("completed", "2026-12-20T10:07:00+00:00");
+    const old = "2026-12-20T09:00:00+00:00";
+    // composite before the render (a CLI --through captions): a build rebuilds it
+    const a = unpairedAdvice(render, capNew, st("completed", old));
+    expect(a).toMatch(/Building the preview again normally rebuilds it/);
+    expect(a).toMatch(/checked at run time, not as a stage to run/);
+    expect(a).not.toMatch(/captions were made before/);
+    // captions before the render: the plan shows them to run
+    const b = unpairedAdvice(render, st("completed", null, old), compNew);
+    expect(b).toMatch(/the engine's plan shows the captions stage to run/);
+    expect(b).not.toMatch(/composited before/);
+    // both, and the known limit is stated each time
+    const c = unpairedAdvice(render, st("completed", null, old), st("completed", old));
+    expect(c).toMatch(/composited before/);
+    expect(c).toMatch(/captions were made before/);
+    for (const x of [a, b, c]) expect(x).toMatch(/a known limit/);
+    // a stage not completed: the plan says what runs
+    expect(unpairedAdvice(render, capNew, st("failed", old))).toBe("Build preview… shows which of these stages the engine would run.");
   });
 
   it("pairs captions rebuilt after a reused composite when both come from the same render", () => {
