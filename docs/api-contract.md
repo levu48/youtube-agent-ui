@@ -452,7 +452,7 @@ Against engine `bf795b5` (P1, D-127). With an engine whose `ytagent --help` lack
 | `GET /projects/{id}/production/video/preview?sha256=H` | read, verified | — | `render/production/preview/preview.mp4` (`video/mp4`), immutable cache headers, `Accept-Ranges: bytes`, `206` for a single range, `416` for an unsatisfiable one |
 | `GET /projects/{id}/production/captions/preview?sha256=H` | read, verified | — | `render/production/preview/captions.vtt` (`text/vtt; charset=utf-8`), as for the video |
 
-`mode` is `preview` only in UI-A: a `release` build or plan is `422` (UI-B). A finding is `{severity: blocker|warning|info, stage, code, detail, next_action}`, as the engine words it (redacted, length-capped).
+`mode` was `preview` only in UI-A; UI-B (below) adds `release`. A finding is `{severity: blocker|warning|info, stage, code, detail, next_action}`, as the engine words it (redacted, length-capped).
 
 **Refused before any engine run.** Plan and build run `production-state` afresh (never the kept snapshot):
 - `409 recovery_required` while the engine reports a pending publication (recover in the CLI with `ytagent resume --project-root <project>`, without `--expect-revision`);
@@ -477,6 +477,40 @@ A failed build job carries the engine code as `error_code` (`production_blocked`
 **Snapshot freshness.** Before it authorises a media read, the kept snapshot is checked again: every media file it reports intact (the mode videos and their captions files; not the package outputs, which are never served), by SHA-256 through the stat cache; and the records its verdicts come from (`state.json`, `input.json`, `narration-settings.json`, `review.json`, `output/package.json`, `render/production/manifest.json`, `run.json`, the candidate manifest, `production-review.json`), by filesystem identity. The identities are taken before and after the engine run; if a record changed meanwhile, the result is used but not kept. Any difference runs `production-state` again, one run per project at a time. A finished job drops the kept snapshot.
 
 **Never in argv:** standalone `render` (not an engine operation the backend knows, so never allowlisted); a `--through` other than `package`; any provider, network, paid, quality or output flag (`--allow-network`, `--allow-paid`, `--preset`, `--crf`, `--ffmpeg-threads`, `--output`, `--work-dir`, `--force`, `--replace-output`, `--replace-modified`). `--render-workers` (1–4, `YTA_RENDER_WORKERS`, default 1), `--max-work-disk-gb` (`YTA_MAX_WORK_DISK_GB`, unset by default) and `--voices-dir` (`YTA_VOICES_DIR`, as for narration) come only from backend configuration; `--chapters` is the one choice from the browser.
+
+## Milestone 6, UI-B: the release candidate, the final review (G4) and publishing (implemented)
+
+Against the engine's P2 branch (`youtube-agent` PR #23, D-129, head `9ef2221`, not yet merged), and still working with the pinned `bf795b5`, which has no G4 contract: the snapshot then has no `final_review.history`, `review_supported` is `false`, and `POST …/review` is `502 engine_unsupported` before any engine run. Builds, plans and media work on both.
+
+| Method and path | Engine command | Body | Response |
+|---|---|---|---|
+| `GET /projects/{id}/production` | as in UI-A | — | UI-A's fields plus `review_supported` (the snapshot reports `final_review.history`, engine P2) |
+| `POST /projects/{id}/production/plan` | `resume --through=package --mode=M … --dry-run` | `mode: "preview"\|"release"`, `expected_revision`, `chapters?`, `publish?` (strict; `publish` only with `release`, and never with `chapters`) | UI-A's plan plus `publish` and `would_publish` (release: G4 approves the current candidate, the plan rebuilds nothing, and `chapters` is the candidate's own setting, so the run would publish) |
+| `POST /projects/{id}/production/build` | the same without `--dry-run`; job `production-build` (preview), `production-candidate` (release) or `production-publish` (release, `publish: true`) | as for plan | `202 {job_id}` |
+| `GET /projects/{id}/production/video/release?sha256=H` | read, verified | — | the candidate video `render/production/release/final-candidate.mp4`, from the snapshot's `candidate.video` |
+| `GET /projects/{id}/production/captions/release?sha256=H` | read, verified | — | `render/production/release/captions.vtt`, from `candidate.files` (the candidate manifest binds it to the video, so no pairing rule is needed) |
+| `POST /projects/{id}/production/review` | `production-review --project-root=P --expect-revision=R --expect-candidate=C --reviewer=N --decision=D [--comment=T] [--confirm-checklist] --json` (engine P2), synchronous, while the project is held | `expected_revision`, `expected_candidate` (64 hex), `decision: "approve"\|"reject"`, `reviewer` (1–200), `comment?` (≤ 4000), `confirmed_checklist` (strings) | `{result: {decision, reviewer, reviewed_at, candidate_manifest_sha256, candidate_video_sha256, checklist_confirmed, history_entry {id, seq, action}, observed_external_change, completed_pending, history_reset {damaged_file}, previous_revision, revision, meaning}, production: <the studio, read again>}` |
+
+**Release builds (decision 5).** A release build is either the candidate or publishing, checked against a fresh `production-state`:
+- `publish: true` while the engine does not report G4 `approved` → `409 not_approved` (with `details.g4`); publishing uses the candidate's own chapters setting (it binds `render/production/release/chapters.json` when built with chapters);
+- a candidate build that would publish (`would_publish`) → `409 already_approved` ("use Publish final package…"); after an approval, a candidate build whose plan rebuilds something, or with another chapters setting, is allowed: the engine then judges G4 against the new candidate (`final_review_stale`);
+- publishing whose plan would rebuild (`would_rebuild`) → `409 would_rebuild`: the approved candidate would not be the one published;
+- then UI-A's refusals (`recovery_required`, `engine_busy`, `revision_conflict`, `fixture_not_allowed`, `not_buildable` with the engine's preflight findings, `job_conflict`).
+
+**Release jobs.** The engine's `resume --mode release` stops at the package stage with exit 16 (`production_blocked`) until G4 approves the very candidate it built. A `production-candidate` job whose refusal's only blockers are one G4 code (`needs_final_review`, `final_review_rejected`, `final_review_stale`) succeeds with `error_code: awaiting_final_review` and the engine's reason ("Release candidate built: it needs the final review (G4) before it can be published", …); any other exit 16 fails as `production_blocked`, with a message saying that nothing was published (stages may have run). A `production-publish` job that completes says "Final package published: output/video.mp4 and its files"; one stopped by G4 (the candidate changed during the run) fails as `production_blocked`.
+
+**The final review, refused before any engine run** (after UI-A's `recovery_required`, `engine_busy` and `revision_conflict` on a fresh snapshot):
+- `502 engine_unsupported` for an engine without P2;
+- `409 candidate_missing` when there is no candidate; `409 candidate_changed` (`details.current_candidate`, `checked_by: backend`) when its manifest is not `expected_candidate`; `409 candidate_not_current` when the engine reports its files changed or its manifest invalid;
+- approving: `422 checklist_incomplete` unless `confirmed_checklist` equals the engine's `final_review.checklist` exactly; the argv then carries `--confirm-checklist`. A rejection needs no checklist.
+
+**Engine refusals:** `candidate_changed` → `409` (`details.current_candidate`); `release_blocked` → `409` with `details.findings` (an approval while an objective release check fails; a rejection is still possible); `history_tampered` → `409` with `details.problems` (no approval on a damaged history; a rejection archives it and starts a new one); `production_blocked` → `409` with findings; `revision_mismatch` → `409 revision_conflict`; `concurrency` → `409 engine_conflict`; `invalid_input` (for example a reviewer name the engine does not accept as a person) → `422 production_refused` with the engine's message.
+
+**Unknown outcome.** If the engine does not answer in time, the decision may or may not be recorded: `504 engine_timeout`, and the page reads the state again (the history shows what the engine did), as in M5 UI-B.
+
+**Kept snapshot.** The candidate's video and its captions are among the files re-hashed before a media read; the G4 history, its pending marker and `voice-clearance.json` join the records checked by identity.
+
+**Never in argv** for `production-review`: anything but `--project-root`, `--expect-revision`, `--expect-candidate`, `--reviewer`, `--decision`, `--comment`, `--confirm-checklist` and `--json` (an explicit allowlist, checked again before any run). The reviewer and comment are single argv items, trimmed, without control characters (the comment may keep line breaks), length-capped.
 
 ## Milestone 3 (proposed): research and G2
 
