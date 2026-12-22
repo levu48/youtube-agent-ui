@@ -206,8 +206,8 @@ export function BuildDialog({
                 {p.would_rebuild
                   ? "Some stages would run."
                   : kind === "preview"
-                    ? "No narration, render or captions work is needed; composite and package are checked at run time (usually reused)."
-                    : "No narration, render or captions work is needed; composite and package are checked at run time (the package against G4)."}
+                    ? "No stage is known to need a rebuild; the composite video and the package are checked when the build runs (an unchanged one is reused)."
+                    : "No stage is known to need a rebuild; the composite video and the package are checked when the build runs (the package against G4)."}
               </p>
             )}
             <Findings items={p.preflight} label="Preflight findings" />

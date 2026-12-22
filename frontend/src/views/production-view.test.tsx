@@ -177,16 +177,23 @@ describe("production studio", () => {
     expect(build.body).toEqual({ mode: "preview", expected_revision: REV, chapters: true });
   });
 
-  it("says what the engine still checks at run time when nothing needs rebuilding", async () => {
-    const { user } = setup({ "POST /projects/p1/production/plan": () => ({ json: { ...PLAN, would_rebuild: false } }) });
+  it("does not claim every stage is reused when the engine checks composite and package at run time", async () => {
+    // R5 P2: the engine's plan after a CLI resume --through captions; a real build rebuilds
+    // the composite, so the dialog must not say everything is current.
+    const plan = { ...PLAN, would_rebuild: false, stages: [
+      { stage: "narration", action: "reuse", reasons: [] },
+      { stage: "render", action: "reuse", reasons: [] },
+      { stage: "captions", action: "reuse", reasons: [] },
+      { stage: "composite", action: "checked_at_run_time", reasons: ["the overlay plan is rebuilt and compared; an unchanged video is reused"] },
+      { stage: "package", action: "checked_at_run_time", reasons: ["the package files are rebuilt in memory and published only if they differ"] },
+    ] };
+    const { user } = setup({ "POST /projects/p1/production/plan": () => ({ json: plan }) });
     await user.click(await screen.findByRole("button", { name: /Build preview…/ }));
     const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByText(
-        "No narration, render or captions work is needed; composite and package are checked at run time (usually reused).",
-      ),
-    ).toBeInTheDocument();
-    expect(dialog.textContent).not.toMatch(/reuse every stage/);
+    expect(await within(dialog).findByText(/No stage is known to need a rebuild; the composite video and the package are checked when the build runs/)).toBeInTheDocument();
+    expect(dialog.textContent).not.toMatch(/Everything is current|would reuse every stage/);
+    expect(within(dialog).getAllByText("Checked when it runs")).toHaveLength(2);
+    expect(within(dialog).getByRole("button", { name: "Build preview" })).toBeEnabled();
   });
 
   it("does not offer a build the engine's plan says would stop", async () => {
@@ -295,12 +302,14 @@ describe("review round 1", () => {
     // captions before the render: the plan shows them to run
     const b = unpairedAdvice(render, st("completed", null, old), compNew);
     expect(b).toMatch(/the engine's plan shows the captions stage to run/);
+    expect(b).toMatch(/or to be decided after an earlier stage runs/);
     expect(b).not.toMatch(/composited before/);
     // both, and the known limit is stated each time
     const c = unpairedAdvice(render, st("completed", null, old), st("completed", old));
     expect(c).toMatch(/composited before/);
     expect(c).toMatch(/captions were made before/);
     for (const x of [a, b, c]) expect(x).toMatch(/a known limit/);
+    for (const x of [a, b, c]) expect(x).toMatch(/If a build has run, its log shows every stage reused/);
     // a stage not completed: the plan says what runs
     expect(unpairedAdvice(render, capNew, st("failed", old))).toBe("Build preview… shows which of these stages the engine would run.");
   });

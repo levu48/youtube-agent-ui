@@ -335,7 +335,7 @@ describe("release and the final review (G4)", () => {
     const dialog = await screen.findByRole("dialog", { name: "Build the release candidate" });
     expect(
       await within(dialog).findByText(
-        "No narration, render or captions work is needed; composite and package are checked at run time (the package against G4).",
+        "No stage is known to need a rebuild; the composite video and the package are checked when the build runs (the package against G4).",
       ),
     ).toBeInTheDocument();
   });

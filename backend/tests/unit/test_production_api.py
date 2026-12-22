@@ -168,6 +168,7 @@ def test_plan_reports_preflight_blockers(client, drafted, settings):
     plan = client.post(f"{API}/production/plan", json=_body(client)).json()
     assert plan["stops_at"] == "draft" and plan["preflight"][0]["code"] == "g1_not_current"
     assert {s["action"] for s in plan["stages"]} == {"not_reached"}
+    assert plan["would_rebuild"] is False  # as the engine: no rebuild is known while blocked
 
 
 def test_build_runs_resume_and_serves_the_preview(client, built, settings):
@@ -488,6 +489,15 @@ def test_a_cli_partial_build_leaves_composite_older_than_render(client, built, f
     assert {stages[n]["status"] for n in ("render", "captions", "composite")} == {"completed"}
     assert stages["composite"]["started_at"] < stages["render"]["finished_at"]
     assert stages["captions"]["finished_at"] >= stages["render"]["finished_at"]
+    # R5 P2: the engine's dry run then reuses narration, render and captions and checks
+    # composite and package at run time, so it reports no known rebuild, though a real build
+    # rebuilds the composite (its key includes the render's outputs).
+    plan = client.post(f"{API}/production/plan", json=_body(client)).json()
+    actions = {s["stage"]: s["action"] for s in plan["stages"]}
+    later = "checked_at_run_time"
+    assert actions == {"narration": "reuse", "render": "reuse", "captions": "reuse",
+                       "composite": later, "package": later}  # fmt: skip
+    assert plan["would_rebuild"] is False and plan["stops_at"] is None
 
 
 def test_captions_rebuilt_with_a_reused_composite_stay_a_pair(client, built, fake_cli):
