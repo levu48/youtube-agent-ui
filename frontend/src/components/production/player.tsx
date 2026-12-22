@@ -48,13 +48,14 @@ type StageTimes = { status: string; started_at: string | null; finished_at: stri
  * Whether the video and the captions file come from the same render. The engine records no
  * link between them, never invalidates a later stage's record when an earlier one runs
  * again, and keeps a reused stage's old times. Captions and the composite are each built
- * from the render's outputs (a narration change always re-runs render). So: render,
- * captions and composite all `completed`, the composite started at or after render
- * finished, and the captions finished at or after it (engine `bf795b5` records no
- * `started_at` for the captions stage). A CLI `resume --through captions`, or a build
- * stopped before the composite, leaves the composite started before the new render
- * finished. One false negative remains: render re-ran with identical bytes and the
- * composite was reused.
+ * from the render's outputs (their reuse keys include them; a change to the narration audio
+ * re-runs render). So: render, captions and composite all `completed`, the composite started
+ * at or after render finished, and the captions finished at or after it (engine `bf795b5`
+ * records no `started_at` for the captions stage). A CLI `resume --through captions`, or a
+ * build stopped before the composite, leaves the composite started before the new render
+ * finished. It fails safe; two false negatives are known: render re-ran with identical bytes
+ * and the composite was reused; and a render stage reused after an interrupted run gets a
+ * new `finished_at` (the engine stamps a reused stage whose status was not `completed`).
  */
 export function isPair(render: StageTimes | null, captions: StageTimes | null, composite: StageTimes | null): boolean {
   if ([render, captions, composite].some((s) => s?.status !== "completed")) return false;
@@ -62,6 +63,33 @@ export function isPair(render: StageTimes | null, captions: StageTimes | null, c
   const cap = instant(captions!.finished_at);
   const comp = instant(composite!.started_at);
   return [rendered, cap, comp].every(Number.isFinite) && cap >= rendered && comp >= rendered;
+}
+
+/**
+ * What a build would do about captions withheld by `isPair`, from the stage records. The
+ * engine's dry run cannot say it: `would_rebuild` counts only narration, render and captions,
+ * and shows the composite as `checked_at_run_time` even when its key (which includes the
+ * render's outputs) makes the run rebuild it.
+ */
+export function unpairedAdvice(render: StageTimes | null, captions: StageTimes | null, composite: StageTimes | null): string {
+  const limit =
+    " If the build reuses every stage and the captions are still withheld, the records cannot show the pair (a known limit: the render re-ran with identical bytes, or was reused after an interrupted run); they stay withheld until an input changes.";
+  if ([render, captions, composite].some((s) => s?.status !== "completed"))
+    return "Build preview… shows which of these stages the engine would run.";
+  const rendered = instant(render!.finished_at);
+  const capOld = instant(captions!.finished_at) < rendered;
+  const compOld = instant(composite!.started_at) < rendered;
+  if (!capOld && !compOld) return "Open Build preview… to see the engine's plan.";
+  const parts: string[] = [];
+  if (compOld)
+    parts.push(
+      "The video was composited before the current render finished (for example after a CLI resume --through captions). Building the preview again normally rebuilds it: the engine checks the composite against the current render when it runs, so its plan lists it as checked at run time, not as a stage to run.",
+    );
+  if (capOld)
+    parts.push(
+      "The captions were made before the current render finished. Building the preview again normally re-runs them: the engine's plan shows the captions stage to run.",
+    );
+  return parts.join(" ") + limit;
 }
 
 /**
@@ -136,8 +164,7 @@ export function PreviewPlayer({
             <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               The engine&apos;s records do not show this video and the captions as made from the same render (render,
               captions and composite video completed, both made after the render finished), so no captions
-              are shown with it. A build updates them only if its plan shows the captions or the composite video would
-              run: open Build preview… to see the engine&apos;s plan.
+              are shown with it. {unpairedAdvice(row("render"), captions, composite)}
             </p>
           ) : null}
           {failedUrl === videoUrl ? (
