@@ -493,6 +493,26 @@ def test_a_cli_partial_build_leaves_composite_older_than_render(client, built, f
     assert plan["would_rebuild"] is False and plan["stops_at"] is None
 
 
+def test_plan_judges_composite_by_an_intact_video_not_its_status(client, built, settings):
+    """R6 P3: as the engine, a composite whose rebuild failed or was stopped keeps its old,
+    intact video's hashes and is checked at run time; only a missing video makes it run."""
+    root = _root(settings)
+    man_p = root / "render/production/manifest.json"
+    man = json.loads(man_p.read_text())
+    comp = man["modes"]["preview"]["stages"]["composite"]
+    comp.update(status="failed", error_code="internal_error")
+    man_p.write_text(json.dumps(man))
+    plan = client.post(f"{API}/production/plan", json=_body(client)).json()
+    actions = {s["stage"]: s["action"] for s in plan["stages"]}
+    assert actions["composite"] == "checked_at_run_time" and plan["would_rebuild"] is False
+    for rel in comp["outputs"]:
+        (root / rel).unlink()
+    plan = client.post(f"{API}/production/plan", json=_body(client)).json()
+    actions = {s["stage"]: s["action"] for s in plan["stages"]}
+    assert actions["composite"] == "run" and actions["package"] == "after_upstream"
+    assert plan["would_rebuild"] is True
+
+
 def test_captions_rebuilt_with_a_reused_composite_stay_a_pair(client, built, fake_cli):
     """R3 P2: captions rebuilt while render and composite are reused (a genuine pair): the
     composite keeps its old times, older than the captions, but both started after the
