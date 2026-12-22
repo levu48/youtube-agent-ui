@@ -328,6 +328,18 @@ describe("release and the final review (G4)", () => {
     expect(within(dialog).getByRole("button", { name: /^Publish final package$/ })).toBeEnabled();
   });
 
+  it("a release plan with nothing to rebuild says composite and package are checked at run time", async () => {
+    const { user } = setup(studio(), { "POST /projects/p1/production/plan": () => ({ json: plan() }) });
+    await release();
+    await user.click(button(/Build release candidate/));
+    const dialog = await screen.findByRole("dialog", { name: "Build the release candidate" });
+    expect(
+      await within(dialog).findByText(
+        "No narration, render or captions work is needed; composite and package are checked at run time (the package against G4).",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("a candidate build that could publish the approved candidate is refused in the dialog", async () => {
     const { user } = setup(studio("approved"), {
       "POST /projects/p1/production/plan": () => ({ json: plan({ would_publish: true }) }),

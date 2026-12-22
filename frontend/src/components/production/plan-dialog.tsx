@@ -206,8 +206,8 @@ export function BuildDialog({
                 {p.would_rebuild
                   ? "Some stages would run."
                   : kind === "preview"
-                    ? "Everything is current: the build would reuse every stage."
-                    : "No media stage would run; the package stage is decided at run time (G4)."}
+                    ? "No narration, render or captions work is needed; composite and package are checked at run time (usually reused)."
+                    : "No narration, render or captions work is needed; composite and package are checked at run time (the package against G4)."}
               </p>
             )}
             <Findings items={p.preflight} label="Preflight findings" />

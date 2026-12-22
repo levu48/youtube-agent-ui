@@ -177,6 +177,18 @@ describe("production studio", () => {
     expect(build.body).toEqual({ mode: "preview", expected_revision: REV, chapters: true });
   });
 
+  it("says what the engine still checks at run time when nothing needs rebuilding", async () => {
+    const { user } = setup({ "POST /projects/p1/production/plan": () => ({ json: { ...PLAN, would_rebuild: false } }) });
+    await user.click(await screen.findByRole("button", { name: /Build preview…/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText(
+        "No narration, render or captions work is needed; composite and package are checked at run time (usually reused).",
+      ),
+    ).toBeInTheDocument();
+    expect(dialog.textContent).not.toMatch(/reuse every stage/);
+  });
+
   it("does not offer a build the engine's plan says would stop", async () => {
     const plan = { ...PLAN, stops_at: "draft", preflight: [{ severity: "blocker", stage: "draft", code: "g1_not_current",
       detail: "G1: the draft is not approved", next_action: "ytagent draft-approve" }] };
