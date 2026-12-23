@@ -553,9 +553,11 @@ def _plan(root: Path, mode: str, chapters: bool) -> int:
                 )
             stages.append({"stage": name, "action": "after_upstream", "reasons": reasons})
         elif name == "composite":
-            # A composite whose output was changed or removed is run (a lost candidate video
-            # is rebuilt; bit-exact, so the same candidate); otherwise checked at run time.
-            if current:
+            # As the engine: judged by an intact video, not by the record's status (a failed
+            # or stopped rebuild keeps the old, still intact video's hashes). A video that was
+            # changed or removed is run (a lost candidate video is rebuilt; bit-exact, so the
+            # same candidate).
+            if r is not None and r["outputs"] and r["outputs_intact"]:
                 why = "the overlay plan is rebuilt and compared; an unchanged video is reused"
                 stages.append({"stage": name, "action": "checked_at_run_time", "reasons": [why]})
             else:
@@ -642,7 +644,10 @@ class _Build:
         self.ran = True
         # As engine bf795b5: the captions and package stages record no started_at.
         started = None if name in ("captions", "package") else _now()
-        rec = {"status": "running", "started_at": started, "attempts": 1, "outputs": {}}
+        # As the engine: the record is updated in place, so a stage that fails or is stopped
+        # keeps the output hashes of its last completed run (its files may still be intact).
+        old = (self.recs.get(name) or {}).get("outputs") or {}
+        rec = {"status": "running", "started_at": started, "attempts": 1, "outputs": old}
         self.recs[name] = rec
         outputs = fn(tag)
         rec.update(status="completed", finished_at=_now(), outputs=outputs, why=None,
