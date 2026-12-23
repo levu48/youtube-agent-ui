@@ -256,6 +256,11 @@ def test_a_failed_build_reports_the_engine_error(client, drafted, fake_cli):
     fake_cli.env["FAKE_MODE"] = "ok"
     v = _view(client)
     assert v["last_failure"] == "render: failed"
+    # R7 P2: as the engine, a stage that failed on its first run recorded no output hashes,
+    # so it is not intact (the studio must not call that a changed or removed file).
+    render = {r["stage"]: r for r in v["modes"]["preview"]["stages"]}["render"]
+    assert render["status"] == "failed" and render["outputs"] == {}
+    assert render["outputs_intact"] is False
 
 
 def test_release_mode_is_not_offered(client, drafted):
@@ -511,6 +516,21 @@ def test_plan_judges_composite_by_an_intact_video_not_its_status(client, built, 
     actions = {s["stage"]: s["action"] for s in plan["stages"]}
     assert actions["composite"] == "run" and actions["package"] == "after_upstream"
     assert plan["would_rebuild"] is True
+
+
+def test_a_failed_composite_rebuild_keeps_the_intact_video(client, built, fake_cli):
+    """R7 P3: a composite rebuild that fails after a completed build keeps the old video's
+    hashes (the engine updates the record in place), so the plan checks it at run time."""
+    before = {s["stage"]: s for s in _view(client)["modes"]["preview"]["stages"]}["composite"]
+    fake_cli.env["FAKE_MODE"] = "production_composite_fail"
+    _job(client, client.post(f"{API}/production/build", json=_body(client)), "failed")
+    fake_cli.env["FAKE_MODE"] = "ok"
+    comp = {s["stage"]: s for s in _view(client)["modes"]["preview"]["stages"]}["composite"]
+    assert comp["status"] == "failed" and comp["outputs"] == before["outputs"] != {}
+    assert comp["outputs_intact"] is True
+    plan = client.post(f"{API}/production/plan", json=_body(client)).json()
+    actions = {s["stage"]: s["action"] for s in plan["stages"]}
+    assert actions["composite"] == "checked_at_run_time" and plan["would_rebuild"] is False
 
 
 def test_captions_rebuilt_with_a_reused_composite_stay_a_pair(client, built, fake_cli):

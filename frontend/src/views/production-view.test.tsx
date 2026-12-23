@@ -236,6 +236,32 @@ describe("production studio", () => {
     expect(screen.getByText("the earlier narration stage is interrupted")).toBeInTheDocument();
     expect(screen.getByText("error: KeyboardInterrupt")).toBeInTheDocument();
   });
+
+  it("says an output file changed only for a stage that recorded outputs, and once", async () => {
+    // R7 P2: the engine reports a stage with no recorded outputs (failed on its first run) as
+    // not intact; no file was ever written, so the studio must not call it changed or removed.
+    const v = studio();
+    v.modes.preview.stages = [
+      stage("narration", "completed", { outputs: { "a.wav": "1" } }),
+      stage("render", "failed", { error_code: "internal_error", outputs_intact: false, outputs: {} }),
+    ];
+    setup({}, v);
+    expect(await screen.findByText("error: internal_error")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/changed or removed/);
+  });
+
+  it("names a changed output of a failed rerun, and leaves a stale row to the engine's reason", async () => {
+    const v = studio();
+    v.modes.preview.stages = [
+      stage("narration", "completed", { outputs: { "a.wav": "1" } }),
+      stage("render", "failed", { error_code: "internal_error", outputs_intact: false, outputs: { "b.mp4": "2" } }),
+      stage("captions", "stale", { why: "its output files changed", outputs_intact: false, outputs: { "c.vtt": "3" } }),
+    ];
+    setup({}, v);
+    expect(await screen.findByText("error: internal_error; an output file was changed or removed")).toBeInTheDocument();
+    expect(screen.getByText("its output files changed")).toBeInTheDocument();
+    expect(screen.getAllByText(/changed or removed/)).toHaveLength(1);
+  });
 });
 
 describe("review round 1", () => {

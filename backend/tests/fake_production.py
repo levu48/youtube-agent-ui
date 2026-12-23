@@ -19,7 +19,8 @@ fails, exit 1 ``internal_error``), ``production_busy`` (another run holds the le
 ``production_recovery`` (an interrupted publication is pending), ``production_cli_captions``
 (a CLI ``resume --through captions`` that re-runs render and captions and stops before
 composite), ``production_captions_rebuilt`` (captions rebuilt, render and composite reused:
-a genuine pair), ``production_terminated``
+a genuine pair), ``production_composite_fail`` (a composite rebuild fails; the record keeps
+the old video's hashes), ``production_terminated``
 (resume exits 143, as on SIGTERM), ``production_blocked_long`` (an indented exit-16 refusal
 longer than the job's stdout tail), ``production_state_fail``
 (production-state exits 1), ``production_no_check`` (production-check exits 1). Every argv is
@@ -197,12 +198,15 @@ def _stage_rows(root: Path, man: dict, mode: str) -> list[dict]:
                 upstream_bad = name  # as the engine: "the earlier X stage is not run"
             continue
         status, why = rec["status"], None
-        if upstream_bad and status == "completed":
+        # As the engine (`outputs_intact`): a record with no output hashes is not intact, so
+        # a stage that failed or was stopped on its first run reports false.
+        outputs = rec.get("outputs") or {}
+        intact = bool(outputs) and all(_sha(root / p) == h for p, h in outputs.items())
+        if status == "completed" and not intact:
+            status, why = "stale", "its output files changed"
+        elif upstream_bad and status == "completed":
             earlier = recs.get(upstream_bad, {}).get("status", "not run")
             status, why = "stale", f"the earlier {upstream_bad} stage is {earlier}"
-        intact = all(_sha(root / p) == h for p, h in (rec.get("outputs") or {}).items())
-        if status == "completed" and not intact:
-            status, why = "stale", "an output file was changed or removed"
         if status != "completed" and upstream_bad is None:
             upstream_bad = name
         rows.append({
@@ -434,6 +438,9 @@ class _Build:
         # Captions rebuilt (their files were deleted, or their fingerprint changed) while
         # render and composite are reused: a genuine pair, whose composite keeps its old times.
         self.captions_rebuilt = os.environ.get("FAKE_MODE") == "production_captions_rebuilt"
+        # A composite rebuild that fails after a completed build: the record keeps the old,
+        # still intact video's hashes, as the engine updates it in place.
+        self.composite_fail = os.environ.get("FAKE_MODE") == "production_composite_fail"
 
     def save(self) -> None:
         _write(self.root, MANIFEST, self.man)
@@ -443,8 +450,10 @@ class _Build:
         tag = f"{name} ({self.mode})"
         _log(f"stage {tag}: started")
         current = rows.get(name, {}).get("status") == "completed"
-        forced = (self.cli_through_captions and name == "render") or (
-            self.captions_rebuilt and name == "captions"
+        forced = (
+            (self.cli_through_captions and name == "render")
+            or (self.captions_rebuilt and name == "captions")
+            or (self.composite_fail and name == "composite")
         )
         # Composite's reuse key covers render's outputs, not the captions (engine _composite_fp).
         after = self.ran and not (self.captions_rebuilt and name in ("composite", "package"))
@@ -488,7 +497,10 @@ class _Build:
             if self.slow:
                 time.sleep(0.3)
             _log(f"{tag}: scene {i}/{len(self.scenes)} {s}: rendered")
-        return {}
+        # As the engine: render records its base video (`render/production/<mode>/base-video.mp4`).
+        rel = f"render/production/{self.mode}/base-video.mp4"
+        seed = f"base:{self.man['settings_key']}"
+        return {rel: _write(self.root, rel, _mp4(4.0 * len(self.scenes), seed))}
 
     def captions(self, tag: str) -> dict:
         self.m["vtt_sha256"] = _write(self.root, VTT, _vtt(self.scenes))
@@ -496,6 +508,8 @@ class _Build:
         return {VTT: self.m["vtt_sha256"], SRT: self.m["srt_sha256"]}
 
     def composite(self, tag: str) -> dict:
+        if self.composite_fail:
+            raise RuntimeError("composite failed: ffmpeg exited 1")
         seed = f"{self.man['settings_key']}:{self.chapters}"
         self.m["video_sha256"] = _write(self.root, VIDEO, _mp4(4.0 * len(self.scenes), seed))
         return {VIDEO: self.m["video_sha256"]}

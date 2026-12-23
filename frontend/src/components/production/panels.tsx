@@ -24,6 +24,15 @@ const card = "space-y-3 rounded-[var(--radius-card)] border bg-surface p-4";
 const th = "px-3 py-2";
 
 /** A pending engine publication: nothing shown is certified, and no build is offered. */
+/**
+ * Whether to say a stage's output file changed: only when it recorded outputs (the engine
+ * reports a stage with none, e.g. one that failed on its first run, as not intact) and it is
+ * not `stale` (the engine's `why` already says so there).
+ */
+function changedOutputs(s: ProductionStage): boolean {
+  return s.outputs_intact === false && s.status !== "stale" && Object.keys(s.outputs ?? {}).length > 0;
+}
+
 export function ProductionRecovery({ view }: { view: ProductionStudio }) {
   if (!view.recovery_required) return null;
   return (
@@ -136,7 +145,7 @@ export function StagesPanel({ stages }: { stages: ProductionStage[] }) {
                     <StatusBadge presentation={productionStagePresentation(s.status)} prefix={stageLabel(s.stage)} />
                   </td>
                   <td className={`${th} break-words text-muted-foreground`}>
-                    {[s.why, s.error_code ? `error: ${s.error_code}` : null, s.outputs_intact === false ? "an output file was changed or removed" : null]
+                    {[s.why, s.error_code ? `error: ${s.error_code}` : null, changedOutputs(s) ? "an output file was changed or removed" : null]
                       .filter(Boolean)
                       .join("; ") || "—"}
                   </td>

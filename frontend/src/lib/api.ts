@@ -1567,6 +1567,8 @@ export interface ProductionStage {
   recorded_status: string | null;
   why: string | null;
   outputs_intact: boolean | null;
+  /** The output hashes the stage last recorded (empty after a failed or stopped first run). */
+  outputs?: Record<string, string> | null;
   error_code: string | null;
   blockers: unknown[];
   next_action: string | null;
