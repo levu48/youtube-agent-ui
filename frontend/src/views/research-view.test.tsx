@@ -476,6 +476,6 @@ describe("sidebar", () => {
     rerender(<SidebarNav pathname="/" />);
     expect(screen.queryByRole("link", { name: "Research" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Visuals" })).not.toBeInTheDocument();
-    expect(screen.getAllByText("(open a project to use it)")).toHaveLength(3); // Research, Visuals, Narration
+    expect(screen.getAllByText("(open a project to use it)")).toHaveLength(4); // Research, Visuals, Narration, Production
   });
 });

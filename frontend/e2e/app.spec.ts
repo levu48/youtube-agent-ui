@@ -150,6 +150,36 @@ async function axeNarration(page: Page) {
   await expect(dlg).toBeHidden();
 }
 
+/** A narrated project with a built preview, set up through the API (once per run). */
+async function productionProject(page: Page, slug: string) {
+  await narrationProject(page, slug, true);
+  const p = `/projects/${slug}`;
+  const api = await backend(page);
+  const view = await api.get(`${p}/production`);
+  if (view.modes.preview.video?.intact) return;
+  await api.job(`${p}/production/build`, { mode: "preview", expected_revision: view.revision });
+}
+
+/** WCAG 2.2 AA on the production studio at the current viewport, with the transcript open,
+ * and on its Build preview… dialog (opened and closed without building). */
+async function axeProduction(page: Page) {
+  await productionProject(page, NA11Y);
+  await page.goto(`/projects/${NA11Y}/production`);
+  await expect(page.getByRole("heading", { level: 1, name: "Production" })).toBeVisible();
+  await expect(page.getByLabel("Preview video player")).toBeVisible({ timeout: 30_000 });
+  await page.getByText("Transcript", { exact: true }).click();
+  await expect(page.getByRole("list", { name: "Transcript" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Preview QA report" })).toBeVisible();
+  await axe(page);
+  await page.getByRole("button", { name: "Build preview…" }).click();
+  const dlg = page.getByRole("dialog", { name: "Build the preview" });
+  await expect(dlg.getByRole("region", { name: "Build plan" })).toBeVisible({ timeout: 30_000 });
+  await settled(dlg);
+  await axe(page);
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+}
+
 async function settled(dialog: Locator) {
   // Scan a dialog only after its open animation, not a half-faded frame.
   await expect(dialog).toBeVisible();
@@ -999,10 +1029,11 @@ for (const [name, width, height] of [
   ["mobile", 375, 812],
 ] as const) {
   test(`responsive layout at ${name} (${width}px)`, async ({ page }) => {
+    test.setTimeout(240_000); // the first of these builds the a11y project's preview (real engine: minutes on CI)
     await page.setViewportSize({ width, height });
     await visualsA11yProject(page); // its own project: no dependency on other tests
-    await narrationProject(page, NA11Y, true);
-    for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`, `/projects/${NA11Y}/narration`]) {
+    await productionProject(page, NA11Y);
+    for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`, `/projects/${NA11Y}/narration`, `/projects/${NA11Y}/production`]) {
       await page.goto(path);
       await expect(page.locator("h1").first()).toBeVisible();
       await page.waitForLoadState("networkidle");
@@ -1014,6 +1045,8 @@ for (const [name, width, height] of [
       await noHorizontalOverflow(page);
       await axeNarration(page);
       await noHorizontalOverflow(page);
+      await axeProduction(page);
+      await noHorizontalOverflow(page);
     }
     if (width < 1024) {
       await page.getByRole("button", { name: "Open navigation" }).click();
@@ -1024,12 +1057,13 @@ for (const [name, width, height] of [
 }
 
 test("200% zoom and reduced motion keep core flows usable", async ({ page }) => {
+  test.setTimeout(240_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
   // 200% zoom of a 1280px window is equivalent to a 640px CSS viewport.
   await page.setViewportSize({ width: 640, height: 450 });
   await visualsA11yProject(page);
-  await narrationProject(page, NA11Y, true);
-  for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`, `/projects/${NA11Y}/narration`]) {
+  await productionProject(page, NA11Y);
+  for (const path of ["/", "/projects/new", `/projects/${A11Y}`, `/projects/${A11Y}/draft`, `/projects/${A11Y}/visuals`, `/projects/${NA11Y}/narration`, `/projects/${NA11Y}/production`]) {
     await page.goto(path);
     await expect(page.locator("h1").first()).toBeVisible();
     await page.waitForLoadState("networkidle");
@@ -1038,6 +1072,8 @@ test("200% zoom and reduced motion keep core flows usable", async ({ page }) => 
   await axeVisuals(page); // 200% zoom with reduced motion
   await noHorizontalOverflow(page);
   await axeNarration(page);
+  await noHorizontalOverflow(page);
+  await axeProduction(page);
   await noHorizontalOverflow(page);
   const duration = await page.evaluate(() => {
     const el = document.querySelector(".animate-spin, [class*='animate']");
@@ -1180,5 +1216,59 @@ test("narration: settings, the engine's dry-run plan, narrate with live logs, li
   await expect(page.getByText(/Narration published: [1-9]\d* scene\(s\) generated/).first()).toBeVisible({ timeout: 120_000 });
   await expect(page.getByRole("button", { name: "Narrate…" })).toBeEnabled({ timeout: 30_000 });
   await expect(page.getByLabel("Speed (×)")).toBeEnabled();
+  await axe(page);
+});
+
+test("production: Build preview… with the engine's dry run, live logs, the preview by hash with captions, QA and metrics", async ({ page }) => {
+  test.setTimeout(300_000);
+  const slug = "production-journey";
+  await narrationProject(page, slug, true);
+  await page.goto(`/projects/${slug}`);
+  await page.getByRole("link", { name: "Production" }).first().click();
+  await expect(page.getByRole("heading", { level: 1, name: "Production" })).toBeVisible();
+  await expect(page.getByText("No preview has been built yet.")).toBeVisible({ timeout: 30_000 });
+  const gates = page.getByRole("heading", { name: "Gates" }).locator("xpath=..");
+  await expect(gates.getByRole("link", { name: "G1 editorial" })).toBeVisible();
+
+  // The engine's dry run, then the build as a job with its progress lines.
+  await page.getByRole("button", { name: "Build preview…" }).click();
+  const dlg = page.getByRole("dialog", { name: "Build the preview" });
+  const plan = dlg.getByRole("region", { name: "Build plan" });
+  await expect(plan).toContainText("Narration", { timeout: 30_000 });
+  await expect(plan).toContainText(/Run|Reuse/);
+  await dlg.getByRole("button", { name: "Build preview" }).click();
+  await expect(page.getByRole("log")).toContainText("stage render (preview)", { timeout: 120_000 });
+  await expect(page.getByText("Job status: Succeeded").first()).toBeAttached({ timeout: 240_000 });
+  await expect(page.getByText(/Preview (built|already current)/).first()).toBeVisible();
+  await expect(page.getByText(/\d+%/)).toHaveCount(0);
+
+  // Every stage completed, the video and captions served by their hashes.
+  await page.getByRole("button", { name: "Check production" }).click();
+  const stages = page.getByRole("region", { name: "Preview stages table" });
+  await expect(stages.getByRole("rowheader", { name: "Composite video" })).toBeVisible({ timeout: 30_000 });
+  await expect(stages.getByText("Completed")).toHaveCount(5);
+  const video = page.getByLabel("Preview video player");
+  const src = await video.getAttribute("src");
+  expect(src).toMatch(/\/production\/video\/preview\?sha256=[0-9a-f]{64}$/);
+  expect(await video.evaluate((v: HTMLVideoElement) => v.autoplay)).toBe(false);
+  const mp4 = await page.request.get(src!, { headers: { Range: "bytes=0-11" } });
+  expect(mp4.status()).toBe(206);
+  expect((await mp4.body()).subarray(4, 8).toString("latin1")).toBe("ftyp");
+  const outdated = await page.request.get(src!.replace(/sha256=[0-9a-f]{64}/, `sha256=${"0".repeat(64)}`));
+  expect(outdated.status()).toBe(409);
+  expect((await outdated.json()).error.code).toBe("video_changed");
+  const track = video.locator("track");
+  const vtt = await page.request.get((await track.getAttribute("src"))!);
+  expect(vtt.status()).toBe(200);
+  expect((await vtt.text()).replace(/^\uFEFF/, "").startsWith("WEBVTT")).toBe(true);
+  await page.getByText("Transcript", { exact: true }).click();
+  await expect(page.getByRole("list", { name: "Transcript" }).getByRole("listitem").first()).toBeVisible();
+
+  // The engine's QA report and the run's metrics: no network, no cost.
+  await expect(page.getByRole("heading", { name: "Preview QA report" })).toBeVisible();
+  await expect(page.getByText("Technical checks", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const metrics = page.getByRole("heading", { name: "Run metrics" }).locator("xpath=..");
+  await expect(metrics.getByText(/0 network request\(s\), 0 paid call\(s\)/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Build preview…" })).toBeEnabled();
   await axe(page);
 });

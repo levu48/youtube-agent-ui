@@ -67,6 +67,13 @@ class Settings(BaseSettings):
     # (~/.cache/youtube-agent/piper, or the engine's YTA_PIPER_VOICES_DIR) unless this names
     # another one. Backend configuration only: never a request field. Nothing is downloaded.
     voices_dir: Path | None = None
+    # Production (M6, decision 2): the engine's render settings stay its defaults (preset,
+    # CRF); only parallel scene renders and the work-disk budget are backend configuration,
+    # passed to `resume` as --render-workers and --max-work-disk-gb. Never request fields.
+    render_workers: int = Field(default=1, ge=1, le=4)
+    max_work_disk_gb: float | None = Field(default=None, gt=0, le=10_000)
+    # The largest video the production studio serves (verified and hashed before serving).
+    max_video_bytes: int = Field(default=4 * 1024**3, ge=1024 * 1024, le=64 * 1024**3)
     read_timeout_seconds: float = 60.0
     cancel_grace_seconds: float = 10.0
 

@@ -63,6 +63,11 @@ class EngineOp(StrEnum):
     VOICES = "voices"
     NARRATE_PREVIEW = "narrate-preview"
     VOICE_CLEARANCE = "voice-clearance"
+    # Production (M6, engine P1, D-127)
+    PRODUCTION_STATE = "production-state"
+    PRODUCTION_CHECK = "production-check"
+    PRODUCTION_METRICS = "production-metrics"
+    RESUME = "resume"
 
 
 class ArgumentError(ValueError):
@@ -812,6 +817,79 @@ def voice_clearance_revoke_args(
     ]  # fmt: skip
 
 
+# ---------------------------------------------------------------------- production (M6, P1)
+
+PRODUCTION_MODES = ("preview", "release")
+RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")  # the engine's run ids (state.run_id)
+MAX_RENDER_WORKERS = 4  # the engine's --render-workers range is 1-4
+# Every flag `resume` may ever receive from this UI (decision 1, Security). Checked again in
+# assert_allowlisted: no provider, network, paid, quality or output flag can be built.
+RESUME_FLAGS = frozenset({
+    "--project-root", "--through", "--mode", "--chapters", "--json", "--expect-revision",
+    "--dry-run", "--render-workers", "--max-work-disk-gb", "--voices-dir",
+})  # fmt: skip
+
+
+def _mode(mode: str) -> str:
+    if mode not in PRODUCTION_MODES:
+        raise ArgumentError("mode must be preview or release")
+    return f"--mode={mode}"
+
+
+def production_state_args(root: Path) -> list[str]:
+    """The engine's read-only production snapshot (P1): no lock, no recovery, no write."""
+    return [EngineOp.PRODUCTION_STATE.value, _root(root), "--json"]
+
+
+def production_check_args(root: Path, *, mode: str) -> list[str]:
+    """The engine's read-only QA report for ``mode`` (exit 16 while it has blockers)."""
+    return [EngineOp.PRODUCTION_CHECK.value, _root(root), _mode(mode), "--json"]
+
+
+def production_metrics_args(root: Path, *, run_id: str | None = None) -> list[str]:
+    """The engine's recorded run metrics (read-only); one run with ``run_id``."""
+    argv = [EngineOp.PRODUCTION_METRICS.value, _root(root), "--json"]
+    if run_id is not None:
+        if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
+            raise ArgumentError("not a run id")
+        argv.append(f"--run={run_id}")
+    return argv
+
+
+def resume_args(  # noqa: PLR0913
+    root: Path,
+    *,
+    mode: str,
+    expect_revision: str,
+    chapters: bool = False,
+    dry_run: bool = False,
+    render_workers: int = 1,
+    max_work_disk_gb: float | None = None,
+    voices_dir: Path | None = None,
+) -> list[str]:
+    """``resume --through package --mode M --expect-revision R --json`` (decision 1): the
+    only way this UI builds video. Never standalone ``render``, never a partial ``--through``,
+    never a provider, network, paid, quality or output flag: upstream stages only check and
+    narration uses the project's settings (M5). ``--render-workers`` and
+    ``--max-work-disk-gb`` come from backend configuration (decision 2); ``--chapters`` from
+    the reviewer's checkbox (decision 8)."""
+    if not isinstance(render_workers, int) or not 1 <= render_workers <= MAX_RENDER_WORKERS:
+        raise ArgumentError(f"render workers must be 1-{MAX_RENDER_WORKERS}")
+    argv = [
+        EngineOp.RESUME.value, _root(root), "--through=package", _mode(mode),
+        _revision(expect_revision), "--json", f"--render-workers={render_workers}",
+    ]  # fmt: skip
+    if max_work_disk_gb is not None:
+        if not isinstance(max_work_disk_gb, int | float) or not 0 < max_work_disk_gb <= 10_000:
+            raise ArgumentError("the work-disk budget must be a positive number of GB")
+        argv.append(f"--max-work-disk-gb={float(max_work_disk_gb):g}")
+    if chapters:
+        argv.append("--chapters")
+    if dry_run:
+        argv.append("--dry-run")
+    return [*argv, *_voices_dir(voices_dir)]
+
+
 ALLOWED_SUBCOMMANDS = frozenset(op.value for op in EngineOp if op is not EngineOp.VERSION)
 # The only positional engine arguments: a subcommand's action, directly after it.
 ALLOWED_ACTIONS = {EngineOp.VOICE_CLEARANCE.value: ("set", "revoke")}
@@ -835,8 +913,11 @@ FORBIDDEN_FLAGS = (
     "--work-dir",
     "--reset",
 )
-# Flags whose value is fixed in this UI: no generation provider, ever.
-FIXED_VALUES = {"--image-provider": "none"}
+# Flags whose value is fixed in this UI: no generation provider, ever; video is built only
+# through to the package (M6 decision 1).
+FIXED_VALUES = {"--image-provider": "none", "--through": "package"}
+# Subcommands whose every flag must be in an explicit allowlist.
+FLAG_ALLOWLISTS = {EngineOp.RESUME.value: RESUME_FLAGS}
 
 
 def assert_allowlisted(argv: list[str]) -> None:
@@ -858,5 +939,8 @@ def assert_allowlisted(argv: list[str]) -> None:
             raise ArgumentError(f"{flag} is not allowed in this UI")
         if flag in FIXED_VALUES and value != FIXED_VALUES[flag]:
             raise ArgumentError(f"{flag} must be {FIXED_VALUES[flag]} in this UI")
+        allowed = FLAG_ALLOWLISTS.get(argv[0])
+        if allowed is not None and flag not in allowed:
+            raise ArgumentError(f"{flag} is not allowed for {argv[0]} in this UI")
         if "\x00" in a:
             raise ArgumentError("NUL in argument")

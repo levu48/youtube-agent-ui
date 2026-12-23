@@ -46,18 +46,26 @@ PREVIEW_ROOT = "render/tts/preview"
 
 __all__ = [
     "SHA_RE",
+    "MediaError",
     "NarrationError",
     "NarrationSnapshots",
     "VerifiedAudio",
+    "VerifiedFile",
+    "open_verified",
     "open_audio",
     "scene_record",
 ]
 
 
-class NarrationError(Exception):
+class MediaError(Exception):
+    """A refused media read (audio here; video and captions in ``app.production``)."""
+
     def __init__(self, status: int, code: str, message: str, details: dict | None = None):
         super().__init__(message)
         self.status, self.code, self.message, self.details = status, code, message, details or {}
+
+
+NarrationError = MediaError  # the M5 name
 
 
 def _identity(root: Path, rel: str) -> tuple | None:
@@ -180,16 +188,20 @@ def _wav_ok(head: bytes) -> bool:
     return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE"
 
 
-class VerifiedAudio:
-    """An open, verified published scene WAV: its descriptor (opened without following a
-    symlink), size and stat identity at verification.
+class VerifiedFile:
+    """An open, verified media file (a scene WAV here; a video or captions file in
+    ``app.production``): its descriptor (opened without following a symlink), size and stat
+    identity at verification. ``code`` and ``noun`` name it in a refusal.
 
     Ownership: whoever holds it must call ``close()`` on every path (the audio response does,
     in ``finally``). ``close()`` is idempotent and thread-safe; a read after it fails instead
     of touching a reused descriptor number."""
 
-    def __init__(self, fd: int, size: int, key: tuple) -> None:
+    def __init__(
+        self, fd: int, size: int, key: tuple, *, code: str = "audio_integrity", noun: str = "audio"
+    ) -> None:
         self.fd, self.size, self.key = fd, size, key
+        self.code, self.noun = code, noun
         self._lock = threading.Lock()
         # Last resort for an object dropped unclosed (a response never called): closes the
         # descriptor when collected. Detached by close(), so it never closes a reused number.
@@ -206,11 +218,11 @@ class VerifiedAudio:
     def _pread(self, n: int, pos: int) -> bytes:
         with self._lock:  # never pread a descriptor number already closed (and maybe reused)
             if self.fd < 0:
-                raise NarrationError(409, "audio_integrity", "The audio stream was closed.")
+                raise MediaError(409, self.code, f"The {self.noun} stream was closed.")
             chunk = os.pread(self.fd, n, pos)
             same = stat_key(os.fstat(self.fd)) == self.key
         if len(chunk) != n or not same:
-            raise NarrationError(409, "audio_integrity", "The audio file changed.")
+            raise MediaError(409, self.code, f"The {self.noun} file changed.")
         return chunk
 
     def chunks(self, start: int, end: int) -> Iterator[bytes]:
@@ -226,6 +238,9 @@ class VerifiedAudio:
                 pos += n
         finally:
             self.close()
+
+
+VerifiedAudio = VerifiedFile  # the M5 name
 
 
 def open_audio(
@@ -265,49 +280,71 @@ def preview_record(snapshot: dict, sha256: str) -> dict | None:
 
 
 def _open_verified(root: Path, rel: str, expected: str, cache: _StatCache) -> VerifiedAudio:
+    return open_verified(
+        root, rel, expected, cache, limit=MAX_AUDIO_BYTES, head_ok=_wav_ok, head_size=12,
+        code="audio_integrity", noun="audio", kind="a WAV file",
+    )  # fmt: skip
+
+
+def open_verified(  # noqa: PLR0913
+    root: Path,
+    rel: str,
+    expected: str,
+    cache: _StatCache,
+    *,
+    limit: int,
+    head_ok,
+    head_size: int,
+    code: str,
+    noun: str,
+    kind: str,
+) -> VerifiedFile:
+    """Open ``root/rel`` for serving, verified: every component opened without following a
+    symlink; a regular file of at most ``limit`` bytes; its bytes hash to ``expected``; its
+    first ``head_size`` bytes pass ``head_ok`` (the file's format). The hash is computed on
+    this descriptor, ``AUDIO_CHUNK`` at a time, unless the stat cache already holds
+    ``expected`` for exactly this identity. Any refusal is ``MediaError(409, code)``."""
     try:
         fd = open_nofollow(root, rel)
     except OSError:
         fd = -1
     if fd is None:
-        raise NarrationError(409, "audio_integrity", "The audio file is missing.", {"path": rel})
+        raise MediaError(409, code, f"The {noun} file is missing.", {"path": rel})
     if fd < 0:
-        raise NarrationError(
-            409, "audio_integrity", "The audio file is not a regular file.", {"path": rel}
-        )
-    audio = VerifiedAudio(fd, 0, ())
+        raise MediaError(409, code, f"The {noun} file is not a regular file.", {"path": rel})
+    media = VerifiedFile(fd, 0, (), code=code, noun=noun)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_AUDIO_BYTES:
-            raise NarrationError(409, "audio_integrity", "The audio file is too large.")
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            raise MediaError(409, code, f"The {noun} file is too large.")
         key = stat_key(st)
         if cache.known(root, rel, key) != expected:
             h, total = hashlib.sha256(), 0
             while chunk := os.pread(fd, AUDIO_CHUNK, total):
                 total += len(chunk)
-                if total > MAX_AUDIO_BYTES:
-                    raise NarrationError(409, "audio_integrity", "The audio file is too large.")
+                if total > limit:
+                    raise MediaError(409, code, f"The {noun} file is too large.")
                 h.update(chunk)
             if stat_key(os.fstat(fd)) != key:
-                raise NarrationError(409, "audio_integrity", "The audio file changed.")
+                raise MediaError(409, code, f"The {noun} file changed.")
             if h.hexdigest() != expected:
-                raise NarrationError(
+                raise MediaError(
                     409,
-                    "audio_integrity",
-                    "The audio file's bytes do not match its recorded hash.",
+                    code,
+                    f"The {noun} file's bytes do not match its recorded hash.",
                     {"path": rel},
                 )
             cache.remember(root, rel, key, expected)
-        if not _wav_ok(os.pread(fd, 12, 0)):
-            raise NarrationError(409, "audio_integrity", "The audio file is not a WAV file.")
+        if not head_ok(os.pread(fd, head_size, 0)):
+            raise MediaError(409, code, f"The {noun} file is not {kind}.")
     except OSError:
-        audio.close()
-        raise NarrationError(409, "audio_integrity", "The audio file cannot be read.") from None
-    except NarrationError:
-        audio.close()
+        media.close()
+        raise MediaError(409, code, f"The {noun} file cannot be read.") from None
+    except MediaError:
+        media.close()
         raise
-    audio.size, audio.key = st.st_size, key
-    return audio
+    media.size, media.key = st.st_size, key
+    return media
 
 
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -315,12 +352,12 @@ _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
     """One ``Range: bytes=a-b`` (inclusive) within ``size``; None for no/ignored range.
-    Raises ``NarrationError(416)`` for an unsatisfiable or malformed one."""
+    Raises ``MediaError(416)`` for an unsatisfiable or malformed one."""
     if header is None:
         return None
     m = _RANGE.fullmatch(header.strip())
     if m is None or (not m.group(1) and not m.group(2)):
-        raise NarrationError(416, "range_not_satisfiable", "Unsupported range.")
+        raise MediaError(416, "range_not_satisfiable", "Unsupported range.")
     if m.group(1):
         start = int(m.group(1))
         end = int(m.group(2)) if m.group(2) else size - 1
@@ -329,5 +366,5 @@ def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
         start, end = max(0, size - n), size - 1
     end = min(end, size - 1)
     if start > end or start >= size:
-        raise NarrationError(416, "range_not_satisfiable", "Unsupported range.")
+        raise MediaError(416, "range_not_satisfiable", "Unsupported range.")
     return start, end

@@ -57,7 +57,13 @@ SUCCESS_MESSAGES = {
     "visuals-plan": "Visual plan written",
     "visuals-acquire": "Image search finished",
     "narrate": "Narration finished",
+    "production-build": "Preview build finished",
 }
+
+# Job types whose exit 16 is a refusal, not a gate report: ``resume`` exits 16 when a blocker
+# stopped it before building anything (engine P1, ``production_blocked``).
+GATE_IS_FAILURE = {"production-build"}
+MEDIA_STAGES = ("narration", "render", "captions", "composite", "package")
 
 # research-add-url outcomes (engine research/fetch.py) for a page that was not saved, in words.
 NOT_SAVED = {
@@ -79,6 +85,8 @@ def _success(job_type: str, stdout: list[str]) -> tuple[str, str | None, str | N
     message = SUCCESS_MESSAGES.get(job_type, "Finished")
     if job_type == "narrate":
         return _narrate_success(stdout, message)
+    if job_type == "production-build":
+        return _build_success(stdout, message)
     if job_type != "research-add-url":
         return message, None, None
     doc = _json_result(stdout)
@@ -110,6 +118,26 @@ def _narrate_success(stdout: list[str], fallback: str) -> tuple[str, str | None,
     return message, None, None
 
 
+def _build_success(stdout: list[str], fallback: str) -> tuple[str, str | None, str | None]:
+    """The engine's own account of a ``resume --through package`` run (engine P1): the stages
+    it ran and reused, or that everything was already current."""
+    doc = _json_result(stdout)
+    if doc is None:
+        return fallback, None, None
+    stages = doc.get("stages") if isinstance(doc.get("stages"), dict) else {}
+    reused_all = doc.get("reused") if isinstance(doc.get("reused"), list) else []
+    media = [k for k in MEDIA_STAGES if k in stages]  # the build's own stages, not the gates
+    reused = [k for k in media if k in reused_all]
+    ran = [k for k in media if k not in reused_all]
+    status, stopped = doc.get("status"), doc.get("stopped_at")
+    if status != "completed" or stopped:
+        where = f" at {str(stopped)[:40]}" if stopped else ""
+        return f"Build ended{where} (engine status: {str(status)[:40]})", None, None
+    if doc.get("already_current"):
+        return f"Preview already current ({len(reused)} stage(s) reused)", None, None
+    return f"Preview built: {len(ran)} stage(s) run, {len(reused)} reused", None, None
+
+
 # A failed engine command that answered with the ``--json`` error envelope: its code is more
 # precise than the exit code (exit 9 covers a revision change as well as a busy project).
 ENGINE_JSON_ERRORS = {
@@ -135,6 +163,13 @@ ENGINE_JSON_ERRORS = {
     "ffmpeg_missing": "ffmpeg is not installed. Nothing was narrated.",
     "tts_failed": "Some scenes could not be narrated, so nothing was published. Completed "
     "scenes are cached and reused next time.",
+    # production (engine P1)
+    "production_blocked": "The engine found a blocker before building anything. Nothing was "
+    "built; see the log for what to fix.",
+    "settings_changed": "The narration settings changed while the engine was reading them. "
+    "Nothing was built. Reload, then try again.",
+    "concurrency": "Another engine run is using this project. Nothing was built; try again "
+    "when it has finished.",
 }
 
 
@@ -233,7 +268,9 @@ class JobManager:
         commands.assert_allowlisted(args)
         if project_id in self._reserved:
             raise ApiError(
-                409, "project_busy", "This project is being approved. Try again in a moment."
+                409,
+                "project_busy",
+                "Another action on this project is in progress. Try again in a moment.",
             )
         job_id = str(uuid.uuid4())
         now = utcnow()
@@ -516,9 +553,9 @@ class JobManager:
             status = "succeeded"
         elif cancel_requested:
             status, message, err, code = "cancelled", "Cancelled by user", None, "cancelled"
-        elif cls.expected_gate:
+        elif cls.expected_gate and row["job_type"] not in GATE_IS_FAILURE:
             status, message, err, code = "succeeded", cls.summary, engine_msg, cls.code
-        elif rc == 130 or rc < 0:
+        elif rc in (130, 143) or rc < 0:  # 143: resume's SIGTERM handler (engine P1)
             status = "interrupted"
             message = "The engine process was interrupted"
             if self._stopping:
@@ -527,6 +564,10 @@ class JobManager:
         else:
             status, message, err, code = "failed", cls.summary, engine_msg, cls.code
             jcode = _json_error_code(stdout_tail)
+            if jcode is None and rc == 16 and row["job_type"] in GATE_IS_FAILURE:
+                # A long refusal (``--json`` is indented) can lose its first line from the
+                # kept stdout tail; exit 16 from resume is always production_blocked (P1).
+                jcode = "production_blocked"
             if jcode in ENGINE_JSON_ERRORS:
                 message, code = ENGINE_JSON_ERRORS[jcode], jcode
         self._finish(job_id, status, rc, message, err, code)
