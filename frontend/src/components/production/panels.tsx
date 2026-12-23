@@ -23,7 +23,6 @@ import { qk } from "@/lib/queries";
 const card = "space-y-3 rounded-[var(--radius-card)] border bg-surface p-4";
 const th = "px-3 py-2";
 
-/** A pending engine publication: nothing shown is certified, and no build is offered. */
 /**
  * Whether to say a stage's output file changed: only when it recorded outputs (the engine
  * reports a stage with none, e.g. one that failed on its first run, as not intact) and it is
@@ -33,6 +32,7 @@ function changedOutputs(s: ProductionStage): boolean {
   return s.outputs_intact === false && s.status !== "stale" && Object.keys(s.outputs ?? {}).length > 0;
 }
 
+/** A pending engine publication: nothing shown is certified, and no build is offered. */
 export function ProductionRecovery({ view }: { view: ProductionStudio }) {
   if (!view.recovery_required) return null;
   return (
