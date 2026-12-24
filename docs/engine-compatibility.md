@@ -384,9 +384,9 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
-## Milestone 6: G4 contract P2 (engine D-129), verified on PR #23 at `9ef2221` (2026-12-21, not merged)
+## Milestone 6: G4 contract P2 (engine D-129), verified on PR #23 at `9ef2221` (2026-12-21), re-checked at `776cafc` (2026-12-24), not merged
 
-**Not pinned yet.** `ENGINE_REF` stays `bf795b5` until `youtube-agent` PR #23 (P2, D-129) is reviewed and merged; then it is bumped to the merge. UI-B (the release studio) was built and tested against the PR head `9ef2221` (a scratch clone) and still works on `bf795b5`: without P2, `production-state` has no `final_review.history`, so the studio reports `review_supported: false` and records no G4 from the browser; builds, plans, the candidate's video and captions work on both.
+**Not pinned yet.** `ENGINE_REF` stays `bf795b5` until `youtube-agent` PR #23 (P2, D-129) is reviewed and merged; then it is bumped to the merge. UI-B (the release studio) was built and tested against the PR head `9ef2221` (a scratch clone), and re-checked at the current head `776cafc` and still works on `bf795b5`: without P2, `production-state` has no `final_review.history`, so the studio reports `review_supported: false` and records no G4 from the browser; builds, plans, the candidate's video and captions work on both.
 
 ### Facts UI-B relies on
 Captured from the real engine at `9ef2221` along the whole release path (a synthetic, fully approved project from the engine's own test helpers, with its in-process test voice; no CLI fixture provider reaches a releasable candidate, decision 9):
@@ -399,6 +399,10 @@ Captured from the real engine at `9ef2221` along the whole release path (a synth
 
 ### Verified at `9ef2221`
 - Real-engine integration (the production test, with UI-B's release refusal and G4 `candidate_missing`) passed; Playwright E2E 21 passed, 2 skipped (the allowed slow-job cancel test, and the fake-only release journey). The same results on `bf795b5`, where G4 is not offered from the browser.
+
+### Re-checked at `776cafc` (engine review rounds 1 and 2)
+- No field UI-B reads changed. What changed: a decision is pending only while the marker names the history's last entry **and** the review file is still the one that entry started from (`previous_file_sha256`, and not what it records); a file changed by hand after the write (deleted included) is a hand change, not pending, and is not written back, except when it is returned to exactly the bytes the decision started from (for a first decision: deleted), which reads as pending and is completed. Each entry's reviewer, comment and candidate digests must agree with the review it wrote, or the history is `history_tampered`. After a history reset, `observed_external_change` is false. A release dry run with G4 `final_review_pending` adds the package reason "the run first completes the pending decision, then judges G4 on it".
+- The fake engine follows all of these. The real-engine production integration test passed at `776cafc`.
 
 ## Milestone 6: production CLI contract P1 (engine D-127), verified at `bf795b5` (2026-12-20)
 

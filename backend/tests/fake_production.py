@@ -234,7 +234,9 @@ def _history(root: Path) -> dict:
 def _pending_id(root: Path, entries: list[dict]) -> str | None:
     """As the engine (review_history.pending_entry; never for a damaged history, which the
     caller checks): the marker names the history's last decision by id and digest, that
-    decision carries a review, and the review file is not that decision's."""
+    decision carries a review, and the review file is still the one that decision started
+    from (its write never happened). A file that is neither was changed by hand after the
+    write: not pending, never written back."""
     if os.environ.get("FAKE_MODE") == "production_history_damaged":
         return None
     marker = _load(root, PENDING)
@@ -244,7 +246,8 @@ def _pending_id(root: Path, entries: list[dict]) -> str | None:
     digest = hashlib.sha256(json.dumps(last, sort_keys=True).encode()).hexdigest()
     if marker.get("entry_sha256") != digest or not last.get("review"):
         return None
-    return None if _sha(root / REVIEW) == entries[-1]["review_file_sha256"] else entries[-1]["id"]
+    started, wrote = last["previous_file_sha256"], last["review_file_sha256"]
+    return last["id"] if _sha(root / REVIEW) == started != wrote else None
 
 
 def _complete_pending(root: Path) -> str | None:
@@ -601,7 +604,10 @@ def _package_reasons(root: Path) -> list[str]:
     g4 = (f"G4 now: {status}: {findings[0]['detail']}" if findings else
           "G4 now approves the current candidate; it applies only if the run rebuilds the very "
           "same candidate (any change needs a new review)")  # fmt: skip
-    return ["the package files are rebuilt in memory and published only if they differ", g4]
+    reasons = ["the package files are rebuilt in memory and published only if they differ", g4]
+    if status == "final_review_pending":
+        reasons.append("the run first completes the pending decision, then judges G4 on it")
+    return reasons
 
 
 class _Build:

@@ -563,10 +563,33 @@ def test_a_pending_rejection_blocks_publishing(client, candidate, fake_cli):
     assert v["effective_decision"]["decision"] == "reject"
     r = client.post(f"{API}/production/build", json=_release(client, publish=True))
     assert r.status_code == 409 and r.json()["error"]["code"] == "not_approved"
+    # the plan says G4 is pending now and that the run completes the decision first
+    reasons = client.post(f"{API}/production/plan", json=_release(client)).json()["stages"][-1][
+        "reasons"
+    ]
+    assert reasons[1].startswith("G4 now: final_review_pending: ")
+    assert reasons[2] == "the run first completes the pending decision, then judges G4 on it"
     # a candidate build is allowed: the engine completes the rejection first and stops
     job = _job(client, client.post(f"{API}/production/build", json=_release(client)))
     assert job["error_code"] == "awaiting_final_review"
     assert "current decision is a rejection" in job["message"]
+
+
+def test_a_review_file_changed_by_hand_ends_a_pending_decision(
+    client, candidate, fake_cli, settings
+):
+    """As the engine (P2 round 1): pending only while the review file is still the one the
+    decision started from. Deleted by hand, it is a hand change, not pending."""
+    assert client.post(f"{API}/production/review", json=_review(client)).status_code == 200
+    body = _review(client, "reject", comment="x")
+    fake_cli.env["FAKE_MODE"] = "production_review_crash"
+    assert client.post(f"{API}/production/review", json=body).status_code >= 500
+    fake_cli.env.pop("FAKE_MODE")
+    assert _view(client)["final_review"]["status"] == "final_review_pending"
+    (_root(settings) / "production-review.json").unlink()
+    v = _view(client)
+    assert v["final_review"]["status"] == "needs_final_review"
+    assert v["final_review"]["history"]["pending"] is None
 
 
 def test_back_to_the_approved_candidates_chapters_through_publish(client, candidate, settings):
