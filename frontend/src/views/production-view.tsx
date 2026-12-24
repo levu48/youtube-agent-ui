@@ -18,11 +18,12 @@ import {
   RunBanner,
   StagesPanel,
 } from "@/components/production/panels";
-import { BuildPreviewDialog } from "@/components/production/plan-dialog";
+import { BuildDialog, type BuildKind } from "@/components/production/plan-dialog";
 import { PreviewPlayer } from "@/components/production/player";
+import { FinalReviewDialog, ReleaseSection } from "@/components/production/release";
 import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import { ApiError, api, isTerminal, type ProductionStudio } from "@/lib/api";
+import { ApiError, api, isTerminal, type ProductionStudio, type ReviewResponse } from "@/lib/api";
 import { qk } from "@/lib/queries";
 
 const G1_CURRENT = new Set(["approved", "stale_after_apply"]);
@@ -42,8 +43,13 @@ export function ProductionView() {
   const project = useQuery({ queryKey: qk.project(projectId), queryFn: () => api.project(projectId) });
   const view = useQuery({ queryKey: qk.production(projectId), queryFn: () => api.production(projectId) });
   const [jobId, setJobId] = useState<string | null>(null);
-  const [planning, setPlanning] = useState(false);
+  const [planning, setPlanning] = useState<BuildKind | null>(null);
+  const [reviewing, setReviewing] = useState(0); // >0: open; a new number remounts the dialog
+  const [recorded, setRecorded] = useState<ReviewResponse["result"] | null>(null);
   const [chapters, setChapters] = useState(false);
+  const [releaseChapters, setReleaseChapters] = useState(false);
+  // Publishing has its own choice (used only when the approval is for an earlier candidate).
+  const [publishChapters, setPublishChapters] = useState(false);
   const failed = useRef(new Set<string>());
   const v = view.data;
   // As in the narration studio: the backend's active job first, else the one started here,
@@ -73,7 +79,7 @@ export function ProductionView() {
     <>
       <PageHeader
         title="Production"
-        subtitle="Build a watermarked review preview of the approved draft, watch it with captions, and read the engine's QA report and run metrics."
+        subtitle="Build a watermarked review preview of the approved draft, then the release candidate; record the final review (G4) of exactly that video and publish the final package. The engine's QA report and run metrics are shown as it records them."
         breadcrumbs={[
           { label: "Projects", href: "/projects" },
           { label: title, href: projectHref },
@@ -115,7 +121,7 @@ export function ProductionView() {
           <LastFailure view={v} />
           <GatesPanel view={v} projectHref={projectHref} />
           <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={() => setPlanning(true)} disabled={Boolean(block)} title={block ?? undefined}>
+            <Button onClick={() => setPlanning("preview")} disabled={Boolean(block)} title={block ?? undefined}>
               <Clapperboard aria-hidden /> Build preview…
             </Button>
             {block ? <span className="text-sm text-muted-foreground">{block}</span> : null}
@@ -125,18 +131,41 @@ export function ProductionView() {
             <StagesPanel stages={v.modes.preview.stages} />
           </div>
           {v.modes.preview.video ? <QaPanel projectId={projectId} revision={v.revision} /> : null}
-          <PackagePanel view={v} />
-          <MetricsPanel projectId={projectId} revision={v.revision} />
-          <BuildPreviewDialog
-            key={planning ? v.revision : "closed"}
+          <ReleaseSection
             view={v}
             projectId={projectId}
-            open={planning}
-            onClose={() => setPlanning(false)}
-            onStarted={onStarted}
-            chapters={chapters}
-            onChapters={setChapters}
+            running={running}
+            onBuild={(kind) => setPlanning(kind)}
+            onReview={() => {
+              setRecorded(null);
+              setReviewing((n) => n + 1);
+            }}
+            onError={onMediaError}
+            recorded={recorded}
           />
+          <PackagePanel view={v} />
+          <MetricsPanel projectId={projectId} revision={v.revision} />
+          <BuildDialog
+            key={planning ? `${planning}-${v.revision}` : "closed"}
+            kind={planning ?? "preview"}
+            view={v}
+            projectId={projectId}
+            open={planning !== null}
+            onClose={() => setPlanning(null)}
+            onStarted={onStarted}
+            chapters={planning === "preview" ? chapters : planning === "publish" ? publishChapters : releaseChapters}
+            onChapters={planning === "preview" ? setChapters : planning === "publish" ? setPublishChapters : setReleaseChapters}
+          />
+          {reviewing > 0 ? (
+            <FinalReviewDialog
+              key={reviewing}
+              view={v}
+              projectId={projectId}
+              open
+              onClose={() => setReviewing(0)}
+              onDone={setRecorded}
+            />
+          ) : null}
         </div>
       ) : null}
     </>

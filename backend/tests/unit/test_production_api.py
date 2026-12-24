@@ -263,10 +263,17 @@ def test_a_failed_build_reports_the_engine_error(client, drafted, fake_cli):
     assert render["outputs_intact"] is False
 
 
-def test_release_mode_is_not_offered(client, drafted):
+def test_release_build_is_refused_with_the_engines_blockers(client, drafted, settings):
+    """A project whose G2 and G3 are open: the dry run shows the engine's preflight blockers,
+    and the build is refused before any engine run."""
     body = {"mode": "release", "expected_revision": _view(client)["revision"]}
-    assert client.post(f"{API}/production/build", json=body).status_code == 422
-    assert client.post(f"{API}/production/plan", json=body).status_code == 422
+    plan = client.post(f"{API}/production/plan", json=body)
+    assert plan.status_code == 200, plan.text
+    codes = [f["code"] for f in plan.json()["preflight"]]
+    assert "research_review_needed" in codes and plan.json()["stops_at"] is not None
+    r = client.post(f"{API}/production/build", json=body)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_buildable"
+    assert not _builds(settings)
 
 
 def test_stop_records_interrupted(client, drafted, fake_cli):

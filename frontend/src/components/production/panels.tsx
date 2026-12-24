@@ -85,7 +85,10 @@ export function LastFailure({ view }: { view: ProductionStudio }) {
 }
 
 export function GatesPanel({ view, projectHref }: { view: ProductionStudio; projectHref: string }) {
-  const gates = view.modes.preview.gates;
+  // G1–G3 and the voice as the engine reports them for the preview; G4 is a release gate, so
+  // its state is the release map's (the preview map says "not applicable (preview)").
+  const release = view.modes.release?.gates ?? {};
+  const gates = { ...view.modes.preview.gates, ...("G4 final cut" in release ? { "G4 final cut": release["G4 final cut"] } : {}) };
   return (
     <section aria-labelledby="p-gates-h" className={card}>
       <h2 id="p-gates-h" className="text-base font-semibold">
@@ -100,7 +103,11 @@ export function GatesPanel({ view, projectHref }: { view: ProductionStudio; proj
           return (
             <li key={name} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-surface-muted p-3">
               <span className="text-sm font-medium">
-                {link ? (
+                {name === "G4 final cut" ? (
+                  <a className="underline underline-offset-2" href="#p-release-h">
+                    {name}
+                  </a>
+                ) : link ? (
                   <Link className="underline underline-offset-2" href={`${projectHref}/${link}`}>
                     {name}
                   </Link>
@@ -117,18 +124,21 @@ export function GatesPanel({ view, projectHref }: { view: ProductionStudio; proj
   );
 }
 
-export function StagesPanel({ stages }: { stages: ProductionStage[] }) {
+export function StagesPanel({ stages, mode = "preview" }: { stages: ProductionStage[]; mode?: "preview" | "release" }) {
+  const noun = mode === "preview" ? "Preview" : "Release";
   return (
-    <section aria-labelledby="p-stages-h" className={card}>
-      <h2 id="p-stages-h" className="text-base font-semibold">
-        Preview stages
+    <section aria-labelledby={`p-stages-${mode}-h`} className={card}>
+      <h2 id={`p-stages-${mode}-h`} className="text-base font-semibold">
+        {noun} stages
       </h2>
       {stages.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No preview has been built yet.</p>
+        <p className="text-sm text-muted-foreground">
+          {mode === "preview" ? "No preview has been built yet." : "No release build has run yet."}
+        </p>
       ) : (
-        <div role="region" aria-label="Preview stages table" tabIndex={0} className="overflow-x-auto rounded-lg border">
+        <div role="region" aria-label={`${noun} stages table`} tabIndex={0} className="overflow-x-auto rounded-lg border">
           <table className="w-full text-left text-sm">
-            <caption className="sr-only">Each preview stage with its status as the engine reports it</caption>
+            <caption className="sr-only">Each {mode} stage with its status as the engine reports it</caption>
             <thead className="bg-surface-muted text-xs text-slate-700">
               <tr>
                 <th scope="col" className={th}>Stage</th>
@@ -188,18 +198,26 @@ function Findings({ items, label }: { items: ProductionFinding[]; label: string 
 
 export { Findings };
 
-/** `production-check --mode preview`: the engine's QA report for the preview. */
-export function QaPanel({ projectId, revision }: { projectId: string; revision: string }) {
+/** `production-check --mode M`: the engine's QA report for the preview or the release. */
+export function QaPanel({
+  projectId,
+  revision,
+  mode = "preview",
+}: {
+  projectId: string;
+  revision: string;
+  mode?: "preview" | "release";
+}) {
   const qa = useQuery({
-    queryKey: [...qk.production(projectId), "check", "preview", revision],
-    queryFn: () => api.productionCheck(projectId, "preview"),
+    queryKey: [...qk.production(projectId), "check", mode, revision],
+    queryFn: () => api.productionCheck(projectId, mode),
     retry: false,
   });
   const r = qa.data;
   return (
-    <section aria-labelledby="p-qa-h" className={card}>
-      <h2 id="p-qa-h" className="text-base font-semibold">
-        Preview QA report
+    <section aria-labelledby={`p-qa-${mode}-h`} className={card}>
+      <h2 id={`p-qa-${mode}-h`} className="text-base font-semibold">
+        {mode === "preview" ? "Preview" : "Release"} QA report
       </h2>
       {qa.isLoading ? <p className="text-sm text-muted-foreground">Asking the engine…</p> : null}
       {qa.isError ? (
@@ -222,7 +240,20 @@ export function QaPanel({ projectId, revision }: { projectId: string; revision: 
               />
             </dd>
             <dt className="text-muted-foreground">Release ready</dt>
-            <dd>{r.release_ready ? "Yes" : "No (a preview is never released)"}</dd>
+            <dd>
+              {mode === "preview" ? (
+                r.release_ready ? "Yes" : "No (a preview is never released)"
+              ) : (
+                <StatusBadge
+                  presentation={
+                    r.release_ready
+                      ? { label: "Release ready", tone: "success", icon: CheckCircle2 }
+                      : { label: "Not release ready", tone: "warning", icon: AlertTriangle }
+                  }
+                  prefix="Release"
+                />
+              )}
+            </dd>
             <dt className="text-muted-foreground">Duration</dt>
             <dd>
               {secs(r.measured_duration_seconds)} measured; target {secs(r.target_duration_seconds)}
@@ -259,6 +290,23 @@ export function PackagePanel({ view }: { view: ProductionStudio }) {
             A <strong>{pkg.mode}</strong> package, built {formatDateTime(pkg.built_at)}
             {pkg.notice ? <> — {pkg.notice}</> : null}. {pkg.intact ? "Every file is intact." : "Some files were changed or removed."}
           </p>
+          {pkg.qa ? (
+            <p className="flex flex-wrap items-center gap-2">
+              <StatusBadge
+                presentation={
+                  pkg.qa.release_ready
+                    ? { label: "Release ready", tone: "success", icon: CheckCircle2 }
+                    : { label: "Not release ready", tone: "neutral", icon: AlertTriangle }
+                }
+                prefix="Package"
+              />
+              <span className="text-muted-foreground">
+                as the engine recorded it when it published this package
+                {pkg.mode === "release" && pkg.final_reviewer ? `; final review by ${pkg.final_reviewer}` : ""}
+                {pkg.candidate_manifest_sha256 ? `; candidate ${shortHash(pkg.candidate_manifest_sha256)}` : ""}.
+              </span>
+            </p>
+          ) : null}
           <div role="region" aria-label="Package files" tabIndex={0} className="overflow-x-auto rounded-lg border">
             <table className="w-full text-left text-sm">
               <caption className="sr-only">The package&apos;s files with their size and SHA-256</caption>

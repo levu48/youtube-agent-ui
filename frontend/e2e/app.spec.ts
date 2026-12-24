@@ -180,6 +180,44 @@ async function axeProduction(page: Page) {
   await expect(dlg).toBeHidden();
 }
 
+const RA11Y = "release-a11y";
+
+/** Fake engine only: a project whose every objective release gate passes (the fake's
+ * `[release]` idea), G1-approved, narrated with its default local voice, with a release
+ * candidate built and waiting for the final review. Set up through the API (once per run). */
+async function releaseProject(page: Page, slug: string) {
+  const p = `/projects/${slug}`;
+  const api = await backend(page);
+  if (!(await page.request.get(`/api/v1${p}`)).ok()) {
+    await api.post("/projects", { slug, idea: "Tuyên ngôn Độc lập [release]", language: "vi", duration_seconds: 60 });
+    await api.job(`${p}/draft-jobs`, { provider: "fixture" });
+    const { review_token } = await api.get(`${p}/draft`);
+    await api.post(`${p}/draft/approve`, { reviewer: "Nguyễn Văn A", confirm: true, review_token });
+  }
+  const view = await api.get(`${p}/production`);
+  if (view.candidate) return;
+  const { job_id } = await api.post(`${p}/production/build`, { mode: "release", expected_revision: view.revision });
+  await expect.poll(async () => (await api.get(`/jobs/${job_id}`)).status, { timeout: 90_000 }).toBe("succeeded");
+}
+
+/** Fake engine only: WCAG 2.2 AA on the release section with a candidate, and on the G4
+ * dialog (opened, filled in, closed without recording). */
+async function axeRelease(page: Page) {
+  await releaseProject(page, RA11Y);
+  await page.goto(`/projects/${RA11Y}/production`);
+  await expect(page.getByLabel("Release candidate video player")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "Release QA report" })).toBeVisible();
+  await axe(page);
+  await page.getByRole("button", { name: "Review the final cut…" }).click();
+  const dlg = page.getByRole("dialog", { name: "Review the final cut (G4)" });
+  await settled(dlg);
+  await dlg.getByRole("textbox", { name: /Your name/ }).fill("Nguyễn Thị Lan");
+  await dlg.getByRole("checkbox").first().check();
+  await axe(page);
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+}
+
 async function settled(dialog: Locator) {
   // Scan a dialog only after its open animation, not a half-faded frame.
   await expect(dialog).toBeVisible();
@@ -1047,6 +1085,10 @@ for (const [name, width, height] of [
       await noHorizontalOverflow(page);
       await axeProduction(page);
       await noHorizontalOverflow(page);
+      if (ENGINE === "fake") {
+        await axeRelease(page);
+        await noHorizontalOverflow(page);
+      }
     }
     if (width < 1024) {
       await page.getByRole("button", { name: "Open navigation" }).click();
@@ -1075,6 +1117,10 @@ test("200% zoom and reduced motion keep core flows usable", async ({ page }) => 
   await noHorizontalOverflow(page);
   await axeProduction(page);
   await noHorizontalOverflow(page);
+  if (ENGINE === "fake") {
+    await axeRelease(page);
+    await noHorizontalOverflow(page);
+  }
   const duration = await page.evaluate(() => {
     const el = document.querySelector(".animate-spin, [class*='animate']");
     return el ? getComputedStyle(el).animationDuration : "0s";
@@ -1270,5 +1316,80 @@ test("production: Build preview… with the engine's dry run, live logs, the pre
   const metrics = page.getByRole("heading", { name: "Run metrics" }).locator("xpath=..");
   await expect(metrics.getByText(/0 network request\(s\), 0 paid call\(s\)/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Build preview…" })).toBeEnabled();
+  await axe(page);
+});
+
+test("release (fake engine): the engine's blockers, the candidate by hash, G4 reject then approve bound to it, publish, release ready", async ({ page }) => {
+  test.skip(ENGINE !== "fake", "the full release path needs real providers and approvals (docs/m6-verification.md, decision 9)");
+  test.setTimeout(240_000);
+  const slug = "release-journey";
+  const p = `/projects/${slug}`;
+  const api = await backend(page);
+  await api.post("/projects", { slug, idea: "Tuyên ngôn Độc lập [release]", language: "vi", duration_seconds: 60 });
+  await api.job(`${p}/draft-jobs`, { provider: "fixture" });
+  const { review_token } = await api.get(`${p}/draft`);
+  await api.post(`${p}/draft/approve`, { reviewer: "Nguyễn Văn A", confirm: true, review_token });
+
+  await page.goto(`${p}/production`);
+  await expect(page.getByText("No release candidate has been built yet.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Review the final cut…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Publish final package…" })).toBeDisabled();
+
+  // The release candidate: the engine's dry run, then the build stops for G4 as the engine does.
+  await page.getByRole("button", { name: "Build release candidate…" }).click();
+  const dlg = page.getByRole("dialog", { name: "Build the release candidate" });
+  await expect(dlg.getByRole("region", { name: "Build plan" })).toContainText("reconcile", { timeout: 30_000 });
+  await dlg.getByRole("button", { name: "Build release candidate", exact: true }).click();
+  await expect(page.getByRole("log")).toContainText("stage package (release)", { timeout: 60_000 });
+  await expect(page.getByText("Release candidate built: it needs the final review (G4)").first()).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Check production" }).click();
+  const player = page.getByLabel("Release candidate video player");
+  await expect(player).toBeVisible({ timeout: 30_000 });
+  const src = (await player.getAttribute("src"))!;
+  expect(src).toMatch(/\/production\/video\/release\?sha256=[0-9a-f]{64}$/);
+  const mp4 = await page.request.get(src, { headers: { Range: "bytes=0-11" } });
+  expect(mp4.status()).toBe(206);
+  const vtt = await page.request.get((await player.locator("track").getAttribute("src"))!);
+  expect((await vtt.text()).startsWith("WEBVTT")).toBe(true);
+  await expect(page.getByText("Needs the final review").first()).toBeVisible();
+
+  // G4: reject, then approve with every checklist item; each bound to the candidate watched.
+  await page.getByRole("button", { name: "Review the final cut…" }).click();
+  let g4 = page.getByRole("dialog", { name: "Review the final cut (G4)" });
+  await settled(g4);
+  await g4.getByRole("textbox", { name: /Your name/ }).fill("Nguyễn Thị Lan");
+  await g4.getByRole("textbox", { name: /Comment/ }).fill("Tên riêng đọc sai ở cảnh 2.");
+  await g4.getByRole("button", { name: "Reject" }).click();
+  await expect(g4).toBeHidden();
+  await expect(page.getByText(/Recorded: rejected by Nguyễn Thị Lan \(fr-00001\)/)).toBeVisible();
+  await page.getByRole("button", { name: "Review the final cut…" }).click();
+  g4 = page.getByRole("dialog", { name: "Review the final cut (G4)" });
+  await settled(g4);
+  await g4.getByRole("textbox", { name: /Your name/ }).fill("Nguyễn Thị Lan");
+  const approve = g4.getByRole("button", { name: "Approve" });
+  await expect(approve).toBeDisabled();
+  for (const box of await g4.getByRole("checkbox").all()) await box.check();
+  await approve.click();
+  await expect(g4).toBeHidden();
+  await expect(page.getByText(/Recorded: approved by Nguyễn Thị Lan \(fr-00002\)\. Nothing has been published/)).toBeVisible();
+  const history = page.getByRole("list", { name: "Final-review decisions, newest first" });
+  await expect(history.getByRole("listitem")).toHaveCount(2);
+  const pkg = page.getByRole("heading", { name: "Package (output/)" }).locator("xpath=..");
+  await expect(pkg.getByText("No package has been built.")).toBeVisible();
+
+  // Publishing is its own job; then the engine reports the package release ready.
+  await page.getByRole("button", { name: "Publish final package…" }).click();
+  const pub = page.getByRole("dialog", { name: "Publish the final package" });
+  await expect(pub.getByRole("region", { name: "Build plan" })).toBeVisible({ timeout: 30_000 });
+  await pub.getByRole("button", { name: "Publish final package", exact: true }).click();
+  await expect(page.getByText("Final package published: output/video.mp4 and its files").first()).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Check production" }).click();
+  await expect(pkg.getByText(/A release package/)).toBeVisible({ timeout: 30_000 });
+  await expect(pkg.getByText("output/video.mp4")).toBeVisible();
+  const qa = page.getByRole("heading", { name: "Release QA report" }).locator("xpath=..");
+  await expect(qa.getByText("Release ready", { exact: true })).toBeVisible({ timeout: 30_000 });
+  // The approved candidate is published: nothing new to publish.
+  await expect(page.getByRole("button", { name: "Publish final package…" })).toBeDisabled();
+  await expect(page.getByText(/published and release ready in output\//)).toBeVisible();
   await axe(page);
 });

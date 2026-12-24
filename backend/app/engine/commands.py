@@ -68,6 +68,8 @@ class EngineOp(StrEnum):
     PRODUCTION_CHECK = "production-check"
     PRODUCTION_METRICS = "production-metrics"
     RESUME = "resume"
+    # Final review (M6 UI-B, engine P2, D-129)
+    PRODUCTION_REVIEW = "production-review"
 
 
 class ArgumentError(ValueError):
@@ -705,7 +707,7 @@ PREVIEW_OVERRIDE_FLAGS = {"provider": "--provider", "voice": "--voice", **{
 # voice-clearance limits (agents/voice_clearance.py): the engine checks them again.
 MAX_CLEARANCE_EVIDENCE = 20
 CLEARANCE_TEXT_LIMITS = {"reviewer": 200, "evidence": 2000, "rationale": 4000,
-                         "acknowledgement": 500, "reason": 4000}  # fmt: skip
+                         "acknowledgement": 500, "reason": 4000, "comment": 4000}  # fmt: skip
 _ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$")
 
 
@@ -890,6 +892,45 @@ def resume_args(  # noqa: PLR0913
     return [*argv, *_voices_dir(voices_dir)]
 
 
+REVIEW_DECISIONS = ("approve", "reject")
+# Every flag `production-review` may receive from this UI (engine P2, D-129).
+REVIEW_FLAGS = frozenset({
+    "--project-root", "--reviewer", "--decision", "--comment", "--confirm-checklist",
+    "--expect-candidate", "--expect-revision", "--json",
+})  # fmt: skip
+
+
+def production_review_args(  # noqa: PLR0913
+    root: Path,
+    *,
+    expect_revision: str,
+    expect_candidate: str,
+    reviewer: str,
+    decision: str,
+    comment: str | None = None,
+    confirm_checklist: bool = False,
+) -> list[str]:
+    """``production-review --json --expect-revision R --expect-candidate C`` (engine P2,
+    decision 4): G4 for exactly the candidate the reviewer watched, under the revision they
+    loaded. Approving needs ``--confirm-checklist`` (every item of the engine's checklist)."""
+    if decision not in REVIEW_DECISIONS:
+        raise ArgumentError("decision must be approve or reject")
+    if not isinstance(expect_candidate, str) or not REVISION_RE.fullmatch(expect_candidate):
+        raise ArgumentError("expect_candidate must be 64 lowercase hex digits")
+    if decision == "approve" and confirm_checklist is not True:
+        raise ArgumentError("approving needs every checklist item confirmed")
+    argv = [
+        EngineOp.PRODUCTION_REVIEW.value, _root(root), _revision(expect_revision),
+        f"--expect-candidate={expect_candidate}",
+        f"--reviewer={_clearance_text('reviewer', reviewer)}", f"--decision={decision}",
+    ]  # fmt: skip
+    if comment is not None and comment.strip():
+        argv.append(f"--comment={_clearance_text('comment', comment, multiline=True)}")
+    if confirm_checklist:
+        argv.append("--confirm-checklist")
+    return [*argv, "--json"]
+
+
 ALLOWED_SUBCOMMANDS = frozenset(op.value for op in EngineOp if op is not EngineOp.VERSION)
 # The only positional engine arguments: a subcommand's action, directly after it.
 ALLOWED_ACTIONS = {EngineOp.VOICE_CLEARANCE.value: ("set", "revoke")}
@@ -917,7 +958,10 @@ FORBIDDEN_FLAGS = (
 # through to the package (M6 decision 1).
 FIXED_VALUES = {"--image-provider": "none", "--through": "package"}
 # Subcommands whose every flag must be in an explicit allowlist.
-FLAG_ALLOWLISTS = {EngineOp.RESUME.value: RESUME_FLAGS}
+FLAG_ALLOWLISTS = {
+    EngineOp.RESUME.value: RESUME_FLAGS,
+    EngineOp.PRODUCTION_REVIEW.value: REVIEW_FLAGS,
+}
 
 
 def assert_allowlisted(argv: list[str]) -> None:

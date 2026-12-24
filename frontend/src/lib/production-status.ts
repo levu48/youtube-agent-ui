@@ -1,5 +1,5 @@
 /**
- * Production (M6 UI-A): fixed wording for the engine's production states (engine P1). Every
+ * Production (M6 UI-A, UI-B): fixed wording for the engine's production states (engine P1). Every
  * state has a text label and an icon; colour is never the only signal. Nothing here is
  * derived: each value is the engine's, shown in words.
  */
@@ -68,9 +68,38 @@ const GATE_VALUES: Record<string, Record<string, [Tone, Presentation["icon"]]>> 
   voice: { catalog_accepted: OK, human_attestation: OK, not_cleared: WAIT, none: NONE },
   "G4 final cut": {
     approved: OK, candidate_missing: NONE, candidate_invalid: BAD, final_review_rejected: BAD,
-    final_review_invalid: BAD,
+    final_review_invalid: BAD, needs_final_review: WAIT, final_review_stale: WAIT,
+    candidate_changed: WAIT, final_review_pending: WAIT, pending: WAIT,
   },
 };
+
+/** G4 as `production-state` reports it (`final_review.status`, engine P2), in words. */
+export const G4_STATUS: Record<string, Presentation> = {
+  approved: { label: "Approved", tone: "success", icon: CheckCircle2 },
+  candidate_missing: { label: "No release candidate", tone: "neutral", icon: CircleDashed },
+  candidate_invalid: { label: "Candidate manifest not valid", tone: "danger", icon: XCircle },
+  candidate_changed: { label: "Candidate files changed", tone: "warning", icon: RefreshCw },
+  needs_final_review: { label: "Needs the final review", tone: "warning", icon: UserCheck },
+  final_review_rejected: { label: "Rejected", tone: "danger", icon: XCircle },
+  final_review_stale: { label: "Review is for another candidate", tone: "warning", icon: RefreshCw },
+  final_review_invalid: { label: "Review record not valid", tone: "danger", icon: XCircle },
+  final_review_pending: { label: "A recorded decision is not yet written", tone: "warning", icon: AlertTriangle },
+};
+
+export function g4Presentation(status: string | null | undefined): Presentation {
+  const s = status ?? "unknown";
+  return G4_STATUS[s] ?? { label: human(s), tone: "neutral", icon: CircleDot };
+}
+
+export const REVIEW_ACTION: Record<string, Presentation> = {
+  approve: { label: "Approved", tone: "success", icon: CheckCircle2 },
+  reject: { label: "Rejected", tone: "danger", icon: XCircle },
+  external_change: { label: "Changed outside the tool", tone: "warning", icon: AlertTriangle },
+};
+
+export function reviewActionPresentation(action: string): Presentation {
+  return REVIEW_ACTION[action] ?? { label: human(action), tone: "neutral", icon: CircleDot };
+}
 
 /** A gate's state as the engine words it ("approved", "human_attestation (voice-clearance.json)",
  * "approved by <name>", a finding code, …). The value's first word selects the tone; an
@@ -121,6 +150,7 @@ export const OUTCOME: Record<string, Presentation> = {
   terminated: { label: "Stopped", tone: "warning", icon: AlertTriangle },
   failed: { label: "Failed", tone: "danger", icon: XCircle },
   blocked: { label: "Blocked", tone: "warning", icon: Lock },
+  stopped: { label: "Stopped (awaiting a gate)", tone: "warning", icon: UserCheck },
 };
 
 export function outcomePresentation(o: string): Presentation {

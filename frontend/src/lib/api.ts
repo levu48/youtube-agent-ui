@@ -960,6 +960,9 @@ export const api = {
     post<BuildPlan>(`/projects/${encodeURIComponent(id)}/production/plan`, body),
   productionBuild: (id: string, body: BuildRequest) =>
     post<JobStarted>(`/projects/${encodeURIComponent(id)}/production/build`, body),
+  // M6 UI-B: the final review (G4) of the release candidate (engine P2, D-129)
+  productionReview: (id: string, body: ReviewRequest) =>
+    post<ReviewResponse>(`/projects/${encodeURIComponent(id)}/production/review`, body),
 };
 
 /** A mode's video, by the content hash of the file (never a path). */
@@ -1635,6 +1638,63 @@ export interface ProductionPackage {
   intact: boolean;
   qa: { technical_pass: boolean; release_ready: boolean; blockers: string[] } | null;
   notice: string | null;
+  candidate_manifest_sha256?: string | null;
+  final_reviewer?: string | null;
+}
+
+/** The release candidate (engine D-97): its manifest binds the video, captions and every
+ * approval; `problem` when the manifest is not valid. */
+export interface ProductionCandidate {
+  manifest: string;
+  manifest_sha256: string;
+  problem?: string;
+  video?: ProductionFile | null;
+  files?: Record<string, ProductionFile | null>;
+  current?: boolean;
+}
+
+/** `production-review.json` (engine `m6-final-review-1`). */
+export interface FinalReviewRecord {
+  decision: "approve" | "reject";
+  reviewer: string;
+  reviewed_at: string;
+  comment: string | null;
+  candidate_manifest_sha256: string;
+  candidate_video_sha256: string;
+}
+
+/** One entry of the hash-chained G4 history (engine P2). */
+export interface FinalReviewHistoryEntry {
+  id: string;
+  seq: number;
+  action: "approve" | "reject" | "external_change";
+  at: string;
+  by_reviewer: string | null;
+  comment: string | null;
+  candidate_manifest_sha256: string | null;
+  candidate_video_sha256: string | null;
+  checklist_confirmed: boolean;
+  history_reset?: { damaged_file?: string | null } | null;
+}
+
+export interface FinalReviewHistory {
+  file: string;
+  sha256: string | null;
+  intact: boolean;
+  problems: string[];
+  entries: FinalReviewHistoryEntry[];
+  pending: string | null;
+  changed_outside_tool: boolean;
+}
+
+export interface FinalReviewState {
+  status: string;
+  findings: ProductionFinding[];
+  review?: FinalReviewRecord | null;
+  checklist?: string[];
+  meaning?: string | null;
+  /** Engine P2 (D-129) only. */
+  history?: FinalReviewHistory;
 }
 
 export interface ProductionStudio {
@@ -1648,19 +1708,58 @@ export interface ProductionStudio {
   modes: Record<ProductionMode, ProductionModeView>;
   package: ProductionPackage | null;
   package_problem: string | null;
-  final_review: { status: string; findings: ProductionFinding[] } | null;
+  candidate: ProductionCandidate | null;
+  final_review: FinalReviewState | null;
   media_stages: string[];
   last_failure: string | null;
   revision: string;
   active_job_id: string | null;
   fixture_allowed: boolean;
   render: { workers: number; max_work_disk_gb: number | null };
+  /** Whether the engine has the G4 contract (P2): G4 can be recorded from the browser. */
+  review_supported?: boolean;
+  /** The final-review decision the engine will act on (a pending one included), by the backend. */
+  effective_decision?: { decision: "approve" | "reject"; candidate_manifest_sha256: string | null; pending: boolean } | null;
 }
 
 export interface BuildRequest {
-  mode: "preview";
+  mode: ProductionMode;
   expected_revision: string;
   chapters?: boolean;
+  /** Release only: publish the approved candidate. When the approval (the decision the engine will act
+   * on) is of the current candidate manifest, its chapters setting is used; otherwise `chapters` chooses. */
+  publish?: boolean;
+}
+
+export interface ReviewRequest {
+  expected_revision: string;
+  expected_candidate: string;
+  decision: "approve" | "reject";
+  reviewer: string;
+  comment?: string | null;
+  confirmed_checklist: string[];
+  /** The checklist the dialog showed: tells a changed engine checklist from an incomplete one. */
+  shown_checklist?: string[] | null;
+}
+
+export interface ReviewResponse {
+  result: {
+    decision: "approve" | "reject" | null;
+    reviewer: string;
+    reviewed_at: string | null;
+    candidate_manifest_sha256: string | null;
+    candidate_video_sha256: string | null;
+    checklist_confirmed: boolean;
+    history_entry: { id: string | null; seq: number | null; action: string | null };
+    observed_external_change: boolean;
+    completed_pending: string | null;
+    history_reset: { damaged_file: string | null } | null;
+    previous_revision: string | null;
+    revision: string | null;
+    meaning: string | null;
+  };
+  /** The studio read again after the decision; null if it could not be read (read it again). */
+  production: ProductionStudio | null;
 }
 
 export type PlanAction = "run" | "reuse" | "after_upstream" | "checked_at_run_time" | "blocked" | "not_reached";
@@ -1676,6 +1775,9 @@ export interface BuildPlan {
   voice: Partial<ProductionVoice> | null;
   run: ProductionStudio["run"];
   fixture_refused: boolean;
+  publish?: boolean;
+  /** Release: G4 approves the candidate and the run would rebuild nothing, so it publishes. */
+  would_publish?: boolean;
 }
 
 export interface QaReport {

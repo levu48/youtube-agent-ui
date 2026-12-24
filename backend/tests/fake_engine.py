@@ -296,6 +296,7 @@ def main() -> int:
             "production-check",
             "production-metrics",
             "resume",
+            "production-review",
         ]
         if mode == "no_production":  # an engine before P1 (D-127)
             cmds = [c for c in cmds if not c.startswith("production-") and c != "resume"]
@@ -315,8 +316,9 @@ def main() -> int:
 
         nroot = Path(o["project-root"]) if "project-root" in o else None
         return fake_narration.main(cmd, nroot, o, argv)
-    if cmd in ("production-state", "production-check", "production-metrics", "resume"):
-        import fake_production  # the fake's production commands (engine P1, D-127)
+    if cmd in ("production-state", "production-check", "production-metrics", "resume",
+               "production-review"):  # fmt: skip
+        import fake_production  # the fake's production commands (engine P1 and P2)
 
         return fake_production.main(cmd, Path(o["project-root"]), o, argv)
     root = Path(o["project-root"])

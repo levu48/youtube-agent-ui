@@ -70,7 +70,10 @@ def walk(suite):
 for s in report["suites"]:
     walk(s)
 print(f"e2e: {stats['expected']} passed, {len(skipped)} skipped, {stats['unexpected']} failed")
-allowed = [t for t in skipped if t.startswith("cancel a running job")]
+# Tests that need the fake engine (a hanging job; the release journey, which needs a cleared
+# voice and the P2 G4 contract) skip themselves against the real engine.
+FAKE_ONLY = ("cancel a running job", "release (fake engine)")
+allowed = [t for t in skipped if t.startswith(FAKE_ONLY)]
 if stats["unexpected"] or stats["expected"] < 18 or len(skipped) != len(allowed):
     sys.exit(f"error: real-engine E2E did not run as required (skipped: {skipped})")
 PY
