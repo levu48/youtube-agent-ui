@@ -384,9 +384,9 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
-## Milestone 6: G4 contract P2 (engine D-129), verified on PR #23 at `9ef2221` (2026-12-21), re-checked at `776cafc` (2026-12-24), not merged
+## Milestone 6: G4 contract P2 (engine D-129), verified on PR #23 at `9ef2221` (2026-12-21), re-checked at `776cafc` (2026-12-24); merged as `c26267d`
 
-**Not pinned yet.** `ENGINE_REF` stays `bf795b5` until `youtube-agent` PR #23 (P2, D-129) is reviewed and merged; then it is bumped to the merge. UI-B (the release studio) was built and tested against the PR head `9ef2221` (a scratch clone), and re-checked at the current head `776cafc` and still works on `bf795b5`: without P2, `production-state` has no `final_review.history`, so the studio reports `review_supported: false` and records no G4 from the browser; builds, plans, the candidate's video and captions work on both.
+**Pinned engine:** `ENGINE_REF` is now `c26267d7645b13fba2c441f487aab0646c752c89`, the squash merge of `youtube-agent` PR #23 (P2, D-129), approved by an independent reviewer after two review rounds (2026-12-24). Its tree is identical to the PR head `776cafc`. UI-B (the release studio) was built and tested against the PR head `9ef2221` (a scratch clone), and re-checked at the current head `776cafc` and still works on `bf795b5`: without P2, `production-state` has no `final_review.history`, so the studio reports `review_supported: false` and records no G4 from the browser; builds, plans, the candidate's video and captions work on both.
 
 ### Facts UI-B relies on
 Captured from the real engine at `9ef2221` along the whole release path (a synthetic, fully approved project from the engine's own test helpers, with its in-process test voice; no CLI fixture provider reaches a releasable candidate, decision 9):

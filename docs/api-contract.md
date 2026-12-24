@@ -480,7 +480,7 @@ A failed build job carries the engine code as `error_code` (`production_blocked`
 
 ## Milestone 6, UI-B: the release candidate, the final review (G4) and publishing (implemented)
 
-Against the engine's P2 branch (`youtube-agent` PR #23, D-129, captured at `9ef2221` and re-checked at head `776cafc`, not yet merged), and still working with the pinned `bf795b5`, which has no G4 contract: the snapshot then has no `final_review.history`, `review_supported` is `false`, and `POST …/review` is `502 engine_unsupported` before any engine run. Builds, plans and media work on both.
+Against the engine's P2 branch (`youtube-agent` PR #23, D-129, captured at `9ef2221`, re-checked at `776cafc`, merged as `c26267d`, the pinned `ENGINE_REF`), and still working with the pinned `bf795b5`, which has no G4 contract: the snapshot then has no `final_review.history`, `review_supported` is `false`, and `POST …/review` is `502 engine_unsupported` before any engine run. Builds, plans and media work on both.
 
 | Method and path | Engine command | Body | Response |
 |---|---|---|---|

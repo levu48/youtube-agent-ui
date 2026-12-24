@@ -1,6 +1,6 @@
 # Milestone 6 — Production studio: render, captions, metrics, video preview and final review (G4)
 
-**Status: specification (UI-0), drafted 2026-12-20; all nine owner decisions approved by the owner on 2026-12-20, as proposed.** P1 is merged: engine PR #21 (D-127), merge commit `ba810bf`, after seven independent review rounds. `ENGINE_REF` pins `bf795b5`, the engine's `main` with P1 (and D-128); its contract is recorded in `docs/engine-compatibility.md`. UI-A (the preview studio) is implemented on branch `feat/m6-ui-a-production-studio` (draft PR #35, not merged); see "UI-A as implemented". P2 (the G4 contract) is engine draft PR #23 (D-129, not merged). UI-B (the release studio) is implemented on branch `feat/m6-ui-b-release`, stacked on UI-A, against the P2 head `9ef2221` and re-checked at `776cafc`; see "UI-B as implemented". Next: review and merge #35, #23 and UI-B, bump `ENGINE_REF` to the P2 merge, then UI-C.
+**Status: specification (UI-0), drafted 2026-12-20; all nine owner decisions approved by the owner on 2026-12-20, as proposed.** P1 is merged: engine PR #21 (D-127), merge commit `ba810bf`, after seven independent review rounds. Its contract is recorded in `docs/engine-compatibility.md`. UI-A (the preview studio) is merged: UI PR #35 (`e7fe023`); see "UI-A as implemented". P2 (the G4 contract) is merged: engine PR #23 (D-129), merge commit `c26267d`, after two review rounds; `ENGINE_REF` pins it. UI-B (the release studio) is UI PR #36, built against the P2 head `9ef2221`, re-checked at `776cafc` and pinned to the merge `c26267d`; see "UI-B as implemented". Next: UI-C.
 - The baseline below was surveyed read-only at the pinned engine `9adbd1d` (`ENGINE_REF`). The CLI was run offline in a throwaway folder with fixture providers: a preview build through `package`, `production-status`, `production-check` and `production-metrics`, the G4 refusals, a release refusal, interruption by SIGINT and SIGTERM, and a busy run lease.
 - The full release path with G4 was exercised only through the engine's test helpers (an in-process test voice), because no CLI fixture provider can reach it (see "Gaps", last row).
 - Numbering: UI M6 covers the engine's Milestone 6 (render, captions, composite, package and G4; `docs/milestone-6-end-to-end-mvp.md`) and the run metrics and chapters of its Milestone 7 (`docs/milestone-7-long-form-scale.md`).
@@ -228,7 +228,7 @@ Every write holds the project, needs CSRF and origin, carries `expected_revision
 - **Not done here:** the full release with real providers and the manual accessibility pass (UI-C, `docs/m6-verification.md`).
 
 ## Definition of done
-- [ ] P1 and P2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning them.
+- [x] P1 and P2 merged in the engine, recorded in `engine-compatibility.md`, with `ENGINE_REF` pinning them.
 - [ ] The browser builds video only through `resume --through package` with allowlisted arguments; never standalone `render`; no engine file is written by the UI; no network or paid provider is reachable.
 - [ ] Stage states, gates, the QA verdict, caption timing, durations and metrics are the engine's, from its snapshot and reports. No fabricated progress.
 - [ ] A preview can be built after G1, watched with captions, and its QA report read, entirely in the browser.
