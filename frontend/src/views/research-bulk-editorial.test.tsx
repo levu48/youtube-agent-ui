@@ -138,6 +138,35 @@ describe("Mark claims as editorial", () => {
     expect(screen.getByRole("button", { name: "Review and record…" })).toBeDisabled();
   });
 
+  it("selects and clears a single claim by its checkbox or its text", async () => {
+    const two = [claim("clm-a"), claim("clm-b")];
+    renderWithQuery(
+      <BulkEditorialDialog open onOpenChange={() => {}} projectId="p1" revision={REV} claims={two} plan={two.map((c) => planClaim(c, "không có số"))} />,
+    );
+    const user = userEvent.setup();
+    const a = screen.getByRole("checkbox", { name: /Assertion clm-a/ });
+    await user.click(a);
+    expect(a).toBeChecked();
+    await user.click(screen.getByText("Assertion clm-b"));
+    expect(screen.getByRole("checkbox", { name: /Assertion clm-b/ })).toBeChecked();
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    await user.click(a);
+    expect(a).not.toBeChecked();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+  });
+
+  it("says why nothing can be selected", () => {
+    const done = [claim("clm-a", { status: "editorial_nonfactual" }), claim("clm-b", { status: "editorial_nonfactual" }), claim("clm-c")];
+    renderWithQuery(
+      <BulkEditorialDialog open onOpenChange={() => {}} projectId="p1" revision={REV} claims={done}
+        plan={[planClaim(done[0], "a"), planClaim(done[1], "b"), planClaim(done[2], "năm 1945")]} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "No claim can be selected: 2 already recorded as editorial; 1 contain numbers or quotation marks. Each claim below says why.",
+    );
+    expect(screen.getByRole("button", { name: "Select all (0)" })).toBeDisabled();
+  });
+
   it("puts each kind change before its decision", () => {
     const ops = bulkEditorialOperations([claim("a"), claim("b", { kind: "interpretation" })], " Lan ", RATIONALE);
     expect(ops.map((o) => `${o.op}:${(o.id ?? o.claim_id) as string}`)).toEqual(["claims.update:a", "reviews.set:a", "reviews.set:b"]);

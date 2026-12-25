@@ -33,6 +33,14 @@ export function editorialEligibility(c: ResearchClaim, plan: PlanClaim | undefin
   return { ok: true };
 }
 
+/** Why nothing can be selected, counted by reason ("29 already recorded as editorial"). */
+function notSelectable(es: Eligibility[]): string {
+  const by = new Map<string, number>();
+  for (const e of es) if (!e.ok) by.set(e.reason, (by.get(e.reason) ?? 0) + 1);
+  const short = (r: string) => (r.startsWith("its narration") ? "contain numbers or quotation marks" : r);
+  return [...by].map(([r, n]) => `${n} ${short(r)}`).join("; ") || "there are no claims";
+}
+
 /** The operations, in order: the kind change (if needed) before the decision, so the decision is
  * made on the changed claim. */
 export function bulkEditorialOperations(claims: ResearchClaim[], reviewer: string, rationale: string): EditOperation[] {
@@ -119,6 +127,11 @@ export function BulkEditorialDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          {!eligible.length ? (
+            <p role="status" className="rounded-lg border bg-surface-muted/50 p-3 text-sm">
+              No claim can be selected: {notSelectable(rows.map((r) => r.e))}. Each claim below says why.
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => setSelected(new Set(eligible.map((c) => c.id)))} disabled={!eligible.length}>
               Select all ({eligible.length})
@@ -134,7 +147,7 @@ export function BulkEditorialDialog({
             <ul className="divide-y">
               {rows.map(({ c, e }) => (
                 <li key={c.id} className="p-2">
-                  <label className="flex items-start gap-2 text-sm">
+                  <label className={`flex items-start gap-2 text-sm ${e.ok ? "cursor-pointer" : "cursor-not-allowed opacity-70"}`}>
                     <input type="checkbox" className="mt-1" checked={e.ok && selected.has(c.id)} disabled={!e.ok}
                       onChange={(ev) => toggle(c.id, ev.target.checked)} aria-describedby={`${id}-${c.id}-meta`} />
                     <span className="space-y-0.5">
