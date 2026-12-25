@@ -978,6 +978,23 @@ test("visuals: plan, a search bound to the engine preview, the gallery, an impor
   await expect(imported.getByText("Needs a human rights review")).toBeVisible();
   await expect.poll(() => imported.getByRole("img").evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
 
+  // Edit details: the engine imports its stored original again; the same candidate gets the new details.
+  await imported.getByRole("button", { name: /Edit details…/ }).click();
+  const det = page.getByRole("dialog", { name: "Edit image details" });
+  await expect(det.getByLabel("Creator")).toHaveValue("Nguyễn Văn A");
+  await expect(det.getByLabel("Title")).toHaveValue(/ben-cang/);
+  await det.getByLabel(/Provenance/).fill("Ảnh tôi tự chụp năm 2024, dùng cho dự án này.");
+  await det.getByLabel("Licence name").fill("CC BY 4.0");
+  await det.getByLabel("Source URL").fill("https://project.example/ben-cang");
+  await settled(det);
+  await axe(page);
+  await det.getByRole("button", { name: /Save details/ }).click();
+  await expect(det).toBeHidden({ timeout: 30_000 });
+  await expect(imported).toHaveCount(1);
+  await expect(imported.getByText("CC BY 4.0", { exact: true })).toBeVisible();
+  await expect(imported.getByText("Needs a human rights review")).toBeVisible();
+  await expect.poll(() => imported.getByRole("img").evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+
   // Bulk: the import is listed, selectable once its image is shown; nothing is recorded on Cancel.
   await page.getByRole("button", { name: "Clear image rights…" }).click();
   const bulk = page.getByRole("dialog", { name: "Clear image rights" });

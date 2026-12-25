@@ -303,11 +303,10 @@ class AcquireRequest(AcquirePreviewRequest):
 _ONE_LINE = re.compile(r"^[^\x00-\x1f\x7f]*$")
 
 
-class VisualsImportFields(_Strict):
-    """The text fields of an image import (sent before the file part)."""
+class _ImportDetails(_Strict):
+    """An imported image's details, as ``visuals-import`` takes them."""
 
     expected_revision: str = Field(pattern=HEX64)
-    scene_id: str = Field(pattern=SCENE_ID)
     kind: Literal["archival", "document", "chart", "generated"]
     provenance: str = Field(min_length=10, max_length=2000)
     title: str | None = Field(default=None, min_length=1, max_length=200)
@@ -341,6 +340,20 @@ class VisualsImportFields(_Strict):
             except commands.ArgumentError as exc:
                 raise ValueError(str(exc)) from None
         return v
+
+
+class VisualsImportFields(_ImportDetails):
+    """The text fields of an image import (sent before the file part)."""
+
+    scene_id: str = Field(pattern=SCENE_ID)
+
+
+class VisualsReimportRequest(_ImportDetails):
+    """New details for an imported image: the engine imports its stored original again, for
+    the same scene, which replaces the candidate (same ID, same bytes) with these details.
+    ``expected_sha256`` is the image the reviewer saw."""
+
+    expected_sha256: str = Field(pattern=HEX64)
 
 
 class JobCreated(BaseModel):

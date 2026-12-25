@@ -27,6 +27,9 @@ MAX_RECORD_BYTES = 50 * 1024 * 1024
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 CANDIDATE_PATH = re.compile(r"^render/visuals/candidates/([0-9a-f]{64})\.(png|jpg)$")
 ASSET_PATH = re.compile(r"^assets/images/([0-9a-f]{64})\.(png|jpg)$")
+# An import's original bytes, kept by the engine (``store_blob``, ORIGINALS_DIR). The extension
+# is the engine's choice (png for PNG and TIFF, jpg otherwise), not the format of the bytes.
+ORIGINAL_DIR = "render/visuals/originals"
 _OPEN_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 _OPEN_FILE = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
 _UNREADABLE = "unreadable"  # never equal to a SHA-256: a file that exists but cannot be read
@@ -340,17 +343,9 @@ def dimensions(data: bytes, fmt: str) -> tuple[int, int] | None:
     return None
 
 
-def read_verified(
-    root: Path, rel: str, expected: str, pattern: re.Pattern[str]
-) -> tuple[bytes, str]:
-    """The exact bytes of a content-addressed image, verified: the path has the expected shape
-    and names ``expected``, every component is opened without following a symlink, the file is
-    regular and at most 20 MB, its bytes hash to ``expected``, and its magic bytes and header
-    dimensions are a PNG or JPEG of at most 40 megapixels matching the extension."""
-    m = pattern.fullmatch(rel or "")
-    if m is None or m.group(1) != expected:
-        raise VisualsError(409, "image_integrity", "The image record does not name its file.")
-    ext = m.group(2)
+def _read_exact(root: Path, rel: str, expected: str) -> bytes:
+    """The bytes of ``rel``, opened component by component without following a symlink, a
+    regular file of at most 20 MB whose bytes hash to ``expected``."""
     try:
         fd = open_nofollow(root, rel)
     except OSError:
@@ -385,6 +380,44 @@ def read_verified(
             "The image file's bytes do not match its recorded hash.",
             {"path": rel},
         )
+    return data
+
+
+def read_original(root: Path, original_sha256: str) -> bytes:
+    """An imported image's original bytes, as the engine stored them, verified: the file is
+    named by ``original_sha256`` (``.jpg`` or ``.png``), read as ``_read_exact`` reads, and its
+    first bytes are an image the engine imports (JPEG, PNG, WebP or TIFF)."""
+    if not re.fullmatch(r"[0-9a-f]{64}", original_sha256 or ""):
+        raise VisualsError(409, "image_integrity", "The image has no recorded original.")
+    for ext in ("jpg", "png"):
+        rel = f"{ORIGINAL_DIR}/{original_sha256}.{ext}"
+        try:
+            probe = open_nofollow(root, rel)
+        except OSError:
+            probe = -1  # present but not a regular file: _read_exact refuses it
+        if probe is None:  # missing: try the other extension
+            continue
+        if probe >= 0:
+            os.close(probe)
+        data = _read_exact(root, rel, original_sha256)
+        if sniff(data) is None:
+            raise VisualsError(409, "image_integrity", "The stored original is not an image.")
+        return data
+    raise VisualsError(409, "image_integrity", "The image's stored original is missing.")
+
+
+def read_verified(
+    root: Path, rel: str, expected: str, pattern: re.Pattern[str]
+) -> tuple[bytes, str]:
+    """The exact bytes of a content-addressed image, verified: the path has the expected shape
+    and names ``expected``, every component is opened without following a symlink, the file is
+    regular and at most 20 MB, its bytes hash to ``expected``, and its magic bytes and header
+    dimensions are a PNG or JPEG of at most 40 megapixels matching the extension."""
+    m = pattern.fullmatch(rel or "")
+    if m is None or m.group(1) != expected:
+        raise VisualsError(409, "image_integrity", "The image record does not name its file.")
+    ext = m.group(2)
+    data = _read_exact(root, rel, expected)
     fmt = sniff(data)
     if fmt not in ("png", "jpg") or fmt != ext:
         raise VisualsError(

@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ExternalLink, Maximize2, Plus, ShieldCheck, ShieldOff } from "lucide-react";
+import { Check, ExternalLink, Maximize2, PencilLine, Plus, ShieldCheck, ShieldOff } from "lucide-react";
 import { useState } from "react";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -16,6 +16,17 @@ export function clearanceFor(view: VisualsView, id: string): RightsClearance | n
 /** A candidate a human may clear: the engine's `manual_review`, never test or mock images. */
 export function clearable(c: VisualCandidate): boolean {
   return c.rights?.status === "manual_review" && !c.placeholder && Boolean(c.sha256);
+}
+
+/** Whether the engine kept this import's original, so its details can be changed. */
+export function editableImport(c: VisualCandidate, view: VisualsView): boolean {
+  return (
+    c.source_type === "import" &&
+    c.provider === "import" &&
+    Boolean(c.original_sha256) &&
+    Boolean(c.sha256) &&
+    view.catalog_trusted
+  );
 }
 
 function History({ view, id }: { view: VisualsView; id: string }) {
@@ -152,6 +163,8 @@ export interface GalleryEditing {
   onToggle: (c: VisualCandidate) => void;
   onClear: (c: VisualCandidate) => void;
   onRevoke: (c: VisualCandidate) => void;
+  /** Change an imported image's details; absent where the page does not offer it. */
+  onEditDetails?: (c: VisualCandidate) => void;
   /** Why editing is unavailable (recovery, a job), or null. */
   block: string | null;
   /** Why the shot toggles alone are unavailable (a save of this scene is running), or null. */
@@ -271,6 +284,11 @@ function EditActions({ c, view, editing }: { c: VisualCandidate; view: VisualsVi
             </Button>
           ) : null}
         </>
+      ) : null}
+      {editing.onEditDetails && editableImport(c, view) ? (
+        <Button size="sm" variant="outline" onClick={() => editing.onEditDetails?.(c)} disabled={off} title={editing.block ?? undefined}>
+          <PencilLine aria-hidden /> Edit details…<span className="sr-only">: {c.title ?? c.id}</span>
+        </Button>
       ) : null}
     </>
   );

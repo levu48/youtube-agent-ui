@@ -17,6 +17,7 @@ import { ApplyPanel } from "@/components/visuals/apply-panel";
 import { AssetFacts } from "@/components/visuals/asset-facts";
 import { CandidateGallery } from "@/components/visuals/candidate-gallery";
 import { BulkClearanceDialog } from "@/components/visuals/bulk-clearance-dialog";
+import { EditDetailsDialog, type DetailsTarget } from "@/components/visuals/edit-details-dialog";
 import { ClearanceDialog, RevokeDialog, clearanceTarget, type ClearanceTarget } from "@/components/visuals/clearance-dialog";
 import { GatesPanel, NOT_CERTIFIED } from "@/components/visuals/gates-panel";
 import { ImportDialog } from "@/components/visuals/import-dialog";
@@ -52,6 +53,7 @@ export function VisualsView() {
   const [clearing, setClearing] = useState<ClearanceTarget | null>(null);
   const [bulkClearing, setBulkClearing] = useState(false);
   const [revoking, setRevoking] = useState<VisualCandidate | null>(null);
+  const [detailing, setDetailing] = useState<DetailsTarget | null>(null);
   const [validated, setValidated] = useState<string | null>(null);
   const drafts = useSceneDrafts(view.data);
   const failed = useRef(new Set<string>());
@@ -179,6 +181,7 @@ export function VisualsView() {
                     onImageError={onImageError}
                     onClear={(c) => setClearing(clearanceTarget(c, v))}
                     onRevoke={(c) => setRevoking(c)}
+                    onEditDetails={(c) => (c.sha256 ? setDetailing({ candidate: c, sha256: c.sha256, revision: v.revision }) : null)}
                     drafts={drafts}
                   />
                 ) : null}
@@ -208,6 +211,9 @@ export function VisualsView() {
           ) : null}
           {bulkClearing ? (
             <BulkClearanceDialog view={v} projectId={projectId} block={editBlock} onClose={() => setBulkClearing(false)} />
+          ) : null}
+          {detailing ? (
+            <EditDetailsDialog target={detailing} view={v} projectId={projectId} block={editBlock} onClose={() => setDetailing(null)} />
           ) : null}
           {revoking ? (
             <RevokeDialog candidate={revoking} view={v} projectId={projectId} block={editBlock} onClose={() => setRevoking(null)} />
@@ -327,6 +333,7 @@ function ScenesTab({
   onImageError,
   onClear,
   onRevoke,
+  onEditDetails,
   drafts,
 }: {
   view: View;
@@ -338,6 +345,7 @@ function ScenesTab({
   onImageError: (url: string) => void;
   onClear: (c: VisualCandidate) => void;
   onRevoke: (c: VisualCandidate) => void;
+  onEditDetails: (c: VisualCandidate) => void;
   drafts: SceneDrafts;
 }) {
   return (
@@ -355,6 +363,7 @@ function ScenesTab({
           onImageError={onImageError}
           onClear={onClear}
           onRevoke={onRevoke}
+          onEditDetails={onEditDetails}
           drafts={drafts}
         />
       ))}
@@ -373,6 +382,7 @@ function SceneCard({
   onImageError,
   onClear,
   onRevoke,
+  onEditDetails,
   drafts,
 }: {
   view: View;
@@ -385,6 +395,7 @@ function SceneCard({
   onImageError: (url: string) => void;
   onClear: (c: VisualCandidate) => void;
   onRevoke: (c: VisualCandidate) => void;
+  onEditDetails: (c: VisualCandidate) => void;
   drafts: SceneDrafts;
 }) {
   const s = view.scenes.find((x) => x.scene_id === sceneId)!;
@@ -450,6 +461,7 @@ function SceneCard({
           onToggle: toggle,
           onClear,
           onRevoke,
+          onEditDetails,
           block: editBlock,
           selectBlock: d.saving ? `Saving the selection for ${sceneId}…` : null,
         }}
