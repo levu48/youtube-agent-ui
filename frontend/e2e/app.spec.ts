@@ -701,6 +701,22 @@ test("research review: import a document, link evidence, decide, outdated and co
   await animationsDone(toasts);
   await axe(page);
 
+  // Mark claims as editorial in one edit: every claim the engine would accept as editorial.
+  await page.getByRole("tab", { name: "Claims" }).click();
+  await page.getByRole("button", { name: "Mark claims as editorial…" }).click();
+  const bulk = page.getByRole("dialog", { name: "Mark claims as editorial" });
+  await bulk.getByRole("button", { name: /^Select all \(\d+\)$/ }).click();
+  await expect(bulk.getByText(/^[1-9]\d* selected$/)).toBeVisible();
+  await bulk.getByLabel(/^Reviewer/).fill("Trần Thị B");
+  await bulk.getByLabel(/^Rationale/).fill("Những đoạn này chỉ dẫn dắt câu chuyện, không nêu sự kiện nào cần kiểm chứng.");
+  await bulk.getByRole("button", { name: "Review and record…" }).click();
+  await expect(bulk.getByRole("alert")).toContainText("as editorial?");
+  await settled(bulk);
+  await axe(page);
+  await bulk.getByRole("button", { name: /^Record \d+ as editorial$/ }).click();
+  await expect(bulk).toBeHidden({ timeout: 30_000 });
+  await expect(page.getByText("Status: Editorial (not a factual claim)").first()).toBeVisible();
+
   // The draft page lists the narration that is still fixture text.
   await page.goto("/projects/hcm-demo/draft");
   await openTab(page, "Validation");
