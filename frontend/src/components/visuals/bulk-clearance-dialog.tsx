@@ -144,23 +144,18 @@ export function BulkClearanceDialog({
   const chosen = selectable.filter((t) => selected.has(t.candidate.id));
   const operations = bulkClearanceOperations(chosen, f, ack);
   const changed = view.revision !== opened.revision ? "The visuals changed since the dialog opened (the CLI, a job or another tab). Close it and open it again." : null;
-  const problem = !chosen.length
-    ? "Select at least one image."
-    : operations.length > MAX_OPERATIONS
-      ? `That is ${operations.length} clearances; the engine records at most ${MAX_OPERATIONS} at once. Select fewer images.`
-      : !f.reviewer.trim()
-        ? "Enter your name."
-        : !f.basis
-          ? "Choose the basis of your decision."
-          : !justificationOk(f.justification)
-            ? "Explain the decision (the engine expects at least 40 characters and about six words)."
-            : !f.mode
-              ? "Choose the evidence."
-              : f.mode === "one" && !f.evidence.trim()
-                ? "Name the evidence: a document in the project or an https link."
-                : !agreed
-                  ? "Confirm the statement."
-                  : null;
+  // Everything still needed before recording, all at once (not one at a time).
+  const needed = [
+    !chosen.length && "select at least one image",
+    operations.length > MAX_OPERATIONS && `select fewer images (that is ${operations.length} clearances; the engine records at most ${MAX_OPERATIONS} at once)`,
+    !f.reviewer.trim() && "enter your name",
+    !f.basis && "choose the basis",
+    !justificationOk(f.justification) && "explain the decision in the justification (at least 40 characters and about six words)",
+    !f.mode && "choose the evidence",
+    f.mode === "one" && !f.evidence.trim() && "name the evidence: a document in the project or an https link",
+    !agreed && "tick “I make this statement”",
+  ].filter((x): x is string => Boolean(x));
+  const problem = needed.length ? `Still needed: ${needed.join("; ")}.` : null;
   const reason = block ?? changed ?? problem;
   const missingCount = chosen.filter((t) => missingEvidence(t.candidate).length).length;
 
@@ -306,8 +301,8 @@ export function BulkClearanceDialog({
           ) : null}
           {missingCount ? (
             <p className="rounded border border-amber-200 bg-amber-50 p-2 text-sm text-warning">
-              {missingCount} selected image{missingCount === 1 ? " is" : "s are"} missing a licence name, creator or source URL. The engine counts
-              a clearance as verified rights only with complete evidence.
+              {missingCount} selected image{missingCount === 1 ? " is" : "s are"} missing a licence name, creator or source URL. This does not
+              stop you recording, but the engine counts a clearance as verified rights only with complete evidence.
             </p>
           ) : null}
           <div className="space-y-2 rounded-lg border p-3">
@@ -331,7 +326,11 @@ export function BulkClearanceDialog({
           <VisualsError error={edit.error} onReload={() => void edit.reload()} />
         </div>
         <DialogFooter>
-          {reason ? <p className="mr-auto text-xs text-muted-foreground">{reason}</p> : null}
+          {reason ? (
+            <p id={`${id}-reason`} role="status" className="mr-auto text-sm font-medium text-foreground">
+              {reason}
+            </p>
+          ) : null}
           <Button variant="outline" onClick={() => (confirming ? setConfirming(false) : onClose())}>
             {confirming ? "Go back" : "Cancel"}
           </Button>
@@ -340,7 +339,7 @@ export function BulkClearanceDialog({
               <ShieldCheck aria-hidden /> {edit.pending ? "Recording…" : `Record ${chosen.length} clearance${chosen.length === 1 ? "" : "s"}`}
             </Button>
           ) : (
-            <Button onClick={() => setConfirming(true)} disabled={Boolean(reason)}>
+            <Button onClick={() => setConfirming(true)} disabled={Boolean(reason)} aria-describedby={reason ? `${id}-reason` : undefined}>
               Review and record…
             </Button>
           )}

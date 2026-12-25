@@ -142,6 +142,30 @@ describe("Clear image rights", () => {
     expect(edits(calls)[0].body).toEqual({ expected_revision: REV, operations: [op(M1), op(M2)] });
   });
 
+  it("lists everything still needed; the missing-details warning does not block", async () => {
+    const { user } = setup();
+    const d = await open(user);
+    show(d, M1, M2);
+    const next = within(d).getByRole("button", { name: "Review and record…" });
+    expect(next).toHaveAccessibleDescription(
+      "Still needed: select at least one image; enter your name; choose the basis; explain the decision in the justification " +
+        "(at least 40 characters and about six words); choose the evidence; tick “I make this statement”.",
+    );
+    await user.click(within(d).getByRole("button", { name: "Select all shown (2)" }));
+    await user.type(within(d).getByLabelText(/^Reviewer/), "Lan Nguyen");
+    await user.selectOptions(within(d).getByLabelText(/^Basis/), "license_confirmed_at_source");
+    await user.type(within(d).getByLabelText(/^Justification/), "Too short.");
+    await user.click(within(d).getByRole("radio", { name: /One document or link for all/ }));
+    await user.type(within(d).getByLabelText(/^Evidence/), "permissions/licences.pdf");
+    expect(within(d).getByText(/1 selected image is missing a licence name, creator or source URL. This does not stop you recording/)).toBeInTheDocument();
+    expect(next).toBeDisabled();
+    expect(next).toHaveAccessibleDescription(/Still needed: explain the decision in the justification .*; tick “I make this statement”\./);
+    await user.type(within(d).getByLabelText(/^Justification/), " Each Commons page states the licence and the credit.");
+    await user.click(within(d).getByRole("checkbox", { name: /I make this statement/ }));
+    expect(next).toBeEnabled(); // the warning remains, and does not block
+    expect(within(d).getByText(/missing a licence name, creator or source URL/)).toBeInTheDocument();
+  });
+
   it("uses each image's own source page as its evidence, and refuses an image without one", async () => {
     const { calls, user } = setup();
     const d = await open(user);
