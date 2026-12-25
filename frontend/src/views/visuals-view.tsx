@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, FileUp, Globe, ImageIcon, Play, RefreshCw } from "lucide-react";
+import { ArrowLeft, FileUp, Globe, ImageIcon, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
@@ -16,6 +16,7 @@ import { AcquireDialog } from "@/components/visuals/acquire-dialog";
 import { ApplyPanel } from "@/components/visuals/apply-panel";
 import { AssetFacts } from "@/components/visuals/asset-facts";
 import { CandidateGallery } from "@/components/visuals/candidate-gallery";
+import { BulkClearanceDialog } from "@/components/visuals/bulk-clearance-dialog";
 import { ClearanceDialog, RevokeDialog, clearanceTarget, type ClearanceTarget } from "@/components/visuals/clearance-dialog";
 import { GatesPanel, NOT_CERTIFIED } from "@/components/visuals/gates-panel";
 import { ImportDialog } from "@/components/visuals/import-dialog";
@@ -49,6 +50,7 @@ export function VisualsView() {
   const [acquireOpen, setAcquireOpen] = useState(false);
   const [importScene, setImportScene] = useState<string | null | false>(false);
   const [clearing, setClearing] = useState<ClearanceTarget | null>(null);
+  const [bulkClearing, setBulkClearing] = useState(false);
   const [revoking, setRevoking] = useState<VisualCandidate | null>(null);
   const [validated, setValidated] = useState<string | null>(null);
   const drafts = useSceneDrafts(view.data);
@@ -162,7 +164,8 @@ export function VisualsView() {
             />
           ) : (
             <>
-              <Toolbar view={v} block={block} onSearch={() => setAcquireOpen(true)} onImport={() => setImportScene(null)} />
+              <Toolbar view={v} block={block} editBlock={editBlock} onSearch={() => setAcquireOpen(true)} onImport={() => setImportScene(null)}
+                onBulkClear={() => setBulkClearing(true)} />
               <Tabs tab={tab} setTab={setTab} />
               <div role="tabpanel" id={`vpanel-${tab}`} aria-labelledby={`vtab-${tab}`} tabIndex={-1} className="focus-visible:outline-none">
                 {tab === "scenes" ? (
@@ -203,6 +206,9 @@ export function VisualsView() {
           {clearing ? (
             <ClearanceDialog target={clearing} view={v} projectId={projectId} block={editBlock} onClose={() => setClearing(null)} />
           ) : null}
+          {bulkClearing ? (
+            <BulkClearanceDialog view={v} projectId={projectId} block={editBlock} onClose={() => setBulkClearing(false)} />
+          ) : null}
           {revoking ? (
             <RevokeDialog candidate={revoking} view={v} projectId={projectId} block={editBlock} onClose={() => setRevoking(null)} />
           ) : null}
@@ -223,7 +229,21 @@ export function VisualsView() {
   );
 }
 
-function Toolbar({ view, block, onSearch, onImport }: { view: View; block: string | null; onSearch: () => void; onImport: () => void }) {
+function Toolbar({
+  view,
+  block,
+  editBlock,
+  onSearch,
+  onImport,
+  onBulkClear,
+}: {
+  view: View;
+  block: string | null;
+  editBlock: string | null;
+  onSearch: () => void;
+  onImport: () => void;
+  onBulkClear: () => void;
+}) {
   const off = !view.network.enabled;
   const name = view.network.search_provider === "fixture" ? "test images" : "Wikimedia Commons";
   return (
@@ -234,6 +254,9 @@ function Toolbar({ view, block, onSearch, onImport }: { view: View; block: strin
         </Button>
         <Button variant="outline" onClick={onImport} disabled={Boolean(block)}>
           <FileUp aria-hidden /> Import image…
+        </Button>
+        <Button variant="outline" onClick={onBulkClear} disabled={Boolean(editBlock) || !view.catalog_trusted}>
+          <ShieldCheck aria-hidden /> Clear image rights…
         </Button>
         <p id="vnet-note" className="text-xs text-muted-foreground">
           {block ??
