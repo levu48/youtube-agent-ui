@@ -127,21 +127,35 @@ describe("Remove… for an imported image", () => {
   it("says what to undo first for a use the page can see, and records nothing", async () => {
     const { calls, user } = setup();
     const d = await open(user, DONE);
-    expect(within(d).getByRole("note")).toHaveTextContent(/Has a recorded rights clearance\. Revoke its rights clearance\./);
+    expect(within(d).getByRole("note")).toHaveTextContent("Has a recorded rights clearance: revoke it first.");
     const btn = within(d).getByRole("button", { name: /Remove image/ });
     expect(btn).toBeDisabled();
     expect(btn).toHaveAccessibleDescription("Undo the uses listed above first.");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
+  it("counts an unsaved pick as a use, which the engine cannot see", async () => {
+    const { calls, user } = setup();
+    await user.click(await screen.findByRole("button", { name: `Use as a shot: ${M2.title}` }));
+    expect(screen.getByRole("button", { name: `Shot 2 (remove): ${M2.title}` })).toBeInTheDocument();
+    const d = await open(user, M2);
+    expect(within(d).getByRole("note")).toHaveTextContent(
+      "In your unsaved shot list for scene-001: remove it there, or discard the change, first.",
+    );
+    expect(within(d).getByRole("button", { name: /Remove image/ })).toBeDisabled();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
   it("lists every use the engine reports when it refuses", async () => {
     const { user } = setup(() => ({ status: 409, json: { error: { code: "candidate_in_use", message: "still used",
-      details: { uses: [{ kind: "applied", scene_ids: ["scene-001"], message: "Shown by the draft in scene-001." }] } } } }));
+      details: { uses: [{ kind: "applied", scene_ids: ["scene-001"],
+        message: "shown by the draft in scene-001 (apply a selection without it first)" }] } } } }));
     const d = await open(user, M2);
     await user.click(within(d).getByRole("button", { name: /Remove image/ }));
     const alert = await within(d).findByRole("alert");
     expect(alert).toHaveTextContent(/The engine did not remove it/);
-    expect(alert).toHaveTextContent(/Shown by the draft in scene-001\. Apply a selection that no longer shows it\./);
+    // The engine's own advice, once, as a sentence.
+    expect(within(alert).getByRole("listitem")).toHaveTextContent(/^Shown by the draft in scene-001 \(apply a selection without it first\)\.$/);
   });
 
   it("shows any other refusal in the engine's words", async () => {

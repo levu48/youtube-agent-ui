@@ -1502,7 +1502,7 @@ export interface VisualsEditing {
 
 /** Why the engine refused to remove an image (`candidate_in_use`, engine D-130). */
 export interface ImageUse {
-  kind: "shot" | "clearance" | "applied" | "other";
+  kind: "shot" | "clearance" | "applied" | "unsaved" | "other";
   scene_ids: string[];
   message: string;
 }

@@ -18,22 +18,39 @@ export interface RemoveTarget {
   revision: string;
 }
 
-const UNDO: Record<ImageUse["kind"], string> = {
-  shot: "Remove it from the scene's shot list and save the selection.",
-  clearance: "Revoke its rights clearance.",
-  applied: "Apply a selection that no longer shows it.",
-  other: "Resolve it in the CLI.",
-};
-
-/** Uses the page can already see: the saved shot lists and a recorded clearance. The engine
- * checks every use again (and whether the draft shows the image) under its lock. */
-export function knownUses(c: VisualCandidate, view: VisualsView): ImageUse[] {
+/** Uses the page can already see: the saved shot lists, a recorded clearance, and the scenes
+ * whose unsaved shot list (in this browser) includes the image. The engine sees only saved
+ * files, so an unsaved pick is checked here; it checks every saved use again (and whether the
+ * draft shows the image) under its lock. Each message says what undoes the use. */
+export function knownUses(c: VisualCandidate, view: VisualsView, unsavedIn: string[] = []): ImageUse[] {
   const out: ImageUse[] = [];
   const chosen = (view.selection?.scenes ?? []).filter((s) => s.shots.some((x) => x.candidate_id === c.id)).map((s) => s.scene_id);
-  if (chosen.length) out.push({ kind: "shot", scene_ids: chosen, message: `Chosen as a shot for ${chosen.join(", ")}.` });
-  if (clearanceFor(view, c.id)) out.push({ kind: "clearance", scene_ids: [], message: "Has a recorded rights clearance." });
+  if (chosen.length) {
+    out.push({
+      kind: "shot",
+      scene_ids: chosen,
+      message: `Chosen as a shot for ${chosen.join(", ")}: remove it from the shot list and save the selection.`,
+    });
+  }
+  const unsaved = unsavedIn.filter((s) => !chosen.includes(s));
+  if (unsaved.length) {
+    out.push({
+      kind: "unsaved",
+      scene_ids: unsaved,
+      message: `In your unsaved shot list for ${unsaved.join(", ")}: remove it there, or discard the change, first.`,
+    });
+  }
+  if (clearanceFor(view, c.id)) {
+    out.push({ kind: "clearance", scene_ids: [], message: "Has a recorded rights clearance: revoke it first." });
+  }
   return out;
 }
+
+/** The engine's messages already say what undoes each use; shown as a sentence. */
+const sentence = (m: string) => {
+  const t = m.trim();
+  return t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".") : "";
+};
 
 function engineUses(e: unknown): ImageUse[] | null {
   if (!(e instanceof ApiError) || e.code !== "candidate_in_use") return null;
@@ -49,18 +66,21 @@ export function RemoveDialog({
   view,
   projectId,
   block,
+  unsavedIn = [],
   onClose,
 }: {
   target: RemoveTarget;
   view: VisualsView;
   projectId: string;
   block: string | null;
+  /** Scenes whose unsaved shot list includes the image. */
+  unsavedIn?: string[];
   onClose: () => void;
 }) {
   const qc = useQueryClient();
   const id = useId();
   const c = target.candidate;
-  const known = knownUses(c, view);
+  const known = knownUses(c, view, unsavedIn);
   const now = Object.values(view.candidates)
     .flat()
     .find((x) => x.id === c.id);
@@ -110,9 +130,7 @@ export function RemoveDialog({
               </p>
               <ul className="list-disc pl-5">
                 {uses.map((u, i) => (
-                  <li key={i}>
-                    {u.message} {UNDO[u.kind] ?? UNDO.other}
-                  </li>
+                  <li key={i}>{sentence(u.message)}</li>
                 ))}
               </ul>
             </div>

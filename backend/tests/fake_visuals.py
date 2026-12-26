@@ -1115,10 +1115,12 @@ def _remove(root: Path, o: dict) -> int:
               if any(x.get("candidate_id") == c["id"] for x in s.get("shots") or [])]  # fmt: skip
     if chosen:
         uses.append({"kind": "shot", "scene_ids": chosen,
-                     "message": f"chosen as a shot for {', '.join(chosen)}"})  # fmt: skip
+                     "message": f"chosen as a shot for {', '.join(chosen)} in "
+                     "visual-selection.json (remove it from the shot list)"})  # fmt: skip
     if any(x.get("candidate_id") == c["id"] for x in sel.get("rights_clearances") or []):
         uses.append({"kind": "clearance", "scene_ids": [],
-                     "message": "has a rights clearance (revoke it first)"})  # fmt: skip
+                     "message": "has a rights clearance in visual-selection.json "
+                     "(revoke it first)"})  # fmt: skip
     bound = (_read(root, APPLIED, None) or {}).get("asset_candidates") or {}
     own = f"img-{c['sha256'][:16]}" if c.get("sha256") else None
     shown = [s["id"] for s in (_read(root, "storyboard.draft.json", {}) or {}).get("scenes") or []
@@ -1127,17 +1129,19 @@ def _remove(root: Path, o: dict) -> int:
                     for sh in s.get("shots") or [])]  # fmt: skip
     if shown:
         uses.append({"kind": "applied", "scene_ids": shown,
-                     "message": f"shown by the draft in {', '.join(shown)}"})  # fmt: skip
+                     "message": f"shown by the draft in {', '.join(shown)} (apply a selection "
+                     "without it first)"})  # fmt: skip
     if uses:
         return _error("candidate_in_use", 2, f"{c['id']} is still used, so it was not removed:\n"
                       + "\n".join(f"  - {u['message']}" for u in uses),
                       details={"candidate_id": c["id"], "uses": uses})  # fmt: skip
     _publish(root, [x for x in cands if x["id"] != c["id"]])
-    kept = [c["local_path"]] + [
-        f"render/visuals/originals/{c['original_sha256']}.{ext}" for ext in ("png", "jpg")
-        if c.get("original_sha256")
-        and (root / f"render/visuals/originals/{c['original_sha256']}.{ext}").is_file()
-    ]  # fmt: skip
+    # As the engine: listed only when present (the engine also checks the bytes). The fake has
+    # no stored dispositions (its state derives them from the candidates), so there is none to
+    # recompute after a removal.
+    originals = [f"render/visuals/originals/{c['original_sha256']}.{ext}"
+                 for ext in ("png", "jpg") if c.get("original_sha256")]  # fmt: skip
+    kept = [rel for rel in [c["local_path"], *originals] if (root / rel).is_file()]
     out = {"ok": True, "candidate_id": c["id"], "scene_id": c["scene_id"],
            "sha256": c.get("sha256"), "revision": revision(root), "kept_files": kept}  # fmt: skip
     print(json.dumps(out, indent=2))

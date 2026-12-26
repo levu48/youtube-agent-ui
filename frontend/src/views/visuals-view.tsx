@@ -219,7 +219,16 @@ export function VisualsView() {
             <EditDetailsDialog target={detailing} view={v} projectId={projectId} block={editBlock} onClose={() => setDetailing(null)} />
           ) : null}
           {removing ? (
-            <RemoveDialog target={removing} view={v} projectId={projectId} block={editBlock} onClose={() => setRemoving(null)} />
+            <RemoveDialog
+              target={removing}
+              view={v}
+              projectId={projectId}
+              block={editBlock}
+              unsavedIn={v.scenes
+                .map((s) => s.scene_id)
+                .filter((sid) => drafts.get(sid).shots.some((x) => x.candidate_id === removing.candidate.id))}
+              onClose={() => setRemoving(null)}
+            />
           ) : null}
           {revoking ? (
             <RevokeDialog candidate={revoking} view={v} projectId={projectId} block={editBlock} onClose={() => setRevoking(null)} />
