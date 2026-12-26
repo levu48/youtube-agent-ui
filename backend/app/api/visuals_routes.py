@@ -34,6 +34,7 @@ from app.schemas import (
     JobCreated,
     VisualsImportFields,
     VisualsPlanRequest,
+    VisualsReimportRequest,
 )
 from app.state import AppState, get_state
 from app.visuals_schemas import (
@@ -696,18 +697,33 @@ async def visuals_import(project_id: str, request: Request, s: State) -> dict:
             "invalid_input",
             "The file is not a JPEG, PNG, WebP or TIFF image (checked by its first bytes).",
         )
+    return await _import_now(
+        s, row, root, data, fields, scene_id=fields.scene_id, title=_title(up, fields)
+    )
+
+
+async def _import_now(
+    s: AppState,
+    row: ProjectRow,
+    root,
+    data: bytes,
+    fields: VisualsImportFields | VisualsReimportRequest,
+    *,
+    scene_id: str,
+    title: str | None,
+) -> dict:
+    """``visuals-import --stdin`` with ``data``, holding the project: recovery and the revision
+    are checked again first, since the project may have changed meanwhile."""
     with s.jobs.exclusive(row.id):
-        # Held now: check recovery and the revision again, since the project may have changed
-        # while the upload was being received.
         await _precheck(s, row, root, fields.expected_revision)
         try:
             res = await s.engine.visuals_import(
                 root,
                 data,
                 expect_revision=fields.expected_revision,
-                scene_id=fields.scene_id,
+                scene_id=scene_id,
                 kind=fields.kind,
-                title=_title(up, fields),
+                title=title,
                 provenance=fields.provenance,
                 source_url=fields.source_url,
                 creator=fields.creator,
@@ -739,6 +755,58 @@ async def visuals_import(project_id: str, request: Request, s: State) -> dict:
     }
     snap = await _snapshot(s, row, root, fresh=True)
     return {"result": result, "visuals": await _view(s, row, root, snap)}
+
+
+@router.post("/projects/{project_id}/visuals/candidates/{candidate_id}/reimport")
+async def visuals_reimport(
+    project_id: str, candidate_id: str, body: VisualsReimportRequest, s: State
+) -> dict:
+    """Change an imported image's details: the engine imports the original it stored for that
+    image again, for the same scene, with the new details (``visuals-import --stdin``). The
+    candidate ID is the scene and the processed image's hash, so the same bytes replace the
+    candidate instead of adding one. Only an import from a trusted catalogue, whose image is
+    still the one the reviewer saw (``expected_sha256``); the original is read verified. Any
+    rights clearance of the image stops counting (its rights evidence changed)."""
+    if not commands.CANDIDATE_ID_RE.fullmatch(candidate_id):
+        raise ApiError(400, "invalid_input", "Not a candidate ID.")
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    await _precheck(s, row, root, body.expected_revision)
+    snap = await _snapshot(s, row, root, fresh=True)
+    if not snap.get("catalog_trusted"):
+        raise ApiError(
+            409, "catalog_untrusted", "The candidate catalogue is not trusted; nothing is changed."
+        )
+    rec = V.candidate_record(snap, candidate_id)
+    if rec is None:
+        raise ApiError(404, "not_found", "No such candidate image in this project.")
+    if rec.get("source_type") != "import" or rec.get("provider") != "import":
+        raise ApiError(
+            409,
+            "not_an_import",
+            "Only an image you imported can have its details edited; search results keep the "
+            "details of their source.",
+        )
+    if rec.get("sha256") != body.expected_sha256:
+        raise ApiError(
+            409,
+            "image_changed",
+            "This image changed since you opened it. Reload.",
+            {"current_sha256": rec.get("sha256")},
+        )
+    scene_id = rec.get("scene_id")
+    if not isinstance(scene_id, str) or not commands.SCENE_ID_RE.fullmatch(scene_id):
+        raise ApiError(409, "image_integrity", "The image record has no valid scene.")
+    async with _IMAGE_READS:
+        try:
+            data = await asyncio.to_thread(V.read_original, root, str(rec.get("original_sha256")))
+        except V.VisualsError as exc:
+            raise ApiError(exc.status, exc.code, exc.message, exc.details) from None
+    out = await _import_now(s, row, root, data, body, scene_id=scene_id, title=body.title)
+    # The engine names an import by its scene and processed bytes: the same original gives the
+    # same ID. Say so if it ever does not (a new candidate was added beside the old one).
+    out["result"]["replaced"] = out["result"].get("candidate_id") == candidate_id
+    return out
 
 
 # ---------------------------------------------------------------------- edit and apply (UI-B)

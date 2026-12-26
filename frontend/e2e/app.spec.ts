@@ -978,6 +978,42 @@ test("visuals: plan, a search bound to the engine preview, the gallery, an impor
   await expect(imported.getByText("Needs a human rights review")).toBeVisible();
   await expect.poll(() => imported.getByRole("img").evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
 
+  // Edit details: the engine imports its stored original again; the same candidate gets the new details.
+  await imported.getByRole("button", { name: /Edit details…/ }).click();
+  const det = page.getByRole("dialog", { name: "Edit image details" });
+  await expect(det.getByLabel("Creator")).toHaveValue("Nguyễn Văn A");
+  await expect(det.getByLabel("Title")).toHaveValue(/ben-cang/);
+  await det.getByLabel(/Provenance/).fill("Ảnh tôi tự chụp năm 2024, dùng cho dự án này.");
+  await det.getByLabel("Licence name").fill("CC BY 4.0");
+  await det.getByLabel("Source URL").fill("https://project.example/ben-cang");
+  await settled(det);
+  await axe(page);
+  await det.getByRole("button", { name: /Save details/ }).click();
+  await expect(det).toBeHidden({ timeout: 30_000 });
+  await expect(imported).toHaveCount(1);
+  await expect(imported.getByText("CC BY 4.0", { exact: true })).toBeVisible();
+  await expect(imported.getByText("Needs a human rights review")).toBeVisible();
+  await expect.poll(() => imported.getByRole("img").evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+
+  // Bulk: the import is listed, selectable once its image is shown; nothing is recorded on Cancel.
+  await page.getByRole("button", { name: "Clear image rights…" }).click();
+  const bulk = page.getByRole("dialog", { name: "Clear image rights" });
+  const bulkBox = bulk.getByRole("checkbox", { name: /ben-cang/ });
+  await expect(bulkBox).toBeEnabled({ timeout: 30_000 }); // its image has been shown
+  await bulkBox.check();
+  await expect(bulk.getByText("1 selected", { exact: true })).toBeVisible();
+  await bulk.getByLabel(/^Reviewer/).fill("Nguyễn Văn A");
+  await bulk.getByLabel(/^Basis/).selectOption("own_work");
+  await bulk.getByLabel(/^Justification/).fill("Tôi tự chụp ảnh này năm 2024 cho chính dự án này.");
+  await bulk.getByRole("radio", { name: /One document or link for all/ }).check();
+  await bulk.getByLabel(/^Evidence/).fill("https://project.example/ben-cang");
+  await bulk.getByRole("checkbox", { name: /I make this statement/ }).check();
+  await expect(bulk.getByRole("button", { name: "Review and record…" })).toBeEnabled();
+  await settled(bulk);
+  await axe(page);
+  await bulk.getByRole("button", { name: "Cancel" }).click();
+  await expect(bulk).toBeHidden();
+
   // UI-B: clear the import's rights in a dialog bound to its bytes, with the exact statement.
   await imported.getByRole("button", { name: /Clear rights…/ }).click();
   const clr = page.getByRole("dialog", { name: "Record a rights clearance" });

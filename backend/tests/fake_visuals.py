@@ -737,6 +737,12 @@ def _import(root: Path, o: dict) -> int:
     # The engine re-encodes every import as PNG or JPEG; the fake stores a normalised PNG.
     stored = data if data.startswith(b"\x89PNG") else png(48, 48, (200, 120, 40))
     rel, sha = _store(root, stored)
+    # As the engine (store_blob into ORIGINALS_DIR): the original bytes, content-addressed, with
+    # the extension the engine chooses (png for PNG and TIFF, jpg otherwise).
+    original = _sha_bytes(data)
+    ext = "png" if data.startswith(b"\x89PNG") or data[:4] in (b"II*\x00", b"MM\x00*") else "jpg"
+    (root / "render/visuals/originals").mkdir(parents=True, exist_ok=True)
+    (root / f"render/visuals/originals/{original}.{ext}").write_bytes(data)
     cid = f"{scene}-imp-{_sha_bytes(data)[:10]}"
     cands = [c for c in (_read(root, CANDIDATES, {}) or {}).get("candidates") or []
              if c["id"] != cid]  # fmt: skip
@@ -744,8 +750,8 @@ def _import(root: Path, o: dict) -> int:
         "id": cid, "scene_id": scene, "source_type": "import", "provider": "import",
         "kind": o.get("kind"), "title": o.get("title"), "status": "available",
         "selectable": True, "placeholder": False, "synthetic": o.get("kind") == "generated",
-        "local_path": rel, "sha256": sha, "width": 48, "height": 48, "format": "png",
-        "source_page_url": o.get("source-url"),
+        "local_path": rel, "sha256": sha, "original_sha256": original, "width": 48, "height": 48,
+        "format": "png", "source_page_url": o.get("source-url"),
         "rights": {"status": "manual_review", "license_name": o.get("license-name"),
                    "license_url": o.get("license-url"), "creator": o.get("creator"),
                    "credit_line": o.get("attribution"), "restrictions": [],

@@ -923,6 +923,11 @@ export const api = {
   ) => post<JobStarted>(`/projects/${encodeURIComponent(id)}/visuals/acquire`, body),
   visualsImport: (id: string, form: FormData) =>
     postForm<{ result: ImportResult; visuals: VisualsView }>(`/projects/${encodeURIComponent(id)}/visuals/import`, form),
+  visualsReimport: (id: string, candidateId: string, body: VisualsReimportBody) =>
+    post<{ result: ImportResult & { replaced: boolean }; visuals: VisualsView }>(
+      `/projects/${encodeURIComponent(id)}/visuals/candidates/${encodeURIComponent(candidateId)}/reimport`,
+      body,
+    ),
   visualsEdit: (id: string, body: { expected_revision: string; operations: VisualsOperation[]; dry_run?: boolean }) =>
     post<{ result: VisualsEditResult; visuals?: VisualsView }>(`/projects/${encodeURIComponent(id)}/visuals/edit`, body),
   visualsApply: (id: string, body: { expected_revision: string; reviewer: string; confirm: true }) =>
@@ -1341,6 +1346,8 @@ export interface VisualCandidate {
   review_reasons: string[];
   warnings: string[];
   rights_fingerprint?: string;
+  /** An import's original bytes, which the engine keeps and can import again. */
+  original_sha256?: string | null;
 }
 
 export interface VisualPlanScene {
@@ -1457,6 +1464,20 @@ export interface ImportResult {
 }
 
 export const IMPORT_KINDS = ["archival", "document", "chart", "generated"] as const;
+
+/** New details for an imported image: the engine imports its stored original again. */
+export interface VisualsReimportBody {
+  expected_revision: string;
+  expected_sha256: string;
+  kind: (typeof IMPORT_KINDS)[number];
+  provenance: string;
+  title?: string;
+  source_url?: string;
+  creator?: string;
+  license_name?: string;
+  license_url?: string;
+  attribution?: string;
+}
 
 // ---------------------------------------------------------------------- visuals edits (M4 UI-B)
 // Mirrors the engine's `visuals-edit` patch and `visuals-apply` result (engine D-123/D-124).
