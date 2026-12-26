@@ -928,6 +928,11 @@ export const api = {
       `/projects/${encodeURIComponent(id)}/visuals/candidates/${encodeURIComponent(candidateId)}/reimport`,
       body,
     ),
+  visualsRemove: (id: string, candidateId: string, body: { expected_revision: string; expected_sha256: string }) =>
+    post<{ result: RemoveResult; visuals: VisualsView }>(
+      `/projects/${encodeURIComponent(id)}/visuals/candidates/${encodeURIComponent(candidateId)}/remove`,
+      body,
+    ),
   visualsEdit: (id: string, body: { expected_revision: string; operations: VisualsOperation[]; dry_run?: boolean }) =>
     post<{ result: VisualsEditResult; visuals?: VisualsView }>(`/projects/${encodeURIComponent(id)}/visuals/edit`, body),
   visualsApply: (id: string, body: { expected_revision: string; reviewer: string; confirm: true }) =>
@@ -1491,6 +1496,22 @@ export interface VisualsEditing {
   motions?: string[];
   fits?: string[];
   max_shots?: number;
+  /** Whether the engine has `visuals-remove` (D-130). */
+  remove?: boolean;
+}
+
+/** Why the engine refused to remove an image (`candidate_in_use`, engine D-130). */
+export interface ImageUse {
+  kind: "shot" | "clearance" | "applied" | "unsaved" | "other";
+  scene_ids: string[];
+  message: string;
+}
+
+export interface RemoveResult {
+  candidate_id: string | null;
+  scene_id: string | null;
+  revision: string | null;
+  kept_files: string[];
 }
 
 export interface ShotChoice {

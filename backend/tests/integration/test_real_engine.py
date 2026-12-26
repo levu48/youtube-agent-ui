@@ -905,6 +905,48 @@ def test_visuals_workspace_with_real_engine(settings):
         )  # fmt: skip
         assert bad.status_code == 422 and bad.json()["error"]["code"] == "visuals_refused", bad.text
 
+        # Remove (engine D-130): the engine refuses a search result and an import still chosen,
+        # with each use; an unused import leaves the catalogue and its files stay.
+        def remove(cand: dict):
+            body = {"expected_revision": c.get(f"{api}/visuals").json()["revision"],
+                    "expected_sha256": cand["sha256"]}  # fmt: skip
+            return c.post(f"{api}/visuals/candidates/{cand['id']}/remove", json=body)
+
+        view = c.get(f"{api}/visuals").json()
+        assert view["editing"]["remove"] is True
+        search = next(x for xs in view["candidates"].values() for x in xs
+                      if x["source_type"] != "import" and x["sha256"])  # fmt: skip
+        r = remove(search)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "not_removable", r.text
+        shots = {"op": "shots.set", "scene_id": "scene-005", "shots": [{"candidate_id": imp["id"]}]}
+        r = c.post(f"{api}/visuals/edit",
+                   json={"expected_revision": view["revision"], "operations": [shots]})  # fmt: skip
+        assert r.status_code == 200, r.text
+        r = remove(imp)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "candidate_in_use", r.text
+        assert [(u["kind"], u["scene_ids"]) for u in r.json()["error"]["details"]["uses"]] == [
+            ("shot", ["scene-005"])
+        ]
+        rev = c.get(f"{api}/visuals").json()["revision"]
+        r = c.post(f"{api}/visuals/edit", json={"expected_revision": rev, "operations": [
+            {"op": "shots.clear", "scene_id": "scene-005"}]})  # fmt: skip
+        assert r.status_code == 200, r.text
+        r = remove(imp)
+        assert r.status_code == 200, r.text
+        kept = r.json()["result"]["kept_files"]
+        assert kept and all((root / f).is_file() for f in kept)
+        gone = r.json()["visuals"]["candidates"].get("scene-005") or []
+        assert imp["id"] not in [x["id"] for x in gone]
+        assert r.json()["visuals"]["catalog_trusted"] is True
+        # Importing the same file again brings the same candidate back.
+        r = c.post(
+            f"{api}/visuals/import",
+            data={"expected_revision": r.json()["visuals"]["revision"], "scene_id": "scene-005",
+                  "kind": "chart", "provenance": "A chart I drew myself for this project."},
+            files={"file": ("chart.png", png(640, 360, (30, 90, 160)), "image/png")},
+        )  # fmt: skip
+        assert r.status_code == 200 and r.json()["result"]["candidate_id"] == imp["id"], r.text
+
         # The CLI sees the same visuals state and revision.
         out = _cli("visuals-state", f"--project-root={root}", "--json")
         assert out.returncode == 0, out.stderr

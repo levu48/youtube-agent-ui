@@ -39,6 +39,7 @@ CAPABILITIES = [
     "visuals-import",
     "visuals-edit",
     "visuals-apply",
+    "visuals-remove",
     "narration-state",
     "narration-settings",
     "narrate",
@@ -54,6 +55,8 @@ CAPABILITIES = [
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
 EDITING_COMMANDS = ("visuals-edit", "visuals-apply")
+# Removing an unused import (engine D-130), offered only when the engine has it.
+REMOVE_COMMAND = "visuals-remove"
 # The engine's narration contract (D-125, M5 N1): the studio needs all three commands.
 NARRATION_COMMANDS = ("narration-state", "narration-settings", "voices")
 # Single-scene preview and voice clearance by command (D-126, M5 N2), offered only when present.
@@ -125,6 +128,12 @@ class EngineService:
             "D-123/D-124). Choosing images, rights clearances, plan narrowing and apply are not "
             "supported by this engine. Update youtube-agent to the pinned ENGINE_REF."
         )
+
+    async def remove_support(self) -> bool:
+        """Whether this engine has ``visuals-remove`` (D-130). An unreadable list assumes the
+        pinned engine, as ``subcommands`` documents."""
+        have = await self.subcommands()
+        return have is None or REMOVE_COMMAND in have
 
     async def create(self, root: Path, spec: commands.CreateSpec) -> EngineResult:
         return await self.cli.run(commands.create_args(root, spec), timeout=self.read_timeout)
@@ -321,6 +330,16 @@ class EngineService:
             raise commands.ArgumentError(f"the edit is larger than {MAX_PATCH_BYTES} bytes")
         async with self._sem:
             return await self.cli.run(args, timeout=self.read_timeout, stdin=data)
+
+    async def visuals_remove(
+        self, root: Path, *, candidate_id: str, expect_revision: str
+    ) -> EngineResult:
+        """``visuals-remove --json`` (engine D-130): checked again by the engine under its lock."""
+        args = commands.visuals_remove_args(
+            root, expect_revision=expect_revision, candidate_id=candidate_id
+        )
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
 
     async def narration_support(self) -> tuple[bool, str | None]:
         """Whether the engine has the narration contract (D-125)."""
