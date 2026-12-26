@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, FilePlus2, FileSearch, FileUp, Globe, Link2, ListChecks, Play, RefreshCw } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, FilePlus2, FileSearch, FileUp, Globe, Link2, ListChecks, NotebookPen, Play, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -11,6 +11,7 @@ import { JobCard } from "@/components/job-card";
 import { PageHeader } from "@/components/page-header";
 import { AddClaimDialog, type NewAnchor } from "@/components/research/add-claim-dialog";
 import { AddUrlDialog } from "@/components/research/add-url-dialog";
+import { BulkEditorialDialog } from "@/components/research/bulk-editorial-dialog";
 import { ClaimPanel } from "@/components/research/claim-panel";
 import { CollectDialog } from "@/components/research/collect-dialog";
 import { HistoryDisclosure } from "@/components/research/decision-panel";
@@ -350,6 +351,7 @@ function ClaimsTab({
   const [kind, setKind] = useState("all");
   const [openId, setOpenId] = useState<string | null>(focus);
   const [adding, setAdding] = useState<NewAnchor | null>(null);
+  const [bulk, setBulk] = useState(false);
   if (focus && openId !== focus) {
     setOpenId(focus);
     setFilter("all");
@@ -393,6 +395,9 @@ function ClaimsTab({
         <Button size="sm" variant="outline" onClick={() => setAdding({ kind: "excerpt" })} disabled={Boolean(block)}>
           <FilePlus2 aria-hidden /> Add a claim…
         </Button>
+        <Button size="sm" variant="outline" onClick={() => setBulk(true)} disabled={Boolean(block) || !claims.length}>
+          <NotebookPen aria-hidden /> Mark claims as editorial…
+        </Button>
       </div>
       {block && view.editing?.supported === false ? <p className="text-xs text-muted-foreground">{block}</p> : null}
       {shown.length ? (
@@ -429,6 +434,10 @@ function ClaimsTab({
       {adding ? (
         <AddClaimDialog open onOpenChange={(o) => (o ? null : setAdding(null))} projectId={projectId} revision={view.revision} anchor={adding}
           scenes={view.scenes ?? []} lang={lang} />
+      ) : null}
+      {bulk ? (
+        <BulkEditorialDialog open onOpenChange={setBulk} projectId={projectId} revision={view.revision} claims={claims}
+          plan={view.plan?.claims ?? []} lang={lang} />
       ) : null}
     </div>
   );
