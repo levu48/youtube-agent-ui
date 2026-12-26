@@ -57,6 +57,7 @@ class EngineOp(StrEnum):
     VISUALS_IMPORT = "visuals-import"
     VISUALS_EDIT = "visuals-edit"
     VISUALS_APPLY = "visuals-apply"
+    VISUALS_REMOVE = "visuals-remove"  # engine D-130
     NARRATION_STATE = "narration-state"
     NARRATION_SETTINGS = "narration-settings"
     NARRATE = "narrate"
@@ -601,6 +602,20 @@ def visuals_edit_args(root: Path, *, expect_revision: str, dry_run: bool = False
     if dry_run:
         argv.append("--dry-run")
     return argv
+
+
+def visuals_remove_args(root: Path, *, expect_revision: str, candidate_id: str) -> list[str]:
+    """Remove one of the reviewer's own imports that nothing uses (engine D-130). The engine
+    refuses a search or generated image and an image still chosen, cleared or shown."""
+    if not isinstance(candidate_id, str) or not CANDIDATE_ID_RE.fullmatch(candidate_id):
+        raise ArgumentError("not a candidate id")
+    return [
+        EngineOp.VISUALS_REMOVE.value,
+        _root(root),
+        f"--candidate={candidate_id}",
+        _revision(expect_revision),
+        "--json",
+    ]
 
 
 def visuals_apply_args(root: Path, *, expect_revision: str, reviewer: str) -> list[str]:

@@ -1,0 +1,152 @@
+"use client";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw, Trash2 } from "lucide-react";
+import { useId } from "react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { clearanceFor } from "@/components/visuals/candidate-gallery";
+import { ApiError, api, type ImageUse, type VisualCandidate, type VisualsView } from "@/lib/api";
+import { qk } from "@/lib/queries";
+
+/** What the dialog was opened on: a later change to the image or the visuals locks it. */
+export interface RemoveTarget {
+  candidate: VisualCandidate;
+  sha256: string;
+  revision: string;
+}
+
+const UNDO: Record<ImageUse["kind"], string> = {
+  shot: "Remove it from the scene's shot list and save the selection.",
+  clearance: "Revoke its rights clearance.",
+  applied: "Apply a selection that no longer shows it.",
+  other: "Resolve it in the CLI.",
+};
+
+/** Uses the page can already see: the saved shot lists and a recorded clearance. The engine
+ * checks every use again (and whether the draft shows the image) under its lock. */
+export function knownUses(c: VisualCandidate, view: VisualsView): ImageUse[] {
+  const out: ImageUse[] = [];
+  const chosen = (view.selection?.scenes ?? []).filter((s) => s.shots.some((x) => x.candidate_id === c.id)).map((s) => s.scene_id);
+  if (chosen.length) out.push({ kind: "shot", scene_ids: chosen, message: `Chosen as a shot for ${chosen.join(", ")}.` });
+  if (clearanceFor(view, c.id)) out.push({ kind: "clearance", scene_ids: [], message: "Has a recorded rights clearance." });
+  return out;
+}
+
+function engineUses(e: unknown): ImageUse[] | null {
+  if (!(e instanceof ApiError) || e.code !== "candidate_in_use") return null;
+  const raw = e.details?.uses;
+  return Array.isArray(raw) ? (raw as ImageUse[]) : [];
+}
+
+/** Remove one of your own imports that nothing uses (`visuals-remove`, engine D-130). The
+ * engine removes it from the candidate catalogue and keeps the image files; importing the same
+ * file again brings it back. It refuses an image still chosen, cleared or shown by the draft. */
+export function RemoveDialog({
+  target,
+  view,
+  projectId,
+  block,
+  onClose,
+}: {
+  target: RemoveTarget;
+  view: VisualsView;
+  projectId: string;
+  block: string | null;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const id = useId();
+  const c = target.candidate;
+  const known = knownUses(c, view);
+  const now = Object.values(view.candidates)
+    .flat()
+    .find((x) => x.id === c.id);
+  const changed =
+    !now || now.sha256 !== target.sha256
+      ? "This image changed or was removed since the dialog opened. Close it."
+      : view.revision !== target.revision
+        ? "The visuals changed since the dialog opened (the CLI, a job or another tab). Close it and open it again."
+        : null;
+
+  const m = useMutation({
+    mutationFn: () => api.visualsRemove(projectId, c.id, { expected_revision: target.revision, expected_sha256: target.sha256 }),
+    onSuccess: (r) => {
+      qc.setQueryData(qk.visuals(projectId), r.visuals);
+      toast.success(`Removed ${c.title ?? c.id} from ${c.scene_id}. Its image files are kept.`);
+      onClose();
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && ["revision_conflict", "recovery_required", "image_changed", "candidate_in_use"].includes(e.code)) {
+        void qc.invalidateQueries({ queryKey: qk.visuals(projectId) });
+      }
+    },
+  });
+  const uses = engineUses(m.error) ?? (known.length ? known : null);
+  const problem = block ?? changed ?? (known.length ? "Undo the uses listed above first." : null);
+
+  return (
+    <Dialog open onOpenChange={(o) => (o ? null : onClose())}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Remove an imported image</DialogTitle>
+          <DialogDescription>
+            Remove {c.title ?? c.id} from {c.scene_id}&apos;s candidates. The engine keeps the image files, so importing the same file
+            again brings it back. An image that is still chosen, cleared or shown by the draft cannot be removed.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 text-sm">
+          {changed ? (
+            <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-danger">
+              {changed}
+            </p>
+          ) : null}
+          {uses ? (
+            <div role={m.error ? "alert" : "note"} className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-warning">
+              <p className="font-medium">
+                {m.error ? "The engine did not remove it: the image is still used." : "This image is still used."}
+              </p>
+              <ul className="list-disc pl-5">
+                {uses.map((u, i) => (
+                  <li key={i}>
+                    {u.message} {UNDO[u.kind] ?? UNDO.other}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {m.error && !engineUses(m.error) ? (
+            <div role="alert" className="space-y-2 text-danger">
+              <p>{(m.error as Error).message}</p>
+              {m.error instanceof ApiError && ["revision_conflict", "image_changed"].includes(m.error.code) ? (
+                <Button size="sm" variant="outline" onClick={onClose}>
+                  <RefreshCw aria-hidden /> Close and check the latest visuals
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        <DialogFooter>
+          {problem ? (
+            <p id={`${id}-problem`} role="status" className="mr-auto text-xs text-muted-foreground">
+              {problem}
+            </p>
+          ) : null}
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => m.mutate()}
+            disabled={Boolean(problem) || m.isPending}
+            aria-describedby={problem ? `${id}-problem` : undefined}
+          >
+            <Trash2 aria-hidden /> {m.isPending ? "Removing…" : "Remove image"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

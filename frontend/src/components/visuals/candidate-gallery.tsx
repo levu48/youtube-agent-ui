@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ExternalLink, Maximize2, PencilLine, Plus, ShieldCheck, ShieldOff } from "lucide-react";
+import { Check, ExternalLink, Maximize2, PencilLine, Plus, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -27,6 +27,13 @@ export function editableImport(c: VisualCandidate, view: VisualsView): boolean {
     Boolean(c.sha256) &&
     view.catalog_trusted
   );
+}
+
+/** Whether the engine can remove this image: one of your own imports, from a trusted
+ * catalogue, with an engine that has `visuals-remove` (D-130). Whether it is still used is
+ * the engine's decision. */
+export function removableImport(c: VisualCandidate, view: VisualsView): boolean {
+  return c.source_type === "import" && c.provider === "import" && Boolean(c.sha256) && view.catalog_trusted && Boolean(view.editing?.remove);
 }
 
 function History({ view, id }: { view: VisualsView; id: string }) {
@@ -165,6 +172,8 @@ export interface GalleryEditing {
   onRevoke: (c: VisualCandidate) => void;
   /** Change an imported image's details; absent where the page does not offer it. */
   onEditDetails?: (c: VisualCandidate) => void;
+  /** Remove an unused import (engine D-130); absent where the page does not offer it. */
+  onRemove?: (c: VisualCandidate) => void;
   /** Why editing is unavailable (recovery, a job), or null. */
   block: string | null;
   /** Why the shot toggles alone are unavailable (a save of this scene is running), or null. */
@@ -288,6 +297,11 @@ function EditActions({ c, view, editing }: { c: VisualCandidate; view: VisualsVi
       {editing.onEditDetails && editableImport(c, view) ? (
         <Button size="sm" variant="outline" onClick={() => editing.onEditDetails?.(c)} disabled={off} title={editing.block ?? undefined}>
           <PencilLine aria-hidden /> Edit details…<span className="sr-only">: {c.title ?? c.id}</span>
+        </Button>
+      ) : null}
+      {editing.onRemove && removableImport(c, view) ? (
+        <Button size="sm" variant="outline" onClick={() => editing.onRemove?.(c)} disabled={off} title={editing.block ?? undefined}>
+          <Trash2 aria-hidden /> Remove…<span className="sr-only">: {c.title ?? c.id}</span>
         </Button>
       ) : null}
     </>

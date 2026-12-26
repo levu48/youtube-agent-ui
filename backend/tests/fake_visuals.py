@@ -1092,6 +1092,58 @@ def _apply(root: Path, o: dict, mode: str) -> int:
     return 0
 
 
+def _remove(root: Path, o: dict) -> int:
+    """``visuals-remove`` (engine D-130): an unused import leaves the catalogue; its image
+    files stay. Refused, writing nothing: search/generated, unknown, or still used."""
+    if "expect-revision" not in o:
+        return _error("invalid_input", 2, "visuals-remove needs --expect-revision")
+    if (refused := _guard(root, o)) is not None:
+        return refused
+    trusted, _ = _catalog(root)
+    if not trusted:
+        return _error("catalog_untrusted", 2, "the candidate catalogue is not trusted")
+    cands = (_read(root, CANDIDATES, {}) or {}).get("candidates") or []
+    c = next((x for x in cands if x["id"] == o.get("candidate")), None)
+    if c is None:
+        return _error("unknown_candidate", 2, f"unknown candidate {o.get('candidate')!r}")
+    if c.get("source_type") != "import" or c.get("provider") != "import":
+        return _error("not_removable", 2, f"{c['id']} is a {c.get('source_type')} candidate: "
+                      "only your own imports can be removed")  # fmt: skip
+    sel = _read(root, SELECTION, {}) or {}
+    uses = []
+    chosen = [s["scene_id"] for s in sel.get("scenes") or []
+              if any(x.get("candidate_id") == c["id"] for x in s.get("shots") or [])]  # fmt: skip
+    if chosen:
+        uses.append({"kind": "shot", "scene_ids": chosen,
+                     "message": f"chosen as a shot for {', '.join(chosen)}"})  # fmt: skip
+    if any(x.get("candidate_id") == c["id"] for x in sel.get("rights_clearances") or []):
+        uses.append({"kind": "clearance", "scene_ids": [],
+                     "message": "has a rights clearance (revoke it first)"})  # fmt: skip
+    bound = (_read(root, APPLIED, None) or {}).get("asset_candidates") or {}
+    own = f"img-{c['sha256'][:16]}" if c.get("sha256") else None
+    shown = [s["id"] for s in (_read(root, "storyboard.draft.json", {}) or {}).get("scenes") or []
+             if any(c["id"] in bound.get(sh.get("asset_id"), [])
+                    or (sh.get("asset_id") == own and sh.get("asset_id") not in bound)
+                    for sh in s.get("shots") or [])]  # fmt: skip
+    if shown:
+        uses.append({"kind": "applied", "scene_ids": shown,
+                     "message": f"shown by the draft in {', '.join(shown)}"})  # fmt: skip
+    if uses:
+        return _error("candidate_in_use", 2, f"{c['id']} is still used, so it was not removed:\n"
+                      + "\n".join(f"  - {u['message']}" for u in uses),
+                      details={"candidate_id": c["id"], "uses": uses})  # fmt: skip
+    _publish(root, [x for x in cands if x["id"] != c["id"]])
+    kept = [c["local_path"]] + [
+        f"render/visuals/originals/{c['original_sha256']}.{ext}" for ext in ("png", "jpg")
+        if c.get("original_sha256")
+        and (root / f"render/visuals/originals/{c['original_sha256']}.{ext}").is_file()
+    ]  # fmt: skip
+    out = {"ok": True, "candidate_id": c["id"], "scene_id": c["scene_id"],
+           "sha256": c.get("sha256"), "revision": revision(root), "kept_files": kept}  # fmt: skip
+    print(json.dumps(out, indent=2))
+    return 0
+
+
 def main(cmd: str, root: Path, o: dict, argv: list[str]) -> int:
     mode = os.environ.get("FAKE_MODE", "ok")
     with open(root / "visuals-calls.jsonl", "a", encoding="utf-8") as fh:
@@ -1112,5 +1164,7 @@ def main(cmd: str, root: Path, o: dict, argv: list[str]) -> int:
         return _edit(root, o, mode)
     if cmd == "visuals-apply":
         return _apply(root, o, mode)
+    if cmd == "visuals-remove":
+        return _remove(root, o)
     print(f"error: unknown command {cmd}", file=sys.stderr)
     return 2

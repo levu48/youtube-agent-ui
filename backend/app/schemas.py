@@ -348,6 +348,14 @@ class VisualsImportFields(_ImportDetails):
     scene_id: str = Field(pattern=SCENE_ID)
 
 
+class VisualsRemoveRequest(_Strict):
+    """Remove an unused import (engine D-130), under the loaded revision; ``expected_sha256``
+    is the image the reviewer saw."""
+
+    expected_revision: str = Field(pattern=HEX64)
+    expected_sha256: str = Field(pattern=HEX64)
+
+
 class VisualsReimportRequest(_ImportDetails):
     """New details for an imported image: the engine imports its stored original again, for
     the same scene, which replaces the candidate (same ID, same bytes) with these details.

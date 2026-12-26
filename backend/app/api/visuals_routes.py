@@ -35,6 +35,7 @@ from app.schemas import (
     VisualsImportFields,
     VisualsPlanRequest,
     VisualsReimportRequest,
+    VisualsRemoveRequest,
 )
 from app.state import AppState, get_state
 from app.visuals_schemas import (
@@ -101,7 +102,12 @@ async def _view(s: AppState, row: ProjectRow, root, snap: dict) -> dict:
     out["narration"] = await asyncio.to_thread(V.scene_narrations, snap, root)
     out["network"] = {"enabled": s.settings.visuals_network, "search_provider": _provider(s)}
     supported, reason = await s.engine.editing_support()
-    out["editing"] = {"supported": supported, "reason": reason, **EDITING}
+    out["editing"] = {
+        "supported": supported,
+        "reason": reason,
+        "remove": supported and await s.engine.remove_support(),
+        **EDITING,
+    }
     out["active_job_id"] = active.id if active else None
     return out
 
@@ -163,6 +169,8 @@ def _network_allowed(s: AppState) -> None:
 
 _PATH_SAFE = re.compile(r"^(?:render/visuals|assets/images)/[A-Za-z0-9._-]{1,120}$")
 _JOURNAL = re.compile(r"^render/(?:llm|research|production)/manifest\.json$")
+# The content-addressed files visuals-remove keeps (engine D-130).
+_KEPT = re.compile(r"^render/visuals/(?:candidates|originals)/[0-9a-f]{64}\.(?:png|jpg)$")
 
 
 def _first_line(message: str) -> str:
@@ -237,6 +245,17 @@ def _visuals_failure(res, what: str) -> ApiError:
         )
     if code == "invalid_patch":
         return _patch_failure(jerr, first, what)
+    if code == "candidate_in_use":
+        return ApiError(
+            409,
+            "candidate_in_use",
+            "This image is still used, so it was not removed. Undo each use first.",
+            {"uses": _uses(details.get("uses"))},
+        )
+    if code == "not_removable":
+        return ApiError(409, code, first or "Only an image you imported can be removed.")
+    if code == "unknown_candidate":
+        return ApiError(404, "not_found", "No such candidate image in this project.")
     if code == "not_ready":
         errors = details.get("errors") if isinstance(details.get("errors"), list) else []
         return ApiError(
@@ -269,6 +288,24 @@ def _visuals_failure(res, what: str) -> ApiError:
     if res.exit_code == 9:
         return ApiError(409, "engine_conflict", "Another engine run is using this project.")
     return ApiError(502, res.classification.code, first or res.classification.summary)
+
+
+_USE_KINDS = ("shot", "clearance", "applied")
+
+
+def _uses(raw: object) -> list[dict]:
+    """``candidate_in_use`` ``details.uses`` (engine D-130): ``{kind, scene_ids, message}``."""
+    out = []
+    for u in raw if isinstance(raw, list) else []:
+        if not isinstance(u, dict):
+            continue
+        kind = u.get("kind")
+        out.append({
+            "kind": kind if kind in _USE_KINDS else "other",
+            "scene_ids": _ids(u.get("scene_ids"), commands.SCENE_ID_RE),
+            "message": redact(str(u.get("message") or ""))[:500],
+        })  # fmt: skip
+    return out[:20]
 
 
 def _lines(message: object) -> list[str]:
@@ -807,6 +844,57 @@ async def visuals_reimport(
     # same ID. Say so if it ever does not (a new candidate was added beside the old one).
     out["result"]["replaced"] = out["result"].get("candidate_id") == candidate_id
     return out
+
+
+@router.post("/projects/{project_id}/visuals/candidates/{candidate_id}/remove")
+async def visuals_remove(
+    project_id: str, candidate_id: str, body: VisualsRemoveRequest, s: State
+) -> dict:
+    """Remove one of the reviewer's own imports that nothing uses (``visuals-remove``, engine
+    D-130), under the loaded revision and only while the image is still the one the reviewer
+    saw. The engine decides: it refuses a search or generated image (``not_removable``) and an
+    image still chosen as a shot, cleared, or shown by the draft (``candidate_in_use``, with
+    each use). It keeps the image files."""
+    if not commands.CANDIDATE_ID_RE.fullmatch(candidate_id):
+        raise ApiError(400, "invalid_input", "Not a candidate ID.")
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    if not await s.engine.remove_support():
+        raise ApiError(
+            502,
+            "engine_unsupported",
+            "This engine has no visuals-remove (engine D-130). Update youtube-agent to the "
+            "pinned ENGINE_REF.",
+        )
+    await _precheck(s, row, root, body.expected_revision)
+    rec = V.candidate_record(await _snapshot(s, row, root, fresh=True), candidate_id)
+    if rec is None:
+        raise ApiError(404, "not_found", "No such candidate image in this project.")
+    if rec.get("sha256") != body.expected_sha256:
+        raise ApiError(
+            409,
+            "image_changed",
+            "This image changed since you opened it. Reload.",
+            {"current_sha256": rec.get("sha256")},
+        )
+    data = await _write(
+        s,
+        row,
+        root,
+        body.expected_revision,
+        "remove the image",
+        lambda: s.engine.visuals_remove(
+            root, candidate_id=candidate_id, expect_revision=body.expected_revision
+        ),
+    )
+    result = {
+        "candidate_id": data.get("candidate_id"),
+        "scene_id": data.get("scene_id"),
+        "revision": _rev(data.get("revision")),
+        "kept_files": _ids(data.get("kept_files"), _KEPT),
+    }
+    snap = await _snapshot(s, row, root, fresh=True)
+    return {"result": result, "visuals": await _view(s, row, root, snap)}
 
 
 # ---------------------------------------------------------------------- edit and apply (UI-B)
