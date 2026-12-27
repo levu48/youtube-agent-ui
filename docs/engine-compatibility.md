@@ -385,6 +385,16 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
+## Removing an import deletes its unused files (engine D-131), merged as `f0e45b0` (2026-12-27)
+
+**Pinned engine:** `ENGINE_REF` is now `f0e45b0f25b93072102524af3e1943c226447563`, the squash merge of `youtube-agent` PR #25 (D-131), reviewed by an independent reviewer (one round; its P2 and P3s fixed in `fecb859`). The merge's tree is identical to `fecb859`. The engine's full suite passed locally at the first commit `378ad06` (2090 passed, 14 deselected). At `fecb859`, the owner chose to merge on the targeted tests (34 remove tests, 257 related visuals tests) instead of a second full run. Its GitHub CI did not run (account billing).
+
+- **What changed.** After `visuals-remove` takes an import out of the catalogue, the engine deletes its image (`render/visuals/candidates/<sha256>.<ext>`) and original (`render/visuals/originals/<sha256>.<ext>`) unless something else still uses them. That is another candidate with the same bytes (for example, the same file imported for another scene), or a clearance (visual rights, in the selection, `applied.json` or the history, or the voice clearance) citing the file as evidence, matched by file identity. Altered files and symlinks are left untouched. The draft's own copy in `assets/images/` is never touched. Importing the same file again stores it again and brings back the same candidate ID.
+- **Result.** `{ok, candidate_id, scene_id, sha256, revision, deleted_files, kept_files, notes}`. `kept_files` now lists only intact files still in use; `notes` says why each file was not deleted.
+- **UI.** The remove route passes `deleted_files` and `kept_files` through (only image-store paths), and `notes` redacted and capped. The dialog says the engine deletes the image files unless something else uses them; the success message says whether they were deleted or kept. The fake engine deletes files the same way.
+- **Real-engine gate at `f0e45b0`:** integration 14 passed; E2E 21 passed, 2 skipped (the same skips as before).
+- **Real-engine check** (`test_visuals_workspace_with_real_engine`): the removed import's files are listed in `deleted_files` and are gone from disk, `kept_files` and `notes` are empty, the catalogue is still trusted, and the same ID comes back after importing the file again.
+
 ## Removing an unused import (engine D-130), merged as `204be84` (2026-12-26)
 
 **Pinned engine:** `ENGINE_REF` is now `204be84e757381f1df2aec870f12ee982160665e`, the squash merge of `youtube-agent` PR #24 (`visuals-remove`, D-130), approved by an independent reviewer after three review rounds. The engine's full suite passed locally (2086 passed, 14 deselected); its GitHub CI did not run (account billing).
