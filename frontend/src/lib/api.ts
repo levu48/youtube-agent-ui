@@ -1511,7 +1511,11 @@ export interface RemoveResult {
   candidate_id: string | null;
   scene_id: string | null;
   revision: string | null;
+  /** Engine D-131: the image files deleted, and those kept because something still uses them
+   * (`notes` says why each file was not deleted). */
+  deleted_files: string[];
   kept_files: string[];
+  notes: string[];
 }
 
 export interface ShotChoice {

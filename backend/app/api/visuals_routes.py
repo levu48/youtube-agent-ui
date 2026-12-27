@@ -185,6 +185,13 @@ def _ids(value: object, pattern: re.Pattern[str]) -> list[str]:
     return [v for v in value if isinstance(v, str) and pattern.fullmatch(v)][:50]
 
 
+def _notes(value: object) -> list[str]:
+    """The engine's one-line reasons a file was not deleted (D-131), redacted and capped."""
+    if not isinstance(value, list):
+        return []
+    return [redact(v)[:500] for v in value if isinstance(v, str) and v.strip()][:10]
+
+
 def _visuals_failure(res, what: str) -> ApiError:
     """Map a refused visuals command (``--json`` error envelope, engine D-122)."""
     jerr = _engine_json_error(res)
@@ -891,7 +898,9 @@ async def visuals_remove(
         "candidate_id": data.get("candidate_id"),
         "scene_id": data.get("scene_id"),
         "revision": _rev(data.get("revision")),
+        "deleted_files": _ids(data.get("deleted_files"), _KEPT),
         "kept_files": _ids(data.get("kept_files"), _KEPT),
+        "notes": _notes(data.get("notes")),
     }
     snap = await _snapshot(s, row, root, fresh=True)
     return {"result": result, "visuals": await _view(s, row, root, snap)}

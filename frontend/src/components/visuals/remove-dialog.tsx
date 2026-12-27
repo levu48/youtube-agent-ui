@@ -58,9 +58,18 @@ function engineUses(e: unknown): ImageUse[] | null {
   return Array.isArray(raw) ? (raw as ImageUse[]) : [];
 }
 
+/** What happened to the removed image's files, from the engine's result (D-131). */
+export function filesSentence(r: { deleted_files?: string[]; kept_files?: string[] }): string {
+  const deleted = r.deleted_files?.length ?? 0;
+  const kept = r.kept_files?.length ?? 0;
+  if (kept) return deleted ? "Some of its image files were kept: something else still uses them." : "Its image files were kept: something else still uses them.";
+  return deleted ? "Its image files were deleted." : "No image files were deleted.";
+}
+
 /** Remove one of your own imports that nothing uses (`visuals-remove`, engine D-130). The
- * engine removes it from the candidate catalogue and keeps the image files; importing the same
- * file again brings it back. It refuses an image still chosen, cleared or shown by the draft. */
+ * engine removes it from the candidate catalogue and deletes its image files unless something
+ * else still uses them (D-131); importing the same file again brings it back. It refuses an
+ * image still chosen, cleared or shown by the draft. */
 export function RemoveDialog({
   target,
   view,
@@ -95,7 +104,7 @@ export function RemoveDialog({
     mutationFn: () => api.visualsRemove(projectId, c.id, { expected_revision: target.revision, expected_sha256: target.sha256 }),
     onSuccess: (r) => {
       qc.setQueryData(qk.visuals(projectId), r.visuals);
-      toast.success(`Removed ${c.title ?? c.id} from ${c.scene_id}. Its image files are kept.`);
+      toast.success(`Removed ${c.title ?? c.id} from ${c.scene_id}. ${filesSentence(r.result)}`);
       onClose();
     },
     onError: (e) => {
@@ -113,8 +122,9 @@ export function RemoveDialog({
         <DialogHeader>
           <DialogTitle>Remove an imported image</DialogTitle>
           <DialogDescription>
-            Remove {c.title ?? c.id} from {c.scene_id}&apos;s candidates. The engine keeps the image files, so importing the same file
-            again brings it back. An image that is still chosen, cleared or shown by the draft cannot be removed.
+            Remove {c.title ?? c.id} from {c.scene_id}&apos;s candidates. The engine deletes its image files unless another image
+            or a clearance still uses them; importing the same file again brings it back. An image that is still chosen, cleared
+            or shown by the draft cannot be removed.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">

@@ -1135,15 +1135,30 @@ def _remove(root: Path, o: dict) -> int:
         return _error("candidate_in_use", 2, f"{c['id']} is still used, so it was not removed:\n"
                       + "\n".join(f"  - {u['message']}" for u in uses),
                       details={"candidate_id": c["id"], "uses": uses})  # fmt: skip
-    _publish(root, [x for x in cands if x["id"] != c["id"]])
-    # As the engine: listed only when present (the engine also checks the bytes). The fake has
-    # no stored dispositions (its state derives them from the candidates), so there is none to
-    # recompute after a removal.
-    originals = [f"render/visuals/originals/{c['original_sha256']}.{ext}"
-                 for ext in ("png", "jpg") if c.get("original_sha256")]  # fmt: skip
-    kept = [rel for rel in [c["local_path"], *originals] if (root / rel).is_file()]
+    rest = [x for x in cands if x["id"] != c["id"]]
+    _publish(root, rest)
+    # As the engine (D-131): the image and original are deleted unless another candidate has
+    # the same one (the fake has no clearance evidence files or altered blobs to protect). The
+    # fake has no stored dispositions (its state derives them from the candidates), so there
+    # is none to recompute after a removal.
+    files = [(c["local_path"], [x["id"] for x in rest if x.get("local_path") == c["local_path"]])]
+    if c.get("original_sha256"):
+        users = [x["id"] for x in rest if x.get("original_sha256") == c["original_sha256"]]
+        files += [(f"render/visuals/originals/{c['original_sha256']}.{ext}", users)
+                  for ext in ("png", "jpg")]  # fmt: skip
+    deleted, kept, notes = [], [], []
+    for rel, users in files:
+        if not (root / rel).is_file():
+            continue
+        if users:
+            kept.append(rel)
+            notes.append(f"{rel}: kept, still used by {', '.join(sorted(set(users)))}")
+        else:
+            (root / rel).unlink()
+            deleted.append(rel)
     out = {"ok": True, "candidate_id": c["id"], "scene_id": c["scene_id"],
-           "sha256": c.get("sha256"), "revision": revision(root), "kept_files": kept}  # fmt: skip
+           "sha256": c.get("sha256"), "revision": revision(root), "deleted_files": deleted,
+           "kept_files": kept, "notes": notes}  # fmt: skip
     print(json.dumps(out, indent=2))
     return 0
 

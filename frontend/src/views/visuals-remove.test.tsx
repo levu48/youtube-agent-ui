@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { filesSentence } from "@/components/visuals/remove-dialog";
 import type { VisualCandidate, VisualsView as View } from "@/lib/api";
 import { mockFetch, renderWithQuery } from "@/test/utils";
 import { VisualsView } from "@/views/visuals-view";
@@ -73,7 +74,7 @@ function view(over: Partial<View> = {}): View {
 }
 
 const REMOVED = { candidate_id: M2.id, scene_id: "scene-001", revision: REV2,
-  kept_files: [`render/visuals/candidates/${sha("3")}.png`] };
+  deleted_files: [`render/visuals/candidates/${sha("3")}.png`], kept_files: [], notes: [] };
 const url = (c: VisualCandidate) => `/projects/p1/visuals/candidates/${c.id}/remove`;
 
 function setup(reply: () => { json: unknown; status?: number } = () => ({ json: { result: REMOVED, visuals: view({ revision: REV2 }) } }),
@@ -115,13 +116,20 @@ describe("Remove… for an imported image", () => {
   it("removes an unused import, bound to the revision and the image shown", async () => {
     const { calls, user } = setup();
     const d = await open(user, M2);
-    expect(within(d).getByText(/keeps the image files/)).toBeInTheDocument();
+    expect(within(d).getByText(/deletes its image files unless/)).toBeInTheDocument();
     await user.click(within(d).getByRole("button", { name: /Remove image/ }));
     await waitFor(() => expect(calls.filter((c) => c.path === url(M2))).toHaveLength(1));
     expect(calls.find((c) => c.path === url(M2))!.body).toEqual({ expected_revision: REV, expected_sha256: M2.sha256 });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     const { toast } = await import("sonner");
-    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/Its image files are kept/));
+    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/Its image files were deleted\./));
+  });
+
+  it("says when the engine kept files something else still uses", () => {
+    const f = `render/visuals/originals/${sha("4")}.png`;
+    expect(filesSentence({ deleted_files: [], kept_files: [f] })).toBe("Its image files were kept: something else still uses them.");
+    expect(filesSentence({ deleted_files: [f], kept_files: [f] })).toMatch(/^Some of its image files were kept/);
+    expect(filesSentence({ deleted_files: [], kept_files: [] })).toBe("No image files were deleted.");
   });
 
   it("says what to undo first for a use the page can see, and records nothing", async () => {

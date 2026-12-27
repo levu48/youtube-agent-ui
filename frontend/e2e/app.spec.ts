@@ -995,7 +995,8 @@ test("visuals: plan, a search bound to the engine preview, the gallery, an impor
   await expect(imported.getByText("Needs a human rights review")).toBeVisible();
   await expect.poll(() => imported.getByRole("img").evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
 
-  // Remove: a second, unused import leaves the gallery (engine D-130); the first one stays.
+  // Remove: a second, unused import leaves the gallery and its files are deleted (engine D-130,
+  // D-131); the first one stays.
   await page.getByRole("button", { name: "Import an image for scene-001…" }).click();
   const imp2 = page.getByRole("dialog", { name: "Import an image" });
   await imp2.getByLabel(/Image file/).setInputFiles({ name: "nham-file.png", mimeType: "image/png", buffer: png(640, 360, [160, 40, 90]) });
@@ -1006,7 +1007,7 @@ test("visuals: plan, a search bound to the engine preview, the gallery, an impor
   await expect(extra).toBeVisible();
   await extra.getByRole("button", { name: /Remove…/ }).click();
   const rm = page.getByRole("dialog", { name: "Remove an imported image" });
-  await expect(rm.getByText(/keeps the image files/)).toBeVisible();
+  await expect(rm.getByText(/deletes its image files unless/)).toBeVisible();
   await settled(rm);
   await axe(page);
   await rm.getByRole("button", { name: /Remove image/ }).click();
