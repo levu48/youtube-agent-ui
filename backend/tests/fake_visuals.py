@@ -1137,24 +1137,36 @@ def _remove(root: Path, o: dict) -> int:
                       details={"candidate_id": c["id"], "uses": uses})  # fmt: skip
     rest = [x for x in cands if x["id"] != c["id"]]
     _publish(root, rest)
-    # As the engine (D-131): the image and original are deleted unless another candidate has
-    # the same one (the fake has no clearance evidence files or altered blobs to protect). The
-    # fake has no stored dispositions (its state derives them from the candidates), so there
-    # is none to recompute after a removal.
-    files = [(c["local_path"], [x["id"] for x in rest if x.get("local_path") == c["local_path"]])]
+    # As the engine (D-131, ``_release_files``): the image (only at its own content address)
+    # and the original are deleted unless another candidate has the same one; a symlink or a
+    # file whose bytes do not match its name is left untouched and reported, as the engine
+    # words it. The fake has no clearance evidence files to protect. It has no stored
+    # dispositions (its state derives them from the candidates), so there is none to
+    # recompute after a removal.
+    files: list[tuple[str, str, list[str]]] = []
+    own = [f"render/visuals/candidates/{c.get('sha256')}.{ext}" for ext in ("png", "jpg")]
+    if c.get("sha256") and c.get("local_path") in own:
+        users = [x["id"] for x in rest if x.get("local_path") == c["local_path"]]
+        files.append((c["local_path"], c["sha256"], users))
     if c.get("original_sha256"):
         users = [x["id"] for x in rest if x.get("original_sha256") == c["original_sha256"]]
-        files += [(f"render/visuals/originals/{c['original_sha256']}.{ext}", users)
-                  for ext in ("png", "jpg")]  # fmt: skip
+        files += [(f"render/visuals/originals/{c['original_sha256']}.{ext}",
+                   c["original_sha256"], users) for ext in ("png", "jpg")]  # fmt: skip
     deleted, kept, notes = [], [], []
-    for rel, users in files:
-        if not (root / rel).is_file():
+    for rel, sha, users in files:
+        path = root / rel
+        if not path.exists() and not path.is_symlink():
             continue
-        if users:
+        intact = (not path.is_symlink() and path.is_file()
+                  and hashlib.sha256(path.read_bytes()).hexdigest() == sha)  # fmt: skip
+        if not intact:
+            notes.append(f"{rel}: left untouched (not a regular file with the bytes its name "
+                         "says)")  # fmt: skip
+        elif users:
             kept.append(rel)
             notes.append(f"{rel}: kept, still used by {', '.join(sorted(set(users)))}")
         else:
-            (root / rel).unlink()
+            path.unlink()
             deleted.append(rel)
     out = {"ok": True, "candidate_id": c["id"], "scene_id": c["scene_id"],
            "sha256": c.get("sha256"), "revision": revision(root), "deleted_files": deleted,

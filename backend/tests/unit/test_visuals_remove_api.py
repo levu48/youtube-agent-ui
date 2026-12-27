@@ -171,3 +171,56 @@ def test_the_result_keeps_only_safe_paths_and_short_notes(client, planned, monke
     assert res["deleted_files"] == [f"render/visuals/candidates/{'b' * 64}.png"]
     assert res["kept_files"] == [f"render/visuals/originals/{'c' * 64}.jpg"]
     assert len(res["notes"]) == 10 and len(res["notes"][0]) == 500
+
+
+def test_an_altered_original_is_left_and_the_engine_says_why(client, planned, settings):
+    """As the engine (D-131): a file whose bytes no longer match its name is never deleted and
+    is reported only in ``notes``, which the route passes through."""
+    c = _import(client)
+    originals = _root(settings) / "render/visuals/originals"
+    original = next(originals.glob(f"{c['original_sha256']}.*"))
+    original.write_bytes(b"not the original any more")
+    r = _remove(client, c)
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    rel = original.relative_to(_root(settings)).as_posix()
+    assert res["deleted_files"] == [c["local_path"]] and res["kept_files"] == []
+    assert res["notes"] == [
+        f"{rel}: left untouched (not a regular file with the bytes its name says)"
+    ]
+    assert original.read_bytes() == b"not the original any more"
+
+
+def test_a_symlinked_image_is_never_deleted(client, planned, settings, tmp_path):
+    c = _import(client)
+    image = _root(settings) / c["local_path"]
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(image.read_bytes())
+    image.unlink()
+    image.symlink_to(outside)
+    r = _remove(client, c)
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    assert image.is_symlink() and outside.is_file()
+    assert c["local_path"] not in res["deleted_files"]
+    assert res["notes"][0].startswith(f"{c['local_path']}: left untouched")
+
+
+def test_an_engine_before_d131_reports_no_deletions(client, planned, monkeypatch):
+    """An engine without D-131 keeps every file and has no ``deleted_files``: the route says
+    so with ``null``, never an empty list the page would read as "nothing to delete"."""
+    c = _import(client)
+    eng = client.app.state.ctx.engine
+    kept = [f"render/visuals/candidates/{'b' * 64}.png", f"render/visuals/originals/{'c' * 64}.png"]
+
+    async def old_remove(root, *, candidate_id, expect_revision):
+        out = {"ok": True, "candidate_id": candidate_id, "scene_id": "scene-002",
+               "sha256": "d" * 64, "revision": "a" * 64, "kept_files": kept}  # fmt: skip
+        return EngineResult(argv=["ytagent"], exit_code=0, stdout=json.dumps(out), stderr="",
+                            elapsed=0.1)  # fmt: skip
+
+    monkeypatch.setattr(eng, "visuals_remove", old_remove)
+    r = _remove(client, c)
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    assert res["deleted_files"] is None and res["kept_files"] == kept and res["notes"] == []

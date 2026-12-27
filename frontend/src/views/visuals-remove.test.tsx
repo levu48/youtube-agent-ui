@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { filesSentence } from "@/components/visuals/remove-dialog";
+import { filesOutcome } from "@/components/visuals/remove-dialog";
 import type { VisualCandidate, VisualsView as View } from "@/lib/api";
 import { mockFetch, renderWithQuery } from "@/test/utils";
 import { VisualsView } from "@/views/visuals-view";
@@ -125,11 +125,36 @@ describe("Remove… for an imported image", () => {
     expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/Its image files were deleted\./));
   });
 
-  it("says when the engine kept files something else still uses", () => {
-    const f = `render/visuals/originals/${sha("4")}.png`;
-    expect(filesSentence({ deleted_files: [], kept_files: [f] })).toBe("Its image files were kept: something else still uses them.");
-    expect(filesSentence({ deleted_files: [f], kept_files: [f] })).toMatch(/^Some of its image files were kept/);
-    expect(filesSentence({ deleted_files: [], kept_files: [] })).toBe("No image files were deleted.");
+  it("says what the engine did with the files, its own notes included, for every result", () => {
+    const img = `render/visuals/candidates/${sha("3")}.png`;
+    const orig = `render/visuals/originals/${sha("4")}.png`;
+    const untouched = `${orig}: left untouched (not a regular file with the bytes its name says)`;
+    const used = `${orig}: kept, still used by scene-002-imp-0123456789`;
+    expect(filesOutcome({ deleted_files: [img, orig], notes: [] })).toEqual({ sentence: "Its image files were deleted.", notes: [] });
+    // Deleted, but the original was altered: never "were deleted", and the engine's reason is kept.
+    expect(filesOutcome({ deleted_files: [img], notes: [untouched] })).toEqual({
+      sentence: "Some of its image files were deleted; the engine says why the others were not:", notes: [untouched] });
+    // Nothing deleted, one file still used and one left untouched: each reason as the engine gave it.
+    expect(filesOutcome({ deleted_files: [], notes: [used, untouched] })).toEqual({
+      sentence: "Its image files were not deleted. The engine says why:", notes: [used, untouched] });
+    expect(filesOutcome({ deleted_files: [], notes: [] }).sentence).toBe("It had no image files left to delete.");
+    // An engine before D-131 reports no deletions at all: it keeps every file, for no other reason.
+    expect(filesOutcome({ deleted_files: null, notes: [] })).toEqual({ sentence: "This engine version keeps the image files.", notes: [] });
+  });
+
+  it("shows the engine's notes under the success message", async () => {
+    const note = `render/visuals/originals/${sha("4")}.png: left untouched (not a regular file with the bytes its name says)`;
+    const result = { ...REMOVED, deleted_files: [`render/visuals/candidates/${sha("3")}.png`], notes: [note] };
+    const { user } = setup(() => ({ json: { result, visuals: view({ revision: REV2 }) } }));
+    const d = await open(user, M2);
+    const { toast } = await import("sonner");
+    vi.mocked(toast.success).mockClear();
+    await user.click(within(d).getByRole("button", { name: /Remove image/ }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+    const [message, opts] = vi.mocked(toast.success).mock.calls[0];
+    expect(message).toMatch(/Some of its image files were deleted; the engine says why the others were not:$/);
+    const { container } = renderWithQuery(<>{(opts as { description: React.ReactNode }).description}</>);
+    expect(within(container).getByRole("listitem")).toHaveTextContent(note);
   });
 
   it("says what to undo first for a use the page can see, and records nothing", async () => {

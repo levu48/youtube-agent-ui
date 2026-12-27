@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { clearanceFor } from "@/components/visuals/candidate-gallery";
-import { ApiError, api, type ImageUse, type VisualCandidate, type VisualsView } from "@/lib/api";
+import { ApiError, api, type ImageUse, type RemoveResult, type VisualCandidate, type VisualsView } from "@/lib/api";
 import { qk } from "@/lib/queries";
 
 /** What the dialog was opened on: a later change to the image or the visuals locks it. */
@@ -58,12 +58,16 @@ function engineUses(e: unknown): ImageUse[] | null {
   return Array.isArray(raw) ? (raw as ImageUse[]) : [];
 }
 
-/** What happened to the removed image's files, from the engine's result (D-131). */
-export function filesSentence(r: { deleted_files?: string[]; kept_files?: string[] }): string {
-  const deleted = r.deleted_files?.length ?? 0;
-  const kept = r.kept_files?.length ?? 0;
-  if (kept) return deleted ? "Some of its image files were kept: something else still uses them." : "Its image files were kept: something else still uses them.";
-  return deleted ? "Its image files were deleted." : "No image files were deleted.";
+/** What the engine did with the removed image's files, from its result (D-131). The
+ * engine's own notes say why each file was not deleted (still used, cited as evidence,
+ * altered, or a failed delete); they are shown as given, never summarised into a reason.
+ * `deleted_files: null` is an engine before D-131, which keeps every file. */
+export function filesOutcome(r: Pick<RemoveResult, "deleted_files" | "notes">): { sentence: string; notes: string[] } {
+  if (r.deleted_files === null) return { sentence: "This engine version keeps the image files.", notes: [] };
+  const deleted = r.deleted_files.length;
+  const notes = r.notes ?? [];
+  if (!notes.length) return { sentence: deleted ? "Its image files were deleted." : "It had no image files left to delete.", notes };
+  return { sentence: deleted ? "Some of its image files were deleted; the engine says why the others were not:" : "Its image files were not deleted. The engine says why:", notes };
 }
 
 /** Remove one of your own imports that nothing uses (`visuals-remove`, engine D-130). The
@@ -104,7 +108,10 @@ export function RemoveDialog({
     mutationFn: () => api.visualsRemove(projectId, c.id, { expected_revision: target.revision, expected_sha256: target.sha256 }),
     onSuccess: (r) => {
       qc.setQueryData(qk.visuals(projectId), r.visuals);
-      toast.success(`Removed ${c.title ?? c.id} from ${c.scene_id}. ${filesSentence(r.result)}`);
+      const files = filesOutcome(r.result);
+      const message = `Removed ${c.title ?? c.id} from ${c.scene_id}. ${files.sentence}`;
+      if (!files.notes.length) toast.success(message);
+      else toast.success(message, { description: <ul className="list-disc pl-4 break-all">{files.notes.map((n, i) => <li key={i}>{n}</li>)}</ul> });
       onClose();
     },
     onError: (e) => {
@@ -123,7 +130,7 @@ export function RemoveDialog({
           <DialogTitle>Remove an imported image</DialogTitle>
           <DialogDescription>
             Remove {c.title ?? c.id} from {c.scene_id}&apos;s candidates. The engine deletes its image files unless another image
-            or a clearance still uses them; importing the same file again brings it back. An image that is still chosen, cleared
+            or a clearance still uses them, and says afterwards what it did; importing the same file again brings it back. An image that is still chosen, cleared
             or shown by the draft cannot be removed.
           </DialogDescription>
         </DialogHeader>
