@@ -933,8 +933,10 @@ def test_visuals_workspace_with_real_engine(settings):
         assert r.status_code == 200, r.text
         r = remove(imp)
         assert r.status_code == 200, r.text
-        kept = r.json()["result"]["kept_files"]
-        assert kept and all((root / f).is_file() for f in kept)
+        # Engine D-131: nothing else uses its files, so they are deleted.
+        res = r.json()["result"]
+        assert res["deleted_files"] and res["kept_files"] == [] and res["notes"] == []
+        assert not any((root / f).exists() for f in res["deleted_files"])
         gone = r.json()["visuals"]["candidates"].get("scene-005") or []
         assert imp["id"] not in [x["id"] for x in gone]
         assert r.json()["visuals"]["catalog_trusted"] is True

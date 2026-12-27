@@ -185,6 +185,13 @@ def _ids(value: object, pattern: re.Pattern[str]) -> list[str]:
     return [v for v in value if isinstance(v, str) and pattern.fullmatch(v)][:50]
 
 
+def _notes(value: object) -> list[str]:
+    """The engine's one-line reasons a file was not deleted (D-131), redacted and capped."""
+    if not isinstance(value, list):
+        return []
+    return [redact(v)[:500] for v in value if isinstance(v, str) and v.strip()][:10]
+
+
 def _visuals_failure(res, what: str) -> ApiError:
     """Map a refused visuals command (``--json`` error envelope, engine D-122)."""
     jerr = _engine_json_error(res)
@@ -854,7 +861,8 @@ async def visuals_remove(
     D-130), under the loaded revision and only while the image is still the one the reviewer
     saw. The engine decides: it refuses a search or generated image (``not_removable``) and an
     image still chosen as a shot, cleared, or shown by the draft (``candidate_in_use``, with
-    each use). It keeps the image files."""
+    each use). Then it deletes the image files unless something else still uses them (D-131);
+    ``deleted_files``, ``kept_files`` and ``notes`` say what it did with each."""
     if not commands.CANDIDATE_ID_RE.fullmatch(candidate_id):
         raise ApiError(400, "invalid_input", "Not a candidate ID.")
     row = s.projects.require(project_id)
@@ -891,7 +899,12 @@ async def visuals_remove(
         "candidate_id": data.get("candidate_id"),
         "scene_id": data.get("scene_id"),
         "revision": _rev(data.get("revision")),
+        # None: an engine before D-131, which keeps every file and says nothing about it.
+        "deleted_files": (
+            _ids(deleted, _KEPT) if isinstance(deleted := data.get("deleted_files"), list) else None
+        ),
         "kept_files": _ids(data.get("kept_files"), _KEPT),
+        "notes": _notes(data.get("notes")),
     }
     snap = await _snapshot(s, row, root, fresh=True)
     return {"result": result, "visuals": await _view(s, row, root, snap)}
