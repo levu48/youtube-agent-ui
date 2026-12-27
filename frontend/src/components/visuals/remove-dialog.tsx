@@ -62,11 +62,15 @@ function engineUses(e: unknown): ImageUse[] | null {
  * engine's own notes say why each file was not deleted (still used, cited as evidence,
  * altered, or a failed delete); they are shown as given, never summarised into a reason.
  * `deleted_files: null` is an engine before D-131, which keeps every file. */
-export function filesOutcome(r: Pick<RemoveResult, "deleted_files" | "notes">): { sentence: string; notes: string[] } {
+export function filesOutcome(r: Pick<RemoveResult, "deleted_files" | "kept_files" | "notes">): { sentence: string; notes: string[] } {
   if (r.deleted_files === null) return { sentence: "This engine version keeps the image files.", notes: [] };
   const deleted = r.deleted_files.length;
   const notes = r.notes ?? [];
-  if (!notes.length) return { sentence: deleted ? "Its image files were deleted." : "It had no image files left to delete.", notes };
+  // Not all deleted: a note for a file left behind, or a kept file even without its note.
+  if (!notes.length && !r.kept_files?.length) {
+    return { sentence: deleted ? "Its image files were deleted." : "It had no image files left to delete.", notes };
+  }
+  if (!notes.length) return { sentence: deleted ? "Some of its image files were deleted; the engine kept the others." : "The engine kept its image files.", notes };
   return { sentence: deleted ? "Some of its image files were deleted; the engine says why the others were not:" : "Its image files were not deleted. The engine says why:", notes };
 }
 
@@ -111,7 +115,11 @@ export function RemoveDialog({
       const files = filesOutcome(r.result);
       const message = `Removed ${c.title ?? c.id} from ${c.scene_id}. ${files.sentence}`;
       if (!files.notes.length) toast.success(message);
-      else toast.success(message, { description: <ul className="list-disc pl-4 break-all">{files.notes.map((n, i) => <li key={i}>{n}</li>)}</ul> });
+      // Shown nowhere else, so long enough to read (as other engine notes, e.g. the voice clearance).
+      else toast.success(message, {
+        duration: 20_000,
+        description: <ul className="list-disc pl-4 break-all">{files.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>,
+      });
       onClose();
     },
     onError: (e) => {
@@ -129,9 +137,9 @@ export function RemoveDialog({
         <DialogHeader>
           <DialogTitle>Remove an imported image</DialogTitle>
           <DialogDescription>
-            Remove {c.title ?? c.id} from {c.scene_id}&apos;s candidates. The engine deletes its image files unless another image
-            or a clearance still uses them, and says afterwards what it did; importing the same file again brings it back. An image that is still chosen, cleared
-            or shown by the draft cannot be removed.
+            Remove {c.title ?? c.id} from {c.scene_id}&apos;s candidates. From engine D-131 on, the engine deletes its image files unless
+            another image or a clearance still uses them; either way it says afterwards what it did with them. Importing the same
+            file again brings it back. An image that is still chosen, cleared or shown by the draft cannot be removed.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">
