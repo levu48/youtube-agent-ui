@@ -23,6 +23,9 @@ const FP = "f".repeat(64);
 const ACK =
   "I reviewed the source and licence of this exact image and take responsibility for this rights decision. The tool did not verify it and it is not legal advice.";
 
+const WAIVER =
+  "I confirm the rights to use this exact image although its licence details or documentary evidence are incomplete, and take personal responsibility for this decision.";
+
 function cand(over: Partial<VisualCandidate> = {}): VisualCandidate {
   return {
     id: "scene-001-cm-0123456789", scene_id: "scene-001", source_type: "commons", provider: "wikimedia-search", kind: "archival",
@@ -157,7 +160,7 @@ describe("rights clearance", () => {
     expect(shown).toHaveAttribute("src", `/api/v1/projects/p1/visuals/candidates/scene-001-imp-abcdefabcd/image?sha256=${SHA2}`);
     fireEvent.load(shown); // the reviewer has seen these exact bytes
     expect(within(dialog).getByText(ACK)).toBeInTheDocument();
-    expect(within(dialog).getByText(/missing: licence name, creator, source URL/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/missing: licence name, licence URL, creator, source URL, credit line/)).toBeInTheDocument();
     const box = within(dialog).getByRole("checkbox", { name: /I make this statement/ });
     expect(box).not.toBeChecked(); // no prefill
     expect(within(dialog).getByLabelText(/^Reviewer/)).toHaveValue("");
@@ -182,6 +185,71 @@ describe("rights clearance", () => {
         justification: "The project team drew this card itself for this video.", evidence: "permissions/card.txt", acknowledgement: ACK,
       }],
     });
+  });
+
+  it("waives incomplete evidence with a reason and the engine's stronger statement (D-132)", async () => {
+    const withWaiver = view({ editing: { ...view().editing, waiver_acknowledgement: WAIVER } });
+    const { calls, user } = setup({ "POST /projects/p1/visuals/edit": () => ({ json: { result: EDITED, visuals: withWaiver } }) }, withWaiver);
+    const c1 = await card("scene-001");
+    await user.click(within(c1).getByRole("button", { name: /Clear rights…: Card import/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Record a rights clearance" });
+    fireEvent.load(within(dialog).getByRole("img", { name: /Card import: the image being cleared/ }));
+    expect(within(dialog).getByText(/or waive the evidence below with a reason/)).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/^Reviewer/), "Lan Nguyen");
+    await user.selectOptions(within(dialog).getByLabelText(/^Basis/), "own_work");
+    await user.type(within(dialog).getByLabelText(/^Justification/), "The project team drew this card itself for this video.");
+    const statement = within(dialog).getByRole("checkbox", { name: /I make this statement/ });
+    await user.click(statement);
+    await user.click(within(dialog).getByRole("checkbox", { name: /Waive the evidence/ }));
+    expect(statement).not.toBeChecked(); // the statement changed with it
+    expect(within(dialog).getByText(WAIVER)).toBeInTheDocument();
+    expect(within(dialog).queryByText(ACK)).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Evidence \(optional with a waiver\)/)).toHaveValue("");
+    const submit = within(dialog).getByRole("button", { name: /Record clearance/ });
+    expect(within(dialog).getByText(/Say why the evidence is incomplete/)).toBeInTheDocument();
+    const reason = "We drew it ourselves, so no licence record or document exists for it.";
+    await user.type(within(dialog).getByLabelText(/^Why the evidence is incomplete/), reason);
+    await user.click(statement);
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+    await waitFor(() => expect(posts(calls, "/projects/p1/visuals/edit")).toHaveLength(1));
+    expect(posts(calls, "/projects/p1/visuals/edit")[0].body).toEqual({
+      expected_revision: REV,
+      operations: [{
+        op: "clearance.set", candidate_id: "scene-001-imp-abcdefabcd", expected_candidate_sha256: SHA2,
+        expected_rights_fingerprint: FP, reviewer: "Lan Nguyen", basis: "own_work",
+        justification: "The project team drew this card itself for this video.", evidence_waiver: reason, acknowledgement: WAIVER,
+      }],
+    });
+  });
+
+  it("explains why a CC BY image without its credit cannot waive, and offers nothing to an engine before D-132", async () => {
+    const ccby = { ...MANUAL, rights: { ...MANUAL.rights, license_name: "CC BY 4.0", creator: "Jane Doe" } };
+    const { user } = setup({}, view({ candidates: { "scene-001": [cand(), ccby] }, editing: { ...view().editing, waiver_acknowledgement: WAIVER } }));
+    const c1 = await card("scene-001");
+    await user.click(within(c1).getByRole("button", { name: /Clear rights…: Card import/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Record a rights clearance" });
+    const waive = within(dialog).getByRole("checkbox", { name: /Waive the evidence/ });
+    expect(waive).toBeDisabled();
+    expect(waive).toHaveAccessibleDescription(/requires an attribution for its credit, which a waiver cannot replace: import the same file again/);
+  });
+
+  it("offers no waiver with an engine before D-132", async () => {
+    const { user } = setup();
+    const c1 = await card("scene-001");
+    await user.click(within(c1).getByRole("button", { name: /Clear rights…: Card import/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Record a rights clearance" });
+    expect(within(dialog).queryByRole("checkbox", { name: /Waive the evidence/ })).not.toBeInTheDocument();
+  });
+
+  it("labels a clearance that waived the evidence, with its reason", async () => {
+    const waived = { candidate_id: MANUAL.id, decision: "cleared", reviewer: "Lan Nguyen", basis: "own_work",
+      justification: "We drew it.", evidence: "", evidence_waiver: "No licence record survives for this card.",
+      candidate_sha256: SHA2, rights_fingerprint: FP };
+    setup({}, view({ selection: { ...view().selection!, rights_clearances: [waived] } }));
+    const c1 = await card("scene-001");
+    expect(within(c1).getByText("Rights attested without complete evidence (waived)")).toBeInTheDocument();
+    expect(within(c1).getByText(/Evidence waived: No licence record survives for this card\. The rights count as verified on the reviewer's word alone/)).toBeInTheDocument();
   });
 
   it("locks the dialog when the image changes while it is open", async () => {

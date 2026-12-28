@@ -1031,6 +1031,17 @@ test("visuals: plan, a search bound to the engine preview, the gallery, an impor
   await expect(bulk.getByRole("button", { name: "Review and record…" })).toBeEnabled();
   await settled(bulk);
   await axe(page);
+  // D-132: waiving the evidence (its licence URL is missing) swaps in the engine's stronger
+  // statement, to be confirmed again, and asks for a reason instead of evidence.
+  await bulk.getByRole("radio", { name: /Waive the evidence/ }).check();
+  await expect(bulk.getByRole("checkbox", { name: /I make this statement/ })).not.toBeChecked();
+  await expect(bulk.getByText(/although its licence details or documentary evidence are incomplete/)).toBeVisible();
+  await expect(bulk.getByLabel(/^Evidence/)).toHaveCount(0);
+  await expect(bulkBox).toBeChecked();
+  await bulk.getByLabel(/^Why the evidence is incomplete/).fill("Giấy phép gốc đã thất lạc, nhưng chính tôi đã chụp ảnh này.");
+  await bulk.getByRole("checkbox", { name: /I make this statement/ }).check();
+  await expect(bulk.getByRole("button", { name: "Review and record…" })).toBeEnabled();
+  await axe(page);
   await bulk.getByRole("button", { name: "Cancel" }).click();
   await expect(bulk).toBeHidden();
 

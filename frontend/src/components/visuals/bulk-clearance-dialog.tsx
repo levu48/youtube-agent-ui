@@ -12,7 +12,10 @@ import { clearable, clearanceFor } from "@/components/visuals/candidate-gallery"
 import { VisualsError } from "@/components/visuals/visuals-error";
 import { useVisualsEdit } from "@/hooks/use-visuals-edit";
 import { candidateImageUrl, type VisualCandidate, type VisualsOperation, type VisualsView } from "@/lib/api";
+import { justificationOk, missingEvidence, waiverRefusal } from "@/lib/clearance";
 import { CLEARANCE_BASIS } from "@/lib/status";
+
+export { justificationOk };
 
 /** The engine's limit on operations in one visuals-edit publication (MAX_OPERATIONS). */
 export const MAX_OPERATIONS = 200;
@@ -30,13 +33,8 @@ export interface BulkTarget {
   used: boolean;
 }
 
-export type EvidenceMode = "" | "source_page" | "one";
-
-/** The engine's justification rule (visuals/rights.py): at least 40 characters and ~6 words. */
-export function justificationOk(s: string): boolean {
-  const t = s.split(/\s+/).filter(Boolean).join(" ");
-  return t.length >= 40 && t.split(" ").filter((w) => /\p{L}/u.test(w)).length >= 6;
-}
+/** "waived": no evidence, under a reasoned waiver (engine D-132). */
+export type EvidenceMode = "" | "source_page" | "one" | "waived";
 
 const isHttps = (u: string | null | undefined) => {
   try {
@@ -80,22 +78,13 @@ export function targetBlock(t: BulkTarget, basis: string, mode: EvidenceMode, sh
   if (basis && (basis === GENERATED_BASIS) !== generated)
     return generated ? "a generated image needs the basis “Generator terms reviewed”" : "this basis is for generated images only";
   if (mode === "source_page" && !isHttps(t.candidate.source_page_url)) return "no source page is recorded to use as its evidence";
+  if (mode === "waived") return waiverRefusal(t.candidate);
   return null;
-}
-
-/** Evidence fields the engine needs before a human attestation counts as verified rights. */
-function missingEvidence(c: VisualCandidate): string[] {
-  if (c.source_type === "generated") return [];
-  const out = [];
-  if (!c.rights?.license_name) out.push("licence name");
-  if (!c.rights?.creator) out.push("creator");
-  if (!c.source_page_url) out.push("source URL");
-  return out;
 }
 
 export function bulkClearanceOperations(
   targets: BulkTarget[],
-  f: { reviewer: string; basis: string; justification: string; mode: EvidenceMode; evidence: string },
+  f: { reviewer: string; basis: string; justification: string; mode: EvidenceMode; evidence: string; waiver?: string },
   acknowledgement: string,
 ): VisualsOperation[] {
   return targets.map((t) => ({
@@ -106,7 +95,10 @@ export function bulkClearanceOperations(
     reviewer: f.reviewer.trim(),
     basis: f.basis,
     justification: f.justification.trim(),
-    evidence: (f.mode === "source_page" ? t.candidate.source_page_url ?? "" : f.evidence).trim(),
+    // Under a waiver no evidence is sent (the engine's default is empty; it refuses a null).
+    ...(f.mode === "waived"
+      ? { evidence_waiver: (f.waiver ?? "").trim() }
+      : { evidence: (f.mode === "source_page" ? t.candidate.source_page_url ?? "" : f.evidence).trim() }),
     acknowledgement,
   }));
 }
@@ -131,17 +123,20 @@ export function BulkClearanceDialog({
   const id = useId();
   const [opened] = useState(() => ({ revision: view.revision, ...bulkTargets(view) }));
   const edit = useVisualsEdit(projectId, opened.revision);
-  const ack = view.editing.acknowledgement ?? "";
+  const plainAck = view.editing.acknowledgement ?? "";
+  const waiverAck = view.editing.waiver_acknowledgement ?? "";
   const bases = view.editing.bases ?? [];
   const [shown, setShown] = useState<Record<string, "loaded" | "failed">>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [f, setF] = useState({ reviewer: "", basis: "", justification: "", mode: "" as EvidenceMode, evidence: "" });
+  const [f, setF] = useState({ reviewer: "", basis: "", justification: "", mode: "" as EvidenceMode, evidence: "", waiver: "" });
   const [agreed, setAgreed] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   const blocks = new Map(opened.targets.map((t) => [t.candidate.id, targetBlock(t, f.basis, f.mode, shown[t.candidate.id])]));
   const selectable = opened.targets.filter((t) => !blocks.get(t.candidate.id));
   const chosen = selectable.filter((t) => selected.has(t.candidate.id));
+  const waived = f.mode === "waived";
+  const ack = waived ? waiverAck : plainAck;
   const operations = bulkClearanceOperations(chosen, f, ack);
   const changed = view.revision !== opened.revision ? "The visuals changed since the dialog opened (the CLI, a job or another tab). Close it and open it again." : null;
   // Everything still needed before recording, all at once (not one at a time).
@@ -153,12 +148,18 @@ export function BulkClearanceDialog({
     !justificationOk(f.justification) && "explain the decision in the justification (at least 40 characters and about six words)",
     !f.mode && "choose the evidence",
     f.mode === "one" && !f.evidence.trim() && "name the evidence: a document in the project or an https link",
+    waived && !justificationOk(f.waiver) && "say why the evidence is incomplete (at least 40 characters and about six words)",
     !agreed && "tick “I make this statement”",
   ].filter((x): x is string => Boolean(x));
   const problem = needed.length ? `Still needed: ${needed.join("; ")}.` : null;
   const reason = block ?? changed ?? problem;
   const missingCount = chosen.filter((t) => missingEvidence(t.candidate).length).length;
 
+  // The statement changes with the evidence choice, so it must be confirmed again.
+  const setMode = (mode: EvidenceMode) => {
+    setF({ ...f, mode });
+    setAgreed(false);
+  };
   const toggle = (cid: string, on: boolean) =>
     setSelected((s) => {
       const n = new Set(s);
@@ -286,27 +287,50 @@ export function BulkClearanceDialog({
               Evidence<span className="text-danger"> *</span>
             </legend>
             <label className="flex items-start gap-2 text-sm">
-              <input type="radio" name={`${id}-mode`} className="mt-1" checked={f.mode === "source_page"} onChange={() => setF({ ...f, mode: "source_page" })} />
+              <input type="radio" name={`${id}-mode`} className="mt-1" checked={f.mode === "source_page"} onChange={() => setMode("source_page")} />
               <span>Each image&apos;s own source page (its recorded source URL, never fetched)</span>
             </label>
             <label className="flex items-start gap-2 text-sm">
-              <input type="radio" name={`${id}-mode`} className="mt-1" checked={f.mode === "one"} onChange={() => setF({ ...f, mode: "one" })} />
+              <input type="radio" name={`${id}-mode`} className="mt-1" checked={f.mode === "one"} onChange={() => setMode("one")} />
               <span>One document or link for all of them</span>
             </label>
+            {waiverAck ? (
+              <label className="flex items-start gap-2 text-sm">
+                <input type="radio" name={`${id}-mode`} className="mt-1" checked={waived} onChange={() => setMode("waived")} />
+                <span>
+                  Waive the evidence: I confirm the rights without complete licence details or a document. Only for images with
+                  something missing; never for AI-generated images, or where a CC BY licence still lacks its credit.
+                </span>
+              </label>
+            ) : null}
           </fieldset>
           {f.mode === "one" ? (
             <LineField label="Evidence" value={f.evidence} onChange={(v) => setF({ ...f, evidence: v })} required max={2000}
               placeholder="permissions/letter.pdf or https://…"
               hint="A document inside the project, or an https link (never fetched). A document's bytes are bound: if it changes, the clearances stop counting." />
           ) : null}
-          {missingCount ? (
+          {waived ? (
+            <TextField label="Why the evidence is incomplete" value={f.waiver} onChange={(v) => setF({ ...f, waiver: v })} required
+              hint="The same reason is recorded for each image and shown in the reports (at least 40 characters and about six words)." />
+          ) : null}
+          {waived && chosen.length ? (
             <p className="rounded border border-amber-200 bg-amber-50 p-2 text-sm text-warning">
-              {missingCount} selected image{missingCount === 1 ? " is" : "s are"} missing a licence name, creator or source URL. This does not
-              stop you recording, but the engine counts a clearance as verified rights only with complete evidence.
+              The engine will count the rights of {chosen.length === 1 ? "this image" : `these ${chosen.length} images`} as verified on your
+              word alone, and say so in every report and in the release check (&ldquo;without complete evidence&rdquo;). The tool does not
+              verify it.
+            </p>
+          ) : missingCount ? (
+            <p className="rounded border border-amber-200 bg-amber-50 p-2 text-sm text-warning">
+              {missingCount} selected image{missingCount === 1 ? " is" : "s are"} missing licence details (a licence name, licence URL,
+              creator, source URL or credit line). This does not stop you recording, but the engine counts a clearance as verified
+              rights only with complete evidence
+              {waiverAck ? ", unless you waive the evidence with a reason (the last evidence choice)" : ""}.
             </p>
           ) : null}
           <div className="space-y-2 rounded-lg border p-3">
-            <p className="text-sm font-medium">Statement (the engine&apos;s exact words), made for each selected image</p>
+            <p className="text-sm font-medium">
+              Statement (the engine&apos;s exact words{waived ? ", for a clearance that waives the evidence" : ""}), made for each selected image
+            </p>
             <blockquote className="border-l-4 pl-3 text-sm">{ack}</blockquote>
             <div className="flex items-start gap-2">
               <input id={`${id}-ack`} type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} className="mt-1 size-4" />
@@ -320,7 +344,11 @@ export function BulkClearanceDialog({
               <p className="font-medium">
                 Record a rights clearance for {chosen.length} image{chosen.length === 1 ? "" : "s"}?
               </p>
-              <p>This is your own attestation for each image. The engine checks the form of the evidence, not its truth.</p>
+              <p>
+                {waived
+                  ? "This is your own attestation for each image, without complete evidence: the engine records your reason and labels the rights as attested without complete evidence."
+                  : "This is your own attestation for each image. The engine checks the form of the evidence, not its truth."}
+              </p>
             </div>
           ) : null}
           <VisualsError error={edit.error} onReload={() => void edit.reload()} />

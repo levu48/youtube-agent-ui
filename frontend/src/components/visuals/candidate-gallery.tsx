@@ -151,6 +151,9 @@ function Details({ c, view }: { c: VisualCandidate; view: VisualsView }) {
             Recorded{cleared.reviewer ? ` by ${cleared.reviewer}` : ""}
             {cleared.basis ? ` (${CLEARANCE_BASIS[cleared.basis] ?? humanize(cleared.basis)})` : ""}.
             {cleared.justification ? ` ${cleared.justification}` : ""}
+            {cleared.evidence_waiver
+              ? ` Evidence waived: ${cleared.evidence_waiver} The rights count as verified on the reviewer's word alone, without complete evidence; the tool did not verify them.`
+              : ""}
             {local
               ? ` Evidence ${evidence}: ${view.evidence_inputs[evidence!] ? "found" : "missing or refused"}.${cleared.evidence_sha256 ? " Its bytes are bound: if the document changes, the clearance no longer counts." : " Written by hand: the engine checks only that the document exists."}`
               : evidence
@@ -218,6 +221,11 @@ export function CandidateGallery({
               </div>
               <p className="line-clamp-2 text-sm font-medium break-words">{c.title ?? c.id}</p>
               <StatusBadge presentation={rightsPresentation(c.rights?.status)} prefix="Rights evidence" className="self-start" />
+              {clearanceFor(view, c.id)?.evidence_waiver ? (
+                <span className="self-start rounded border border-amber-300 bg-amber-50 px-1.5 text-xs font-medium text-warning">
+                  Rights attested without complete evidence (waived)
+                </span>
+              ) : null}
               <Labels c={c} />
               <Details c={c} view={view} />
               <div className="mt-auto flex flex-wrap gap-1">

@@ -1492,6 +1492,8 @@ export interface VisualsEditing {
   reason: string | null;
   /** The engine's exact clearance acknowledgement, shown verbatim. */
   acknowledgement?: string;
+  /** Engine D-132: the stronger text a clearance that waives incomplete evidence carries. */
+  waiver_acknowledgement?: string;
   bases?: string[];
   motions?: string[];
   fits?: string[];
@@ -1534,6 +1536,8 @@ export interface RightsClearance {
   basis?: string;
   justification?: string;
   evidence?: string;
+  /** Engine D-132: the reviewer's reason for clearing without complete evidence. */
+  evidence_waiver?: string;
   candidate_sha256?: string;
   rights_fingerprint?: string;
   evidence_sha256?: string | null;
@@ -1571,7 +1575,9 @@ export type VisualsOperation =
       reviewer: string;
       basis: string;
       justification: string;
-      evidence: string;
+      /** Omitted (never empty) only under an evidence waiver. */
+      evidence?: string;
+      evidence_waiver?: string;
       acknowledgement: string;
     }
   | { op: "clearance.revoke"; candidate_id: string; reviewer: string; reason: string }

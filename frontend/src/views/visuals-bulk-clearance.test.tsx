@@ -19,6 +19,7 @@ const REV = "a".repeat(64);
 const REV2 = "b".repeat(64);
 const FP = "f".repeat(64);
 const ACK = "I reviewed the source and licence of this exact image and take responsibility for this rights decision.";
+const WAIVER = "I confirm the rights to use this exact image although its licence details or documentary evidence are incomplete.";
 const sha = (ch: string) => ch.repeat(64);
 
 function cand(id: string, scene: string, over: Partial<VisualCandidate> = {}): VisualCandidate {
@@ -126,7 +127,7 @@ describe("Clear image rights", () => {
     await user.type(within(d).getByLabelText(/^Justification/), JUSTIFY);
     await user.click(within(d).getByRole("radio", { name: /One document or link for all/ }));
     await user.type(within(d).getByLabelText(/^Evidence/), "permissions/licences.pdf");
-    expect(within(d).getByText(/1 selected image is missing a licence name, creator or source URL/)).toBeInTheDocument();
+    expect(within(d).getByText(/2 selected images are missing licence details/)).toBeInTheDocument();
     const next = within(d).getByRole("button", { name: "Review and record…" });
     expect(next).toBeDisabled(); // the statement
     await user.click(within(d).getByRole("checkbox", { name: /I make this statement/ }));
@@ -157,13 +158,13 @@ describe("Clear image rights", () => {
     await user.type(within(d).getByLabelText(/^Justification/), "Too short.");
     await user.click(within(d).getByRole("radio", { name: /One document or link for all/ }));
     await user.type(within(d).getByLabelText(/^Evidence/), "permissions/licences.pdf");
-    expect(within(d).getByText(/1 selected image is missing a licence name, creator or source URL. This does not stop you recording/)).toBeInTheDocument();
+    expect(within(d).getByText(/2 selected images are missing licence details .*This does not stop you recording/)).toBeInTheDocument();
     expect(next).toBeDisabled();
     expect(next).toHaveAccessibleDescription(/Still needed: explain the decision in the justification .*; tick “I make this statement”\./);
     await user.type(within(d).getByLabelText(/^Justification/), " Each Commons page states the licence and the credit.");
     await user.click(within(d).getByRole("checkbox", { name: /I make this statement/ }));
     expect(next).toBeEnabled(); // the warning remains, and does not block
-    expect(within(d).getByText(/missing a licence name, creator or source URL/)).toBeInTheDocument();
+    expect(within(d).getByText(/missing licence details/)).toBeInTheDocument();
   });
 
   it("uses each image's own source page as its evidence, and refuses an image without one", async () => {
@@ -198,6 +199,57 @@ describe("Clear image rights", () => {
     expect(await within(d).findByRole("alert")).toHaveTextContent("The visuals changed since the dialog opened");
     expect(within(d).getByRole("button", { name: "Review and record…" })).toBeDisabled();
     expect(edits(calls)).toHaveLength(0);
+  });
+
+  it("waives the evidence with a reason, the stronger statement and no evidence (engine D-132)", async () => {
+    const { calls, user } = setup(view({ editing: { ...view().editing, waiver_acknowledgement: WAIVER } }));
+    const d = await open(user);
+    show(d, M1, M2, GEN);
+    await user.type(within(d).getByLabelText(/^Reviewer/), "Lan Nguyen");
+    await user.selectOptions(within(d).getByLabelText(/^Basis/), "permission_obtained");
+    await user.type(within(d).getByLabelText(/^Justification/), JUSTIFY);
+    await user.click(within(d).getByRole("radio", { name: /One document or link for all/ }));
+    await user.click(within(d).getByRole("checkbox", { name: /I make this statement/ }));
+    await user.click(within(d).getByRole("radio", { name: /Waive the evidence/ }));
+    // The statement changed with the choice, so it is not confirmed any more.
+    expect(within(d).getByRole("checkbox", { name: /I make this statement/ })).not.toBeChecked();
+    expect(within(d).getByText(WAIVER)).toBeInTheDocument();
+    expect(within(d).queryByText(ACK)).not.toBeInTheDocument();
+    // A CC BY image without its attribution cannot be waived: the credit is still required.
+    expect(box(d, M1)).toBeDisabled();
+    expect(box(d, M1)).toHaveAccessibleDescription(/requires an attribution for its credit, which a waiver cannot replace: import the file yourself/);
+    await user.click(box(d, M2));
+    const next = within(d).getByRole("button", { name: "Review and record…" });
+    expect(next).toHaveAccessibleDescription(/Still needed: say why the evidence is incomplete/);
+    expect(within(d).queryByLabelText(/^Evidence/)).not.toBeInTheDocument();
+    const reason = "The archive lost the licence record, but I hold the purchase receipt.";
+    await user.type(within(d).getByLabelText(/^Why the evidence is incomplete/), reason);
+    expect(within(d).getByText(/as verified on your word alone/)).toBeInTheDocument();
+    await user.click(within(d).getByRole("checkbox", { name: /I make this statement/ }));
+    await user.click(next);
+    expect(within(d).getByRole("alert")).toHaveTextContent(/without complete evidence/);
+    await user.click(within(d).getByRole("button", { name: "Record 1 clearance" }));
+    await waitFor(() => expect(edits(calls)).toHaveLength(1));
+    expect(edits(calls)[0].body).toEqual({ expected_revision: REV, operations: [{
+      op: "clearance.set", candidate_id: M2.id, expected_candidate_sha256: M2.sha256, expected_rights_fingerprint: FP, reviewer: "Lan Nguyen",
+      basis: "permission_obtained", justification: JUSTIFY, evidence_waiver: reason, acknowledgement: WAIVER,
+    }] });
+  });
+
+  it("never lets an AI-generated image waive the evidence", async () => {
+    const { user } = setup(view({ editing: { ...view().editing, waiver_acknowledgement: WAIVER } }));
+    const d = await open(user);
+    show(d, GEN);
+    await user.selectOptions(within(d).getByLabelText(/^Basis/), "provider_terms_reviewed");
+    await user.click(within(d).getByRole("radio", { name: /Waive the evidence/ }));
+    expect(box(d, GEN)).toBeDisabled();
+    expect(box(d, GEN)).toHaveAccessibleDescription(/an AI-generated image cannot waive the evidence/);
+  });
+
+  it("offers no waiver with an engine before D-132", async () => {
+    const { user } = setup();
+    const d = await open(user);
+    expect(within(d).queryByRole("radio", { name: /Waive the evidence/ })).not.toBeInTheDocument();
   });
 
   it("follows the engine's justification rule", () => {
