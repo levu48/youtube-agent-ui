@@ -254,6 +254,9 @@ describe("Clear image rights", () => {
 
   it("follows the engine's justification rule", () => {
     expect(justificationOk("Too short to count here.")).toBe(false);
+    // Words of one letter do not count, as the engine's two-letter words.
+    expect(justificationOk("a b c d e f g h i j k l m n o p q r s t u v w x y z")).toBe(false);
+    expect(justificationOk("Tôi tự chụp ảnh này năm 2024 cho chính dự án này.")).toBe(true);
     expect(justificationOk("one two three four five six but far too short")).toBe(true);
     expect(justificationOk("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(false);
   });

@@ -116,3 +116,42 @@ def test_a_generated_image_cannot_waive_the_evidence(client, planned):
     c = _bare_import(client, kind="generated")
     [e] = _errors(_edit(client, _waive(c, basis="provider_terms_reviewed")))
     assert e["msg"].startswith("an AI-generated image")
+
+
+def test_without_a_waiver_an_attestation_of_incomplete_details_does_not_verify(
+    client, planned, settings
+):
+    # As the engine's _rights_decision: the clearance is recorded, but the rights stay
+    # unverified until the details are complete, or the evidence is waived.
+    c = _bare_import(client)
+    plain = _clear_op(c, evidence="https://project.example/receipt")
+    shot = {"op": "shots.set", "scene_id": "scene-001", "shots": [{"candidate_id": c["id"]}]}
+    assert _edit(client, plain, shot).status_code == 200
+    a = _apply(client)
+    assert a.status_code == 200, a.text
+    assert a.json()["result"]["rights_unverified"]
+    assert _edit(client, _waive(c)).status_code == 200
+    a = _apply(client)
+    assert a.status_code == 200, a.text
+    assert a.json()["result"]["rights_unverified"] == []
+
+
+def test_a_waived_clearance_that_no_longer_holds_is_an_error_not_a_warning(client, planned):
+    c = _bare_import(client)
+    shot = {"op": "shots.set", "scene_id": "scene-001", "shots": [{"candidate_id": c["id"]}]}
+    assert _edit(client, _waive(c), shot).status_code == 200
+    # New details change the rights fingerprint the clearance was bound to.
+    r = client.post(
+        f"{base.API}/visuals/candidates/{c['id']}/reimport",
+        json={"expected_revision": _rev(client), "expected_sha256": c["sha256"],
+              "kind": "archival", "provenance": "Scanned from my own print, bought in 2019.",
+              "creator": "Someone Else", "title": "Harbour"},
+    )  # fmt: skip
+    assert r.status_code == 200, r.text
+    report = r.json()["visuals"]["report"]
+    assert report["warnings"] == []
+    assert any(e.startswith(f"visual-selection.json: rights clearance for {c['id']}: ")
+               for e in report["errors"])  # fmt: skip
+    # The clearance is still recorded with its waiver: only the engine's report says it fails.
+    [rec] = r.json()["visuals"]["selection"]["rights_clearances"]
+    assert rec["evidence_waiver"] == REASON

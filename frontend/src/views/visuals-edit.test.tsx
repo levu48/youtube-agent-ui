@@ -246,10 +246,43 @@ describe("rights clearance", () => {
     const waived = { candidate_id: MANUAL.id, decision: "cleared", reviewer: "Lan Nguyen", basis: "own_work",
       justification: "We drew it.", evidence: "", evidence_waiver: "No licence record survives for this card.",
       candidate_sha256: SHA2, rights_fingerprint: FP };
-    setup({}, view({ selection: { ...view().selection!, rights_clearances: [waived] } }));
+    const report = view().report;
+    setup({}, view({
+      selection: { ...view().selection!, rights_clearances: [waived] },
+      report: { ...report, warnings: [`${MANUAL.id}: rights attested by Lan Nguyen without complete evidence (evidence waived: No licence record survives for this card.)`] },
+    }));
     const c1 = await card("scene-001");
     expect(within(c1).getByText("Rights attested without complete evidence (waived)")).toBeInTheDocument();
-    expect(within(c1).getByText(/Evidence waived: No licence record survives for this card\. The rights count as verified on the reviewer's word alone/)).toBeInTheDocument();
+    expect(within(c1).getByText(/Evidence waived: No licence record survives for this card\. The engine counts the rights as attested by the reviewer without complete evidence/)).toBeInTheDocument();
+  });
+
+  it("never claims a waived clearance counts unless the engine's report says so", async () => {
+    // Stale (new details): the clearance is still recorded, but the engine reports it as an error.
+    const waived = { candidate_id: MANUAL.id, decision: "cleared", reviewer: "Lan Nguyen", basis: "own_work",
+      justification: "We drew it.", evidence: "", evidence_waiver: "No licence record survives for this card.",
+      candidate_sha256: SHA2, rights_fingerprint: "0".repeat(64) };
+    const report = view().report;
+    const refused = view({
+      selection: { ...view().selection!, rights_clearances: [waived] },
+      report: { ...report, errors: [`visual-selection.json: rights clearance for ${MANUAL.id}: the licence/provenance evidence changed since the clearance`] },
+    });
+    setup({}, refused);
+    const c1 = await card("scene-001");
+    expect(within(c1).getByText("Waived clearance not accepted by the engine")).toBeInTheDocument();
+    expect(within(c1).getByText(/The engine does not accept this clearance now/)).toBeInTheDocument();
+    expect(within(c1).queryByText(/Rights attested without complete evidence/)).not.toBeInTheDocument();
+    expect(within(c1).queryByText(/counts the rights/)).not.toBeInTheDocument();
+  });
+
+  it("says nothing of a waived clearance's standing before the engine reports on it", async () => {
+    const waived = { candidate_id: MANUAL.id, decision: "cleared", reviewer: "Lan Nguyen", basis: "own_work",
+      justification: "We drew it.", evidence: "", evidence_waiver: "No licence record survives for this card.",
+      candidate_sha256: SHA2, rights_fingerprint: FP };
+    setup({}, view({ selection: { ...view().selection!, rights_clearances: [waived] } }));
+    const c1 = await card("scene-001");
+    expect(within(c1).getByText("Clearance waives the evidence")).toBeInTheDocument();
+    expect(within(c1).getByText(/The engine reports on it once the image is used as a shot/)).toBeInTheDocument();
+    expect(within(c1).queryByText(/counts the rights/)).not.toBeInTheDocument();
   });
 
   it("locks the dialog when the image changes while it is open", async () => {

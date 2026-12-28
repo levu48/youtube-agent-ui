@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -212,7 +213,8 @@ def state(root: Path) -> dict:
         if x.get("candidate_id") in by_id:
             integrity[x["candidate_id"]] = _integrity(root, by_id[x["candidate_id"]])
     applied_scenes = (applied or {}).get("scenes") or {}
-    scenes, facts, rep_scenes, errors, unpublishable, warnings = [], {}, [], [], [], []
+    scenes, facts, rep_scenes, unpublishable, warnings = [], {}, [], [], []
+    errors = _clearance_errors(root, by_id, clear)
     for sc in _scenes(root):
         shots = sc.get("shots") or []
         choices = sel_scenes.get(sc["id"]) or []
@@ -346,19 +348,46 @@ def _evidence_ok(root: Path, x: dict) -> bool:
 
 
 def _clearances(root: Path, cands: list[dict]) -> dict[str, dict]:
-    """Valid clearances by candidate: bound to its bytes, fingerprint and evidence."""
+    """Valid clearances by candidate: bound to its bytes, fingerprint and evidence, and (D-132)
+    a waiver the engine would still accept, checked again as the engine does on every read."""
     by_id = {c["id"]: c for c in cands}
     out = {}
     for x in (_read(root, SELECTION, {}) or {}).get("rights_clearances") or []:
         c = by_id.get(x.get("candidate_id"))
+        waiver = x.get("evidence_waiver")
         if (
             c is not None
             and x.get("candidate_sha256") == c.get("sha256")
             and x.get("rights_fingerprint") == _fingerprint(c)
             and _evidence_ok(root, x)
-        ):
+            and (waiver is None or (_explains(waiver) and not _waiver_problems(
+                c, str(x.get("evidence") or "").strip())))
+        ):  # fmt: skip
             out[c["id"]] = x
     return out
+
+
+def _clearance_errors(root: Path, by_id: dict, clear: dict) -> list[str]:
+    """As the engine's report: a recorded clearance it does not accept is an error, never
+    silently used (its reasons are the engine's own; the fake gives one)."""
+    return [
+        f"visual-selection.json: rights clearance for {x['candidate_id']}: the clearance no "
+        "longer holds for this image (fake engine)"
+        for x in (_read(root, SELECTION, {}) or {}).get("rights_clearances") or []
+        if x.get("candidate_id") in by_id and x["candidate_id"] not in clear
+    ]
+
+
+def _missing(c: dict) -> list[str]:
+    """The engine's ``evidence_complete``: what a human attestation still lacks."""
+    if c.get("source_type") == "generated":
+        return []
+    r = c["rights"]
+    return [w for w, have in (("licence name", r.get("license_name")),
+                              ("licence URL", r.get("license_url")),
+                              ("creator", r.get("creator")),
+                              ("source page URL", c.get("source_page_url")),
+                              ("credit line", r.get("credit_line"))) if not have]  # fmt: skip
 
 
 def _basis(c: dict, clear: dict) -> str:
@@ -371,9 +400,13 @@ def _basis(c: dict, clear: dict) -> str:
 def _verified(c: dict, clear: dict) -> bool:
     if c.get("placeholder") or c["rights"]["status"] in ("rejected", "not_applicable"):
         return False
-    if c["rights"]["status"] == "accepted":
+    # As the engine's _rights_decision: an attestation without complete details counts only
+    # under a waiver (D-132).
+    if c["rights"]["status"] == "accepted" and not _missing(c):
         return True
-    return c["rights"]["status"] == "manual_review" and c["id"] in clear
+    if c["rights"]["status"] != "manual_review" or c["id"] not in clear:
+        return False
+    return bool(clear[c["id"]].get("evidence_waiver")) or not _missing(c)
 
 
 def _history(root: Path) -> tuple[dict | None, list[str]]:
@@ -805,6 +838,23 @@ def _words(text: str) -> int:
     return len([w for w in str(text).split() if len(w) > 1])
 
 
+_WORD = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+_PLACEHOLDER_WORDS = {
+    "x", "xx", "xxx", "n/a", "na", "none", "null", "nil", "test", "tester", "todo", "tbd",
+    "fixme", "ok", "okay", "yes", "no", "me", "admin", "user", "reviewer", "unknown", "-", "?",
+    "...", "lorem", "ipsum", "placeholder", "asdf", "foo", "bar",
+}  # fmt: skip
+
+
+def _explains(text: str) -> bool:
+    """The engine's ``explanation_problem`` rule: 40+ characters, about six real words (two
+    or more letters), not a placeholder."""
+    flat = " ".join(str(text).split())
+    words = [w.casefold() for w in _WORD.findall(flat)]
+    placeholder = not words or any(w in _PLACEHOLDER_WORDS for w in words if len(set(words)) < 4)
+    return len(flat) >= 40 and len(words) >= 6 and not placeholder
+
+
 def _waiver_problems(c: dict, evidence: str) -> list[str]:
     """The engine's D-132 refusals of an evidence waiver, in its words (visuals/rights.py)."""
     r = c["rights"]
@@ -933,7 +983,7 @@ def _edit(root: Path, o: dict, mode: str) -> int:
                 problems_.append("justification must explain the decision (at least ~6 real words)")
             waiver = op.get("evidence_waiver")
             ev = str(op.get("evidence") or "").strip()
-            if waiver is not None and _words(waiver) < 6:
+            if waiver is not None and not _explains(waiver):
                 problems_.append("evidence_waiver must explain the decision (at least ~6 real "
                                  "words): say why the evidence is incomplete")  # fmt: skip
             want = ACKNOWLEDGEMENT if waiver is None else WAIVER_ACKNOWLEDGEMENT

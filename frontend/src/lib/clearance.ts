@@ -1,10 +1,11 @@
-import type { VisualCandidate } from "@/lib/api";
+import type { VisualCandidate, VisualsView } from "@/lib/api";
 
 /** The engine's explanation rule (visuals/rights.py `explanation_problem`), used for a
- * justification and an evidence waiver: at least 40 characters and about six words. */
+ * justification and an evidence waiver: at least 40 characters and six words of two or more
+ * letters. The engine also refuses placeholder text, in its own words. */
 export function justificationOk(s: string): boolean {
   const t = s.split(/\s+/).filter(Boolean).join(" ");
-  return t.length >= 40 && t.split(" ").filter((w) => /\p{L}/u.test(w)).length >= 6;
+  return t.length >= 40 && (t.match(/\p{L}{2,}/gu) ?? []).length >= 6;
 }
 
 /** What the engine still needs before a human attestation counts as verified rights
@@ -27,15 +28,14 @@ export function aiGenerated(c: VisualCandidate): boolean {
   return c.source_type === "generated" || c.synthetic;
 }
 
-/** Why the engine would refuse an evidence waiver for this image, in its terms, or null
- * (engine D-132). `evidence`: what the reviewer also cites, if anything. The UI never offers a
- * waiver where nothing is missing: it would only record a weaker basis. */
-export function waiverRefusal(c: VisualCandidate, evidence = ""): string | null {
+/** Why a waiver is not possible for this image, or null (engine D-132). The engine refuses an
+ * AI-generated image and a CC BY credit still missing; the page itself also offers no waiver
+ * where nothing is missing (the engine would accept one without evidence, but it would only
+ * record a weaker basis than an ordinary clearance). */
+export function waiverRefusal(c: VisualCandidate): string | null {
   if (aiGenerated(c)) return "an AI-generated image cannot waive the evidence: cite the generator's terms you reviewed";
   if (!missingEvidence(c).length)
-    return evidence.trim()
-      ? "nothing to waive: its licence details are complete and evidence is given"
-      : "nothing to waive: its licence details are complete, so cite the evidence instead";
+    return "its licence details are complete, so this page offers no waiver: cite the evidence instead";
   const lic = (c.rights?.license_name ?? "").toUpperCase();
   if (lic.replace(/-/g, " ").split(/\s+/).includes("BY") || lic.startsWith("CC BY")) {
     const credit = [!c.rights?.credit_line && "an attribution", !c.rights?.creator && "a creator"].filter(Boolean);
@@ -48,4 +48,16 @@ export function waiverRefusal(c: VisualCandidate, evidence = ""): string | null 
     }
   }
   return null;
+}
+
+/** What the engine's report says of a recorded clearance that waives the evidence: `accepted`
+ * when it warns that the rights are attested without complete evidence (only for an image used
+ * as a shot), `refused` when it reports the clearance as an error, `unreported` otherwise. The
+ * page never decides it from the recorded clearance alone. */
+export function waiverStatus(view: VisualsView, id: string): "accepted" | "refused" | "unreported" {
+  const lines = (xs: unknown[] | undefined) => (xs ?? []).filter((x): x is string => typeof x === "string");
+  if (lines(view.report?.errors).some((e) => e.startsWith(`visual-selection.json: rights clearance for ${id}: `))) return "refused";
+  if (lines(view.report?.warnings).some((w) => w.startsWith(`${id}: rights attested by `) && w.includes("without complete evidence")))
+    return "accepted";
+  return "unreported";
 }
