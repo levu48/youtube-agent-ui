@@ -92,9 +92,10 @@ def test_waive_without_any_research_passes_g2(client, g1):  # noqa: F811
 def test_refusals_record_nothing(client, g1):  # noqa: F811
     err = _err(_waive(client, reason="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20"), 422,
                "invalid_edit")  # fmt: skip
-    assert "real explanation" in err["message"]  # numbers are not words, as in the engine
+    assert "explain the decision" in err["message"]  # numbers are not words, as in the engine
     err = _err(_waive(client, reason="too short"), 422, "invalid_edit")
-    assert "real explanation" in err["message"]
+    assert "explain the decision" in err["message"]
+    _err(_waive(client, reason="tbd tbd tbd tbd tbd tbd tbd tbd tbd tbd tbd"), 422, "invalid_edit")
     _err(_waive(client, acknowledgement="I agree."), 422, "invalid_edit")
     _err(_waive(client, reviewer="admin"), 422, "invalid_edit")
     body = {"expected_revision": "0" * 64, "reviewer": REVIEWER, "reason": REASON,

@@ -264,7 +264,8 @@ def production_stages(root: Path, stages: list[dict]) -> list[dict]:
     if not started:
         if (root / "review.json").is_file() and g1(root) in ("approved", "stale_after_apply"):
             return [*stages, {"stage": "research", "mode": None, "status": "pending",
-                              "detail": "G2 research: pending", "next_action": None}]  # fmt: skip
+                              "detail": "G2 research: pending",
+                              "next_action": "ytagent resume --through research"}]  # fmt: skip
         return stages
     g = g1(root)
     out = []

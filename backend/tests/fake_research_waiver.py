@@ -36,7 +36,12 @@ RESEARCH_BINDS = (
     "render/llm/narration-provenance.json",
 )
 GENERIC = ("reviewer", "admin", "user", "test", "unknown")
-PLACEHOLDERS = ("n/a", "na", "none", "tbd", "todo", "test", "...")
+# The engine's placeholder words (visuals/rights.py ``_PLACEHOLDER_WORDS``).
+PLACEHOLDER_WORDS = {
+    "x", "xx", "xxx", "n/a", "na", "none", "null", "nil", "test", "tester", "todo", "tbd",
+    "fixme", "ok", "okay", "yes", "no", "me", "admin", "user", "reviewer", "unknown", "-", "?",
+    "...", "lorem", "ipsum", "placeholder", "asdf", "foo", "bar",
+}  # fmt: skip
 
 
 def _narration(root: Path) -> str | None:
@@ -87,9 +92,18 @@ def _flat(value: str | None) -> str:
 WORD = re.compile(r"[^\W\d_]{2,}")  # the engine's word: two or more letters
 
 
+def _placeholderish(text: str) -> bool:
+    words = [w.casefold() for w in WORD.findall(text)]
+    return not words or any(w in PLACEHOLDER_WORDS for w in words if len(set(words)) < 4)
+
+
 def _reason_problem(reason: str) -> str | None:
-    if reason.casefold() in PLACEHOLDERS or len(reason) < 40 or len(WORD.findall(reason)) < 6:
-        return "--reason must be a real explanation (at least 40 characters and 6 words)"
+    """The engine's ``explanation_problem`` for ``--reason``, in its words."""
+    if len(reason) < 40 or len(WORD.findall(reason)) < 6 or _placeholderish(reason):
+        return (
+            "--reason must explain the decision (at least ~6 real words): say why this video "
+            "is published without verified research"
+        )
     if len(reason) > 2000:
         return "--reason must be at most 2000 characters"
     return None

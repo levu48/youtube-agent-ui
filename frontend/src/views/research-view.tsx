@@ -62,10 +62,10 @@ export function ResearchView() {
 
   const title = project.data?.display_name ?? projectId;
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
-  // An active waiver passes G2 without an approval (engine D-133): the header says so rather
-  // than "not approved" alone.
+  // An active waiver passes G2 unless the research is approved and approvable (the engine's
+  // rule, engine D-133): the header then says so, never "approved" or "not approved" alone.
   const g2 = v?.report
-    ? v.report.approval_status !== "approved" && v.report.waiver?.status === "active"
+    ? !(v.report.approval_status === "approved" && v.report.approvable) && v.report.waiver?.status === "active"
       ? WAIVER_STATUS.active
       : RESEARCH_APPROVAL[v.report.approval_status]
     : null;

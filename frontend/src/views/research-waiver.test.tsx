@@ -138,6 +138,22 @@ describe("research waiver (engine D-133)", () => {
     expect(within(panel).queryByRole("button", { name: /Waive research/ })).not.toBeInTheDocument();
   });
 
+  it("offers no waiver without a current G1, but still the revoke of a stale one, and says why", async () => {
+    setup(view({ status: "stale", record: RECORD, acknowledgement: ACK }, {}, {
+      items: [{ code: "editorial_not_current", claim_id: null, detail: "M3 editorial approval: stale", blocking: true }],
+    }));
+    const panel = await screen.findByRole("region", { name: "Publish without verified research" });
+    expect(within(panel).getByRole("button", { name: /Revoke the waiver…/ })).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: /Waive research/ })).not.toBeInTheDocument();
+    expect(within(panel).getByText(/Waiving needs a current draft approval \(G1\)/)).toBeInTheDocument();
+  });
+
+  it("says G2 is waived in the header when approved research is no longer approvable", async () => {
+    setup(view({ status: "active", record: RECORD, acknowledgement: ACK }, {}, { approval_status: "approved", approvable: false }));
+    expect((await screen.findAllByText("Waived: G2 passed without verified research")).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("G2 approved")).not.toBeInTheDocument();
+  });
+
   it("offers a waiver for approved research that is no longer approvable, as the engine allows", async () => {
     setup(view({ status: "none", record: null, acknowledgement: ACK }, {}, { approval_status: "approved", approvable: false }));
     expect(await screen.findByRole("button", { name: /Waive research…/ })).toBeInTheDocument();
