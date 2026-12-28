@@ -3,7 +3,7 @@ simplified; no journal, so never ``untrusted``).
 
 ``research-waive --reviewer --reason --acknowledge [--revoke] --expect-revision --json``
 records ``research-waiver.json`` bound to the input, outline, script, the narration and the
-research files that exist. Refusals: a changed revision (``revision_mismatch``), a generic
+research files (narration lineage included) that exist. Refusals: a changed revision (``revision_mismatch``), a generic
 reviewer, a short reason or the wrong acknowledgement (``invalid_input``, exit 2), no current
 G1 (``g1_not_current``, exit 12) and approved, current research (``research_waiver_refused``,
 exit 2). ``research-check --json`` reports ``waiver``; G2 is ``waived`` while it is active and
@@ -32,6 +32,7 @@ RESEARCH_BINDS = (
     "research.json",
     "render/research/snapshots.json",
     "research-approval.json",
+    "render/llm/narration-provenance.json",
 )
 GENERIC = ("reviewer", "admin", "user", "test", "unknown")
 PLACEHOLDERS = ("n/a", "na", "none", "tbd", "todo", "test", "...")
