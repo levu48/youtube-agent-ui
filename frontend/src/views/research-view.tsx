@@ -25,7 +25,7 @@ import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { ApiError, CLAIM_KINDS, api, type LinkRef, type ResearchClaim, type ResearchSnapshot, type ResearchView as View } from "@/lib/api";
 import { qk } from "@/lib/queries";
-import { RESEARCH_APPROVAL, claimPresentation, displayUrl, fetchOutcome, humanize } from "@/lib/status";
+import { RESEARCH_APPROVAL, WAIVER_STATUS, claimPresentation, displayUrl, fetchOutcome, humanize } from "@/lib/status";
 
 type Tab = "claims" | "sources" | "validation";
 const TABS: { id: Tab; label: string }[] = [
@@ -62,7 +62,13 @@ export function ResearchView() {
 
   const title = project.data?.display_name ?? projectId;
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
-  const g2 = v?.report ? RESEARCH_APPROVAL[v.report.approval_status] : null;
+  // An active waiver passes G2 without an approval (engine D-133): the header says so rather
+  // than "not approved" alone.
+  const g2 = v?.report
+    ? v.report.approval_status !== "approved" && v.report.waiver?.status === "active"
+      ? WAIVER_STATUS.active
+      : RESEARCH_APPROVAL[v.report.approval_status]
+    : null;
   const editorial = v?.report?.items.find((i) => i.code === "editorial_not_current" && i.blocking);
   // The backend says whether a research job is running; the last job card stays visible.
   const busy = Boolean(v?.active_job_id) || plan.isPending;
@@ -106,7 +112,7 @@ export function ResearchView() {
             <ErrorState title="The engine could not check the research" message={v.report_error.message} onRetry={() => view.refetch()} />
           ) : null}
           {activeJob ? <JobCard jobId={activeJob} title="Research job" /> : null}
-          {!editorial ? <WaiverPanel projectId={projectId} view={v} disabled={busy ? "A job is running for this project." : null} /> : null}
+          <WaiverPanel projectId={projectId} view={v} disabled={busy ? "A job is running for this project." : null} editorial={editorial?.detail ?? null} />
           {!v.started ? (
             <EmptyState
               icon={ListChecks}

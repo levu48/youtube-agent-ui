@@ -23,17 +23,32 @@ import { WAIVER_STATUS } from "@/lib/status";
  * panel shows what research-check reports and runs `research-waive` (or `--revoke`) at the
  * loaded revision.
  */
-export function WaiverPanel({ projectId, view, disabled }: { projectId: string; view: ResearchView; disabled: string | null }) {
+export function WaiverPanel({
+  projectId,
+  view,
+  disabled,
+  editorial,
+}: {
+  projectId: string;
+  view: ResearchView;
+  disabled: string | null;
+  /** Why the draft's G1 is not current (the engine's item), if it is not: waiving needs it, revoking does not. */
+  editorial: string | null;
+}) {
   const qc = useQueryClient();
-  const [open, setOpen] = useState<"waive" | "revoke" | null>(null);
+  // The dialog is bound to the revision it was opened at: a later change is the engine's
+  // revision conflict, never a silently newer state.
+  const [open, setOpen] = useState<{ kind: "waive" | "revoke"; revision: string } | null>(null);
   const report = view.report;
   const waiver = report?.waiver;
   if (!report || !waiver || !view.revision) return null; // an engine before D-133 reports none
   const record = waiver.record;
   const status = waiver.status;
-  const approvedNow = report.approval_status === "approved";
+  // The engine refuses a waiver only for research that is approved and still approvable.
+  const approvedNow = report.approval_status === "approved" && report.approvable;
   const canRevoke = status === "active" || status === "stale" || status === "untrusted";
-  const canWaive = !approvedNow && status !== "active";
+  const canWaive = !approvedNow && status !== "active" && !editorial;
+  if (editorial && status === "none") return null; // nothing to show or do until G1 is current
   const done = (r: { research: ResearchView }) => {
     qc.setQueryData(qk.research(projectId), r.research);
     void qc.invalidateQueries({ queryKey: qk.projectStatus(projectId) });
@@ -75,7 +90,7 @@ export function WaiverPanel({ projectId, view, disabled }: { projectId: string; 
             </p>
           ) : null}
           {status === "stale" ? (
-            <p role="alert" className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-warning">
+            <p role="note" className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-warning">
               The waiver no longer covers the current draft or research, so G2 is not passed by it. Waive again, or verify and approve the
               research.
             </p>
@@ -86,23 +101,26 @@ export function WaiverPanel({ projectId, view, disabled }: { projectId: string; 
       {approvedNow ? (
         <p className="text-xs text-muted-foreground">The research is approved and current, so there is nothing to waive.</p>
       ) : null}
+      {editorial && !approvedNow && status !== "active" ? (
+        <p className="text-xs text-muted-foreground">Waiving needs a current draft approval (G1): {editorial}</p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         {canWaive ? (
-          <Button size="sm" variant="outline" onClick={() => setOpen("waive")} disabled={Boolean(disabled)}>
+          <Button size="sm" variant="outline" onClick={() => setOpen({ kind: "waive", revision: view.revision! })} disabled={Boolean(disabled)}>
             <ShieldAlert aria-hidden /> {status === "none" || status === "superseded" ? "Waive research…" : "Waive research again…"}
           </Button>
         ) : null}
         {canRevoke ? (
-          <Button size="sm" variant="outline" onClick={() => setOpen("revoke")} disabled={Boolean(disabled)}>
+          <Button size="sm" variant="outline" onClick={() => setOpen({ kind: "revoke", revision: view.revision! })} disabled={Boolean(disabled)}>
             <ShieldOff aria-hidden /> Revoke the waiver…
           </Button>
         ) : null}
       </div>
       {disabled ? <p className="text-xs text-muted-foreground">{disabled}</p> : null}
-      {open === "waive" ? (
-        <WaiveDialog projectId={projectId} revision={view.revision} acknowledgement={waiver.acknowledgement} onClose={() => setOpen(null)} onDone={done} />
+      {open?.kind === "waive" ? (
+        <WaiveDialog projectId={projectId} revision={open.revision} acknowledgement={waiver.acknowledgement} onClose={() => setOpen(null)} onDone={done} />
       ) : null}
-      {open === "revoke" ? <RevokeDialog projectId={projectId} revision={view.revision} onClose={() => setOpen(null)} onDone={done} /> : null}
+      {open?.kind === "revoke" ? <RevokeDialog projectId={projectId} revision={open.revision} onClose={() => setOpen(null)} onDone={done} /> : null}
     </section>
   );
 }
@@ -155,9 +173,11 @@ function WaiveDialog({
           hint={`At least 40 characters and six words; the engine refuses placeholders.${reason && !reasonOk ? " Not enough yet." : ""}`}
         />
         <div className="space-y-1">
-          <p className="rounded border bg-surface-muted/50 p-2 text-sm">{acknowledgement}</p>
+          <p id={`${id}-statement`} className="rounded border bg-surface-muted/50 p-2 text-sm">
+            {acknowledgement}
+          </p>
           <label htmlFor={`${id}-ack`} className="flex items-start gap-2 text-sm">
-            <input id={`${id}-ack`} type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-1" />I agree to
+            <input id={`${id}-ack`} type="checkbox" aria-describedby={`${id}-statement`} checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-1" />I agree to
             the statement above, and I am the reviewer named here.
           </label>
         </div>

@@ -77,6 +77,7 @@ def test_waive_without_any_research_passes_g2(client, g1):  # noqa: F811
     view = client.get(f"{API}/research").json()
     assert view["report"]["waiver"]["status"] == "none"
     assert view["started"] is False
+    assert view["gates"]["g2"] == "pending"  # the engine's row once G1 is current
     out = _ok(_waive(client))
     assert out["result"]["status"] == "waived"
     assert out["result"]["waiver"]["reviewer"] == REVIEWER
@@ -89,6 +90,9 @@ def test_waive_without_any_research_passes_g2(client, g1):  # noqa: F811
 
 
 def test_refusals_record_nothing(client, g1):  # noqa: F811
+    err = _err(_waive(client, reason="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20"), 422,
+               "invalid_edit")  # fmt: skip
+    assert "real explanation" in err["message"]  # numbers are not words, as in the engine
     err = _err(_waive(client, reason="too short"), 422, "invalid_edit")
     assert "real explanation" in err["message"]
     _err(_waive(client, acknowledgement="I agree."), 422, "invalid_edit")
@@ -138,6 +142,7 @@ def test_approved_research_refuses_a_waiver_and_supersedes_one(client, approvabl
     out = _ok(_waive(client))  # not approved yet: allowed
     assert out["research"]["gates"]["g2"] == "waived"
     out = _ok(_approve(client, _rev(client)))
+    assert out["result"]["waiver_superseded"] is True
     assert out["research"]["report"]["waiver"]["status"] == "superseded"
     assert out["research"]["gates"]["g2"] == "approved_not_applied"
     err = _err(_waive(client), 409, "research_waiver_refused")

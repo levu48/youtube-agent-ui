@@ -255,11 +255,16 @@ def export(root: Path, o: dict) -> int:
 
 
 def production_stages(root: Path, stages: list[dict]) -> list[dict]:
-    """Once research has started: G1 and G2 as production-status reports them."""
-    if (
-        R._read(root, "research-plan.json", None) is None
-        and not (root / "research-waiver.json").is_file()
-    ):
+    """G1 and G2 as production-status reports them. Before research has started (no plan,
+    no waiver), only a current G1 adds the engine's ``G2 research: pending`` row."""
+    started = (
+        R._read(root, "research-plan.json", None) is not None
+        or (root / "research-waiver.json").is_file()
+    )
+    if not started:
+        if (root / "review.json").is_file() and g1(root) in ("approved", "stale_after_apply"):
+            return [*stages, {"stage": "research", "mode": None, "status": "pending",
+                              "detail": "G2 research: pending", "next_action": None}]  # fmt: skip
         return stages
     g = g1(root)
     out = []
@@ -271,6 +276,7 @@ def production_stages(root: Path, stages: list[dict]) -> list[dict]:
     if g in ("approved", "stale_after_apply"):
         g2 = gate(root, False)
         out.append({"stage": "research", "mode": None,
-                    "status": "completed" if g2 in ("approved", "waived") else "needs_review",
+                    "status": "completed" if g2 in ("approved", "waived")
+                    else ("pending" if g2 == "pending" else "needs_review"),
                     "detail": f"G2 research: {g2}", "next_action": None})  # fmt: skip
     return out

@@ -3,17 +3,18 @@ simplified; no journal, so never ``untrusted``).
 
 ``research-waive --reviewer --reason --acknowledge [--revoke] --expect-revision --json``
 records ``research-waiver.json`` bound to the input, outline, script, the narration and the
-research files (narration lineage included) that exist. Refusals: a changed revision (``revision_mismatch``), a generic
-reviewer, a short reason or the wrong acknowledgement (``invalid_input``, exit 2), no current
-G1 (``g1_not_current``, exit 12) and approved, current research (``research_waiver_refused``,
-exit 2). ``research-check --json`` reports ``waiver``; G2 is ``waived`` while it is active and
-the research is not approved.
+research files (narration lineage included) that exist. Refusals: a changed revision
+(``revision_mismatch``), a generic reviewer, a thin reason or the wrong acknowledgement
+(``invalid_input``, exit 2), no current G1 (``g1_not_current``, exit 12) and approved, current
+research (``research_waiver_refused``, exit 2). ``research-check --json`` reports ``waiver``;
+G2 is ``waived`` while it is active and the research is not approved.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import fake_research as R
@@ -83,8 +84,11 @@ def _flat(value: str | None) -> str:
     return " ".join((value or "").split())
 
 
+WORD = re.compile(r"[^\W\d_]{2,}")  # the engine's word: two or more letters
+
+
 def _reason_problem(reason: str) -> str | None:
-    if reason.casefold() in PLACEHOLDERS or len(reason) < 40 or len(reason.split()) < 6:
+    if reason.casefold() in PLACEHOLDERS or len(reason) < 40 or len(WORD.findall(reason)) < 6:
         return "--reason must be a real explanation (at least 40 characters and 6 words)"
     if len(reason) > 2000:
         return "--reason must be at most 2000 characters"

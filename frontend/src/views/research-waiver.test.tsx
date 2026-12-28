@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ResearchView as View, ResearchWaiverView } from "@/lib/api";
+import { qk } from "@/lib/queries";
 import { mockFetch, renderWithQuery } from "@/test/utils";
 import { ResearchView } from "@/views/research-view";
 
@@ -70,7 +71,8 @@ describe("research waiver (engine D-133)", () => {
     expect(calls.find((c) => c.method === "POST")!.body).toEqual({
       expected_revision: REV, reviewer: "Trần Thị B", reason: REASON, acknowledgement: ACK, confirm: true,
     });
-    expect(await screen.findByText("Waived: G2 passed without verified research")).toBeInTheDocument();
+    const panel = screen.getByRole("region", { name: "Publish without verified research" });
+    expect(await within(panel).findByText("Waived: G2 passed without verified research")).toBeInTheDocument();
     expect(screen.getByText(/covers the draft and research exactly as they are now/)).toBeInTheDocument();
     expect(screen.getByText(/Preparing claims changes the research/)).toBeInTheDocument();
   });
@@ -112,7 +114,7 @@ describe("research waiver (engine D-133)", () => {
   });
 
   it("offers no waiver for approved, current research", async () => {
-    setup(view({ status: "superseded", record: { ...RECORD, status: "superseded" }, acknowledgement: ACK }, {}, { approval_status: "approved" }));
+    setup(view({ status: "superseded", record: { ...RECORD, status: "superseded" }, acknowledgement: ACK }, {}, { approval_status: "approved", approvable: true }));
     expect(await screen.findByText("Waiver replaced by a research approval")).toBeInTheDocument();
     expect(screen.getByText(/nothing to waive/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Waive research/ })).not.toBeInTheDocument();
@@ -125,6 +127,51 @@ describe("research waiver (engine D-133)", () => {
     }));
     expect(await screen.findByRole("link", { name: "Open the draft" })).toBeInTheDocument();
     expect(screen.queryByText("Publish without verified research")).not.toBeInTheDocument();
+  });
+
+  it("still shows a waiver and offers to revoke it when G1 is not current, but not to waive", async () => {
+    setup(view({ status: "active", record: RECORD, acknowledgement: ACK }, {}, {
+      items: [{ code: "editorial_not_current", claim_id: null, detail: "M3 editorial approval: stale", blocking: true }],
+    }));
+    const panel = await screen.findByRole("region", { name: "Publish without verified research" });
+    expect(within(panel).getByRole("button", { name: /Revoke the waiver…/ })).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: /Waive research/ })).not.toBeInTheDocument();
+  });
+
+  it("offers a waiver for approved research that is no longer approvable, as the engine allows", async () => {
+    setup(view({ status: "none", record: null, acknowledgement: ACK }, {}, { approval_status: "approved", approvable: false }));
+    expect(await screen.findByRole("button", { name: /Waive research…/ })).toBeInTheDocument();
+    expect(screen.queryByText(/nothing to waive/)).not.toBeInTheDocument();
+  });
+
+  it("says in the page header that G2 is waived", async () => {
+    setup(view({ status: "active", record: RECORD, acknowledgement: ACK }));
+    const badges = await screen.findAllByText("Waived: G2 passed without verified research");
+    expect(badges.length).toBeGreaterThanOrEqual(2); // the header and the panel
+    expect(screen.queryByText("G2 not approved")).not.toBeInTheDocument();
+  });
+
+  it("waives at the revision the dialog was opened at, even after the page reloads a newer one", async () => {
+    let n = 0;
+    const calls = mockFetch({
+      "GET /projects/p1": () => ({ json: { id: "p1", display_name: "Dự án", language: "vi" } }),
+      "GET /projects/p1/research": () => ({
+        json: n++ === 0 ? view({ status: "none", record: null, acknowledgement: ACK }) : view({ status: "none", record: null, acknowledgement: ACK }, { revision: REV2 }),
+      }),
+      "POST /projects/p1/research/waive": () => ({ status: 409, json: { error: { code: "revision_conflict", message: "The research changed since you loaded it." } } }),
+    });
+    const { client } = renderWithQuery(<ResearchView />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Waive research…/ }));
+    await act(() => client.invalidateQueries({ queryKey: qk.research("p1") })); // a newer revision loads
+    await waitFor(() => expect(calls.filter((c) => c.method === "GET" && c.path === "/projects/p1/research").length).toBeGreaterThan(1));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Trần Thị B");
+    await user.type(within(dialog).getByLabelText(/Why this video/), REASON);
+    await user.click(within(dialog).getByRole("checkbox"));
+    await user.click(within(dialog).getByRole("button", { name: "Waive research" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")).toBeTruthy());
+    expect(calls.find((c) => c.method === "POST")!.body).toMatchObject({ expected_revision: REV });
   });
 
   it("shows nothing when the engine reports no waiver", async () => {
