@@ -1230,6 +1230,94 @@ def test_clearance_evidence_lifecycle_with_real_engine(settings):
         assert asset() == (True, None, set())
 
 
+def test_clearance_evidence_waiver_with_real_engine(settings):
+    """D-132 through the UI, offline: an import with no licence details is cleared under a
+    reasoned waiver, with no evidence and the engine's stronger acknowledgement (proving the
+    UI's copy is the engine's). Applied, its rights are current with the basis
+    ``human_attestation_waived``, and the engine's report warns about it."""
+    from app.visuals_schemas import CLEARANCE_ACKNOWLEDGEMENT, CLEARANCE_WAIVER_ACKNOWLEDGEMENT
+
+    settings.visuals_search_provider = "fixture"
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root_real / "hcm-demo"
+    reason = "The scan came from a family album; no licence record or document survives for it."
+    with Client(create_app(settings)) as c:
+        assert c.post("/api/v1/projects", json=PROJECT).status_code == 201
+        job_id = c.post(f"{api}/draft-jobs", json={"provider": "fixture"}).json()["job_id"]
+        wait_for(
+            lambda: c.get(f"/api/v1/jobs/{job_id}").json()["status"] == "succeeded", timeout=60
+        )
+        draft = c.get(f"{api}/draft").json()
+        r = c.post(f"{api}/draft/approve",
+                   json={"reviewer": "Nguyễn Văn A", "confirm": True,
+                         "review_token": draft["review_token"]})  # fmt: skip
+        assert r.status_code == 200, r.text
+
+        def view() -> dict:
+            r = c.get(f"{api}/visuals")
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        jid = c.post(f"{api}/visuals/plan", json={"expected_revision": view()["revision"]})
+        jid = jid.json()["job_id"]
+        wait_for(lambda: c.get(f"/api/v1/jobs/{jid}").json()["status"] == "succeeded", timeout=120)
+        v = view()
+        assert v["editing"]["waiver_acknowledgement"] == CLEARANCE_WAIVER_ACKNOWLEDGEMENT
+        scene, want = next(
+            iter({s["scene_id"]: s["desired_kind"] for s in v["plan"]["scenes"]}.items())
+        )
+        kind = want if want in ("document", "chart") else "archival"
+        name = IMAGES[kind][0]
+        r = c.post(
+            f"{api}/visuals/import",
+            data={"expected_revision": v["revision"], "scene_id": scene, "kind": kind,
+                  "provenance": "Scanned from a family album print; no licence record survives.",
+                  "title": name},
+            files={"file": (name, (VISUALS / name).read_bytes(), "application/octet-stream")},
+        )  # fmt: skip
+        assert r.status_code == 200, r.text
+        cid = r.json()["result"]["candidate_id"]
+        x = next(y for y in r.json()["visuals"]["candidates"][scene] if y["id"] == cid)
+        waive = {"op": "clearance.set", "candidate_id": cid,
+                 "expected_candidate_sha256": x["sha256"],
+                 "expected_rights_fingerprint": x["rights_fingerprint"],
+                 "reviewer": "Nguyễn Văn A", "basis": "permission_obtained",
+                 "justification": "The owner of the album gave me this print and its use in "
+                 "this video in person.",
+                 "evidence_waiver": reason,
+                 "acknowledgement": CLEARANCE_WAIVER_ACKNOWLEDGEMENT}  # fmt: skip
+        # The ordinary acknowledgement is refused for a waiver, in the engine's words.
+        r = c.post(f"{api}/visuals/edit", json={
+            "expected_revision": view()["revision"],
+            "operations": [{**waive, "acknowledgement": CLEARANCE_ACKNOWLEDGEMENT}],
+        })  # fmt: skip
+        assert r.status_code == 422, r.text
+        assert "waiver text" in json.dumps(r.json()["error"])
+        r = c.post(f"{api}/visuals/edit", json={
+            "expected_revision": view()["revision"],
+            "operations": [
+                waive, {"op": "shots.set", "scene_id": scene, "shots": [{"candidate_id": cid}]},
+            ],
+        })  # fmt: skip
+        assert r.status_code == 200, r.text
+        v = r.json()["visuals"]
+        [rec] = v["selection"]["rights_clearances"]
+        assert rec["evidence_waiver"] == reason and rec.get("evidence", "") == ""
+        warning = (f"{cid}: rights attested by Nguyễn Văn A without complete evidence "
+                   f"(evidence waived: {reason})")  # fmt: skip
+        assert warning in v["report"]["warnings"]
+        r = c.post(f"{api}/visuals/apply", json={
+            "expected_revision": v["revision"], "reviewer": "Nguyễn Văn A", "confirm": True,
+        })  # fmt: skip
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["rights_unverified"] == []
+        a = next(a for a in view()["assets"] if cid in a["candidate_ids"])
+        assert a["rights_current"] and a["rights_reason"] is None
+        assets = json.loads((root / "assets.json").read_text())["assets"]
+        [rec] = [y for y in assets if y["id"] == a["asset_id"]]
+        assert rec["rights_basis"] == "human_attestation_waived"
+
+
 def _cli_json(*args: str) -> dict:
     out = subprocess.run(
         ["uv", "run", "--no-sync", "ytagent", *args],

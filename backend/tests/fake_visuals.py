@@ -54,6 +54,12 @@ ACKNOWLEDGEMENT = (
     "I reviewed the source and licence of this exact image and take responsibility for this "
     "rights decision. The tool did not verify it and it is not legal advice."
 )
+# D-132: the stronger text a clearance that waives incomplete evidence carries.
+WAIVER_ACKNOWLEDGEMENT = (
+    "I confirm the rights to use this exact image although its licence details or documentary "
+    "evidence are incomplete, and take personal responsibility for this decision. The tool did "
+    "not verify it and it is not legal advice."
+)
 BASES = ("license_confirmed_at_source", "public_domain_confirmed", "permission_obtained",
          "own_work", "provider_terms_reviewed")  # fmt: skip
 HOSTS = {
@@ -206,7 +212,7 @@ def state(root: Path) -> dict:
         if x.get("candidate_id") in by_id:
             integrity[x["candidate_id"]] = _integrity(root, by_id[x["candidate_id"]])
     applied_scenes = (applied or {}).get("scenes") or {}
-    scenes, facts, rep_scenes, errors, unpublishable = [], {}, [], [], []
+    scenes, facts, rep_scenes, errors, unpublishable, warnings = [], {}, [], [], [], []
     for sc in _scenes(root):
         shots = sc.get("shots") or []
         choices = sel_scenes.get(sc["id"]) or []
@@ -230,6 +236,12 @@ def state(root: Path) -> dict:
                 )
                 continue
             valid += 1
+            if c["id"] in clear and clear[c["id"]].get("evidence_waiver"):  # D-132, as worded
+                waived = (f"{c['id']}: rights attested by {clear[c['id']]['reviewer']} without "
+                          "complete evidence (evidence waived: "
+                          f"{' '.join(clear[c['id']]['evidence_waiver'].split())})")  # fmt: skip
+                if waived not in warnings:
+                    warnings.append(waived)
             if not _verified(c, clear):
                 why = f"{c['id']}: rights {c['rights']['status']}"
                 blockers.append(why)
@@ -289,7 +301,7 @@ def state(root: Path) -> dict:
             "render_ready": render_ready,
             "totals": {"scenes": len(scenes), "candidates": len(cands)},
             "errors": errors,
-            "warnings": [],
+            "warnings": warnings,
             "scenes": rep_scenes,
             "unpublishable": unpublishable,
             "image_integrity": [],
@@ -323,6 +335,8 @@ def _apply_state(draft: list, would: list | None, applied: list | None, selected
 
 def _evidence_ok(root: Path, x: dict) -> bool:
     ref = str(x.get("evidence") or "").strip()
+    if not ref and x.get("evidence_waiver"):
+        return True  # D-132: no evidence, under a reasoned waiver
     if ref.startswith(("http://", "https://")):
         return True
     p = root / ref
@@ -345,6 +359,13 @@ def _clearances(root: Path, cands: list[dict]) -> dict[str, dict]:
         ):
             out[c["id"]] = x
     return out
+
+
+def _basis(c: dict, clear: dict) -> str:
+    if c["id"] not in clear:
+        return "licence_metadata"
+    waived = clear[c["id"]].get("evidence_waiver")
+    return "human_attestation_waived" if waived else "human_attestation"
 
 
 def _verified(c: dict, clear: dict) -> bool:
@@ -754,7 +775,7 @@ def _import(root: Path, o: dict) -> int:
         "format": "png", "source_page_url": o.get("source-url"),
         "rights": {"status": "manual_review", "license_name": o.get("license-name"),
                    "license_url": o.get("license-url"), "creator": o.get("creator"),
-                   "credit_line": o.get("attribution"), "restrictions": [],
+                   "credit_line": _credit_line(o), "restrictions": [],
                    "reasons": ["imported: a human must clear its rights"]},
         "disclosure_label": None, "review_reasons": [], "warnings": [],
     })  # fmt: skip
@@ -766,8 +787,51 @@ def _import(root: Path, o: dict) -> int:
     return 0
 
 
+def _credit_line(o: dict) -> str:
+    """As the engine's ``build_credit_line`` for an import: always a credit, the attribution
+    given or one built from the title and creator, then the licence and source."""
+    by = f" by {o['creator']}" if o.get("creator") else ""
+    lead = o.get("attribution") or f'"{o.get("title") or "image"}"{by}'
+    parts = [lead]
+    if o.get("license-name"):
+        url = o.get("license-url")
+        parts.append(o["license-name"] + (f" ({url})" if url else ""))
+    if o.get("source-url"):
+        parts.append(f"via source: {o['source-url']}")
+    return ", ".join(parts)
+
+
 def _words(text: str) -> int:
     return len([w for w in str(text).split() if len(w) > 1])
+
+
+def _waiver_problems(c: dict, evidence: str) -> list[str]:
+    """The engine's D-132 refusals of an evidence waiver, in its words (visuals/rights.py)."""
+    r = c["rights"]
+    out = []
+    if c.get("source_type") == "generated" or c.get("synthetic"):
+        out.append("an AI-generated image (made by the image provider, or imported as "
+                   "generated) cannot waive the evidence: cite the generator's terms you "
+                   "reviewed (they always exist)")  # fmt: skip
+    elif evidence and all((r.get("license_name"), r.get("license_url"), r.get("creator"),
+                           c.get("source_page_url"), r.get("credit_line"))):  # fmt: skip
+        out.append("nothing to waive: the licence details are complete and evidence is given; "
+                   "remove evidence_waiver")  # fmt: skip
+    lic = (r.get("license_name") or "").upper()
+    if "BY" in lic.replace("-", " ").split() or lic.startswith("CC BY"):
+        credit = [w for w, have in (("required attribution", r.get("credit_line")),
+                                    ("creator", r.get("creator"))) if not have]  # fmt: skip
+        if credit:
+            fix = (
+                "import the file yourself (visuals-import) with its creator and attribution"
+                if c.get("source_type") != "import"
+                else "import the same file again with its creator and attribution "
+                "(visuals-import --creator/--attribution)"
+            )
+            out.append(f"the stated licence ({r.get('license_name')}) requires "
+                       f"{', '.join(credit)} for its credit, which a waiver cannot replace: "
+                       f"{fix}")  # fmt: skip
+    return out
 
 
 def _edit(root: Path, o: dict, mode: str) -> int:
@@ -867,11 +931,23 @@ def _edit(root: Path, o: dict, mode: str) -> int:
                 problems_.append("basis is not allowed")
             if _words(op.get("justification", "")) < 6:
                 problems_.append("justification must explain the decision (at least ~6 real words)")
-            if (op.get("acknowledgement") or "").strip() != ACKNOWLEDGEMENT:
-                problems_.append("acknowledgement must be exactly the text given in the template")
+            waiver = op.get("evidence_waiver")
             ev = str(op.get("evidence") or "").strip()
+            if waiver is not None and _words(waiver) < 6:
+                problems_.append("evidence_waiver must explain the decision (at least ~6 real "
+                                 "words): say why the evidence is incomplete")  # fmt: skip
+            want = ACKNOWLEDGEMENT if waiver is None else WAIVER_ACKNOWLEDGEMENT
+            if (op.get("acknowledgement") or "").strip() != want:
+                problems_.append(
+                    "acknowledgement must be exactly the text given in the template"
+                    if waiver is None
+                    else "acknowledgement must be exactly the waiver text given in the template "
+                    "(waiver_acknowledgement_text), since this clearance waives the evidence"
+                )
+            if waiver is not None:
+                problems_ += _waiver_problems(c, ev)
             local = not ev.startswith(("http://", "https://"))
-            if local and not (root / ev).is_file():
+            if (ev or waiver is None) and local and not (ev and (root / ev).is_file()):
                 problems_.append(f"evidence {ev!r} is not a file in the project")
             if problems_:
                 fail(i, op, "clearance_invalid", "; ".join(problems_))
@@ -884,7 +960,9 @@ def _edit(root: Path, o: dict, mode: str) -> int:
                    "justification": op["justification"], "evidence": ev,
                    "acknowledgement": op["acknowledgement"], "candidate_sha256": c["sha256"],
                    "rights_fingerprint": _fingerprint(c)}  # fmt: skip
-            if local:
+            if waiver is not None:
+                rec["evidence_waiver"] = waiver
+            if ev and local:
                 rec["evidence_sha256"] = _sha(root / ev)
             sel["rights_clearances"] = [x for x in sel["rights_clearances"]
                                         if x["candidate_id"] != c["id"]] + [rec]  # fmt: skip
@@ -1058,8 +1136,8 @@ def _apply(root: Path, o: dict, mode: str) -> int:
                    "license_name": c["rights"].get("license_name"),
                    "license_url": c["rights"].get("license_url"),
                    "attribution": c["rights"].get("credit_line"), "rights_verified": ok,
-                   "rights_basis": ("human_attestation" if c["id"] in clear else "licence_metadata")
-                   if ok else None, "fixture": bool(c.get("placeholder"))}  # fmt: skip
+                   "rights_basis": _basis(c, clear) if ok else None,
+                   "fixture": bool(c.get("placeholder"))}  # fmt: skip
             (unchanged if records.get(aid) == rec else added).append(aid)
             if not ok:
                 unverified.append(aid)
