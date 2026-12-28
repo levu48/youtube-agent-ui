@@ -16,6 +16,7 @@ import { ClaimPanel } from "@/components/research/claim-panel";
 import { CollectDialog } from "@/components/research/collect-dialog";
 import { HistoryDisclosure } from "@/components/research/decision-panel";
 import { G2Panel } from "@/components/research/g2-panel";
+import { WaiverPanel } from "@/components/research/waiver-panel";
 import { DocumentDialog } from "@/components/research/document-dialog";
 import { SnapshotReader } from "@/components/research/snapshot-reader";
 import { CompletenessPanel, RechecksPanel, UpgradeBanner } from "@/components/research/validation-panels";
@@ -24,7 +25,7 @@ import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { ApiError, CLAIM_KINDS, api, type LinkRef, type ResearchClaim, type ResearchSnapshot, type ResearchView as View } from "@/lib/api";
 import { qk } from "@/lib/queries";
-import { RESEARCH_APPROVAL, claimPresentation, displayUrl, fetchOutcome, humanize } from "@/lib/status";
+import { RESEARCH_APPROVAL, WAIVER_STATUS, claimPresentation, displayUrl, fetchOutcome, humanize } from "@/lib/status";
 
 type Tab = "claims" | "sources" | "validation";
 const TABS: { id: Tab; label: string }[] = [
@@ -61,7 +62,13 @@ export function ResearchView() {
 
   const title = project.data?.display_name ?? projectId;
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
-  const g2 = v?.report ? RESEARCH_APPROVAL[v.report.approval_status] : null;
+  // An active waiver passes G2 unless the research is approved and approvable (the engine's
+  // rule, engine D-133): the header then says so, never "approved" or "not approved" alone.
+  const g2 = v?.report
+    ? !(v.report.approval_status === "approved" && v.report.approvable) && v.report.waiver?.status === "active"
+      ? WAIVER_STATUS.active
+      : RESEARCH_APPROVAL[v.report.approval_status]
+    : null;
   const editorial = v?.report?.items.find((i) => i.code === "editorial_not_current" && i.blocking);
   // The backend says whether a research job is running; the last job card stays visible.
   const busy = Boolean(v?.active_job_id) || plan.isPending;
@@ -105,6 +112,7 @@ export function ResearchView() {
             <ErrorState title="The engine could not check the research" message={v.report_error.message} onRetry={() => view.refetch()} />
           ) : null}
           {activeJob ? <JobCard jobId={activeJob} title="Research job" /> : null}
+          <WaiverPanel projectId={projectId} view={v} disabled={busy ? "A job is running for this project." : null} editorial={editorial?.detail ?? null} />
           {!v.started ? (
             <EmptyState
               icon={ListChecks}
@@ -112,7 +120,9 @@ export function ResearchView() {
               description={
                 editorial
                   ? `Research needs an approved draft first. ${editorial.detail}`
-                  : "Prepare claims: the engine lists the factual statements of the narration, without an LLM and without network access."
+                  : v.report?.waiver?.status === "active"
+                    ? "The research is waived. Preparing claims changes the research, so the waiver goes out of date and must be recorded again."
+                    : "Prepare claims: the engine lists the factual statements of the narration, without an LLM and without network access."
               }
               action={
                 editorial ? (

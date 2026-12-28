@@ -84,9 +84,13 @@ def state(root: Path) -> tuple[str, bool]:
 
 
 def gate(root: Path, approvable: bool) -> str:
+    import fake_research_waiver as W
+
     status, applied = state(root)
     if status == "approved":
         return "approved" if applied else "approved_not_applied"
+    if W.status(root) == "active":
+        return "waived"
     return "needs_review" if R._read(root, "research-plan.json", None) else "pending"
 
 
@@ -144,9 +148,13 @@ def approve(root: Path, o: dict, mode: str) -> int:
         return R._error("not_approvable", 14, f"research is not approvable:\n{lines}")
     status, _ = state(root)
     rec = R._read(root, APPROVAL, None)
+    import fake_research_waiver as W
+
     if status == "approved" and rec:
+        superseded = W.supersede(root)
         out = {"ok": True, "status": "already_approved", "approval": rec}
         out["revision"] = R.revision(root)
+        out["waiver_superseded"] = superseded
         print(json.dumps(out, ensure_ascii=False))
         return 0
     rec = {
@@ -161,7 +169,9 @@ def approve(root: Path, o: dict, mode: str) -> int:
         "meaning": MEANING,
     }
     R._write(root, APPROVAL, rec)
-    out = {"ok": True, "status": "approved", "approval": rec, "revision": R.revision(root)}
+    superseded = W.supersede(root)
+    out = {"ok": True, "status": "approved", "approval": rec, "revision": R.revision(root),
+           "waiver_superseded": superseded}  # fmt: skip
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -245,8 +255,17 @@ def export(root: Path, o: dict) -> int:
 
 
 def production_stages(root: Path, stages: list[dict]) -> list[dict]:
-    """Once research has started: G1 and G2 as production-status reports them."""
-    if R._read(root, "research-plan.json", None) is None:
+    """G1 and G2 as production-status reports them. Before research has started (no plan,
+    no waiver), only a current G1 adds the engine's ``G2 research: pending`` row."""
+    started = (
+        R._read(root, "research-plan.json", None) is not None
+        or (root / "research-waiver.json").is_file()
+    )
+    if not started:
+        if (root / "review.json").is_file() and g1(root) in ("approved", "stale_after_apply"):
+            return [*stages, {"stage": "research", "mode": None, "status": "pending",
+                              "detail": "G2 research: pending",
+                              "next_action": "ytagent resume --through research"}]  # fmt: skip
         return stages
     g = g1(root)
     out = []
@@ -258,6 +277,7 @@ def production_stages(root: Path, stages: list[dict]) -> list[dict]:
     if g in ("approved", "stale_after_apply"):
         g2 = gate(root, False)
         out.append({"stage": "research", "mode": None,
-                    "status": "completed" if g2 == "approved" else "needs_review",
+                    "status": "completed" if g2 in ("approved", "waived")
+                    else ("pending" if g2 == "pending" else "needs_review"),
                     "detail": f"G2 research: {g2}", "next_action": None})  # fmt: skip
     return out

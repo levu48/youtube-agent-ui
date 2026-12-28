@@ -283,6 +283,15 @@ class EngineService:
         async with self._sem:
             return await self.cli.run(args, timeout=self.read_timeout)
 
+    async def research_waive(self, root: Path, *, revoke: bool = False, **kw: Any) -> EngineResult:
+        args = (
+            commands.research_waive_revoke_args(root, **kw)
+            if revoke
+            else commands.research_waive_args(root, **kw)
+        )
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
+
     # ------------------------------------------------------------------ visuals (M4)
 
     async def visuals_state(self, root: Path) -> dict[str, Any]:

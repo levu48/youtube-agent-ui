@@ -280,6 +280,7 @@ def main() -> int:
             "research-approve",
             "research-apply",
             "research-export",
+            "research-waive",
             "visuals-state",
             "visuals-plan",
             "visuals-acquire",
