@@ -288,7 +288,10 @@ function ApproveDialog({
     mutationFn: () => api.researchApprove(projectId, { expected_revision: revision, reviewer: reviewer.trim(), ...(comment.trim() ? { comment: comment.trim() } : {}), confirm: true }),
     onSuccess: (r) => {
       onDone(r);
-      toast.success(r.result.status === "already_approved" ? "The research was already approved" : `Research approved by ${r.result.approval.reviewer}`);
+      toast.success(
+        (r.result.status === "already_approved" ? "The research was already approved" : `Research approved by ${r.result.approval.reviewer}`) +
+          (r.result.waiver_superseded ? ". The research waiver is replaced by this approval." : ""),
+      );
     },
   });
   const items =

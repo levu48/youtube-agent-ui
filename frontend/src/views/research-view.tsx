@@ -16,6 +16,7 @@ import { ClaimPanel } from "@/components/research/claim-panel";
 import { CollectDialog } from "@/components/research/collect-dialog";
 import { HistoryDisclosure } from "@/components/research/decision-panel";
 import { G2Panel } from "@/components/research/g2-panel";
+import { WaiverPanel } from "@/components/research/waiver-panel";
 import { DocumentDialog } from "@/components/research/document-dialog";
 import { SnapshotReader } from "@/components/research/snapshot-reader";
 import { CompletenessPanel, RechecksPanel, UpgradeBanner } from "@/components/research/validation-panels";
@@ -105,6 +106,7 @@ export function ResearchView() {
             <ErrorState title="The engine could not check the research" message={v.report_error.message} onRetry={() => view.refetch()} />
           ) : null}
           {activeJob ? <JobCard jobId={activeJob} title="Research job" /> : null}
+          {!editorial ? <WaiverPanel projectId={projectId} view={v} disabled={busy ? "A job is running for this project." : null} /> : null}
           {!v.started ? (
             <EmptyState
               icon={ListChecks}
@@ -112,7 +114,9 @@ export function ResearchView() {
               description={
                 editorial
                   ? `Research needs an approved draft first. ${editorial.detail}`
-                  : "Prepare claims: the engine lists the factual statements of the narration, without an LLM and without network access."
+                  : v.report?.waiver?.status === "active"
+                    ? "The research is waived. Preparing claims changes the research, so the waiver goes out of date and must be recorded again."
+                    : "Prepare claims: the engine lists the factual statements of the narration, without an LLM and without network access."
               }
               action={
                 editorial ? (

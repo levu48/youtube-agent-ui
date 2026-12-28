@@ -54,6 +54,8 @@ const OK: [Tone, Presentation["icon"]] = ["success", CheckCircle2];
 const WAIT: [Tone, Presentation["icon"]] = ["warning", UserCheck];
 const NONE: [Tone, Presentation["icon"]] = ["neutral", CircleDashed];
 const BAD: [Tone, Presentation["icon"]] = ["danger", XCircle];
+/** Passed, but without verified research (engine D-133): never shown as plain success. */
+const WAIVED: [Tone, Presentation["icon"]] = ["warning", AlertTriangle];
 const NA: [Tone, Presentation["icon"]] = ["neutral", Minus];
 
 /** Every gate value the engine reports at `bf795b5` (`gates.py`, `orchestrator.gate_map`),
@@ -63,7 +65,9 @@ const GATE_VALUES: Record<string, Record<string, [Tone, Presentation["icon"]]>> 
     approved: OK, stale_after_apply: WAIT, not_approved: WAIT, stale: WAIT, missing: NONE,
     invalid: BAD, recovery_required: BAD,
   },
-  "G2 research": { approved: OK, approved_not_applied: WAIT, needs_review: WAIT, pending: NONE, recovery_required: BAD },
+  "G2 research": {
+    approved: OK, approved_not_applied: WAIT, waived: WAIVED, needs_review: WAIT, pending: NONE, recovery_required: BAD,
+  },
   "G3 visuals": { ready: OK, needs_review: WAIT, pending: NONE },
   voice: { catalog_accepted: OK, human_attestation: OK, not_cleared: WAIT, none: NONE },
   "G4 final cut": {

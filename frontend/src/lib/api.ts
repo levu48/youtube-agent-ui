@@ -416,6 +416,36 @@ export interface ResearchReport {
   claims: ResearchClaim[];
   coverage: { sentences: number; covered: number; uncovered: { scene_id: string; start: number; end: number; text: string }[] };
   revision: string;
+  /** Engine D-133: the research waiver; absent from engines before it. */
+  waiver?: ResearchWaiverView;
+}
+
+/** `none`, `active` (G2 waived while the research is not approved), `stale` (the draft or
+ * research changed since), `revoked`, `superseded` (by a research approval), `untrusted`. */
+export type WaiverStatus = "none" | "active" | "stale" | "revoked" | "superseded" | "untrusted";
+
+export interface ResearchWaiverRecord {
+  status: "active" | "revoked" | "superseded";
+  reviewer: string;
+  waived_at: string | null;
+  reason: string;
+  revoked_by: string | null;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+  superseded_at: string | null;
+}
+
+export interface ResearchWaiverView {
+  status: WaiverStatus;
+  record: ResearchWaiverRecord | null;
+  /** The exact sentence `research-waive --acknowledge` needs. */
+  acknowledgement: string;
+}
+
+export interface ResearchWaiveResult {
+  status: "waived" | "already_waived" | "revoked" | "already_revoked";
+  revision: string | null;
+  waiver: ResearchWaiverRecord;
 }
 
 export interface ResearchSource {
@@ -476,6 +506,8 @@ export interface ResearchView {
 export interface ResearchApproveResult {
   status: "approved" | "already_approved";
   revision: string | null;
+  /** Engine D-133: an earlier research waiver was superseded by this approval. */
+  waiver_superseded?: boolean;
   approval: { reviewer: string; approved_at: string; comment: string | null; policy_version: string; meaning: string };
 }
 export interface ResearchApplyResult {
@@ -886,6 +918,10 @@ export const api = {
   narration: (id: string) => request<NarrationView>(`/projects/${encodeURIComponent(id)}/draft/narration`),
   researchApprove: (id: string, body: { expected_revision: string; reviewer: string; comment?: string; confirm: true }) =>
     post<{ result: ResearchApproveResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/approve`, body),
+  researchWaive: (id: string, body: { expected_revision: string; reviewer: string; reason: string; acknowledgement: string; confirm: true }) =>
+    post<{ result: ResearchWaiveResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/waive`, body),
+  researchWaiveRevoke: (id: string, body: { expected_revision: string; reviewer: string; reason?: string; confirm: true }) =>
+    post<{ result: ResearchWaiveResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/waive/revoke`, body),
   researchApply: (id: string, expected_revision: string) =>
     post<{ result: ResearchApplyResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/apply`, {
       expected_revision,

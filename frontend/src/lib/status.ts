@@ -218,10 +218,20 @@ export const RESEARCH_APPROVAL: Record<string, Presentation> = {
   not_approved: { label: "G2 not approved", tone: "neutral", icon: CircleDashed },
 };
 
+/** The research waiver's state as research-check reports it (engine D-133). */
+export const WAIVER_STATUS: Record<string, Presentation> = {
+  active: { label: "Waived: G2 passed without verified research", tone: "warning", icon: AlertTriangle },
+  stale: { label: "Waiver out of date: the draft or research changed", tone: "warning", icon: AlertTriangle },
+  revoked: { label: "Waiver revoked", tone: "neutral", icon: Ban },
+  superseded: { label: "Waiver replaced by a research approval", tone: "neutral", icon: CircleDashed },
+  untrusted: { label: "Waiver modified outside the tool: not trusted", tone: "danger", icon: XCircle },
+};
+
 /** G1 and G2 as production-status reports them (`G1 editorial: …`, `G2 research: …`). */
 export const GATE_LABEL: Record<string, Presentation> = {
   approved: { label: "Approved", tone: "success", icon: CheckCircle2 },
   approved_not_applied: { label: "Approved, claim IDs not applied yet", tone: "info", icon: CircleDot },
+  waived: { label: "Waived: research not verified", tone: "warning", icon: AlertTriangle },
   stale_after_apply: { label: "Out of date after apply: approve the draft again", tone: "warning", icon: AlertTriangle },
   stale: { label: "Out of date", tone: "warning", icon: AlertTriangle },
   needs_review: { label: "Needs review", tone: "neutral", icon: CircleDashed },

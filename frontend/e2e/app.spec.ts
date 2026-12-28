@@ -907,6 +907,44 @@ function png(width: number, height: number, rgb: [number, number, number]): Buff
   ]);
 }
 
+test("research waiver (engine D-133): waive with a reason and the engine's statement, then revoke", async ({ page }) => {
+  test.setTimeout(180_000);
+  const api = await backend(page);
+  const slug = "research-waiver";
+  const p = `/projects/${slug}`;
+  await api.post("/projects", { ...G2.project, slug });
+  await api.job(`${p}/draft-jobs`, { provider: "fixture" });
+  const { review_token } = await api.get(`${p}/draft`);
+  await api.post(`${p}/draft/approve`, { reviewer: G2.approver, confirm: true, review_token });
+
+  await page.goto(`/projects/${slug}/research`);
+  const panel = page.getByRole("region", { name: "Publish without verified research" });
+  await panel.getByRole("button", { name: /Waive research…/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Publish without verified research?" })).toBeVisible();
+  await dialog.getByLabel(/Reviewer/).fill(G2.approver);
+  await dialog.getByLabel(/Why this video/).fill("A personal travel diary video: the narration is my own recollection, not history.");
+  const submit = dialog.getByRole("button", { name: "Waive research" });
+  await expect(submit).toBeDisabled(); // the statement is not agreed yet
+  await dialog.getByRole("checkbox").check();
+  await settled(dialog);
+  await axe(page);
+  await submit.click();
+  await expect(dialog).toBeHidden();
+  await expect(panel.getByText("Waived: G2 passed without verified research")).toBeVisible();
+  await expect(panel.getByText(/my own recollection/)).toBeVisible();
+  await expect(page.getByText(/Preparing claims changes the research/)).toBeVisible();
+  expect((await api.get(`${p}/research`)).gates.g2).toBe("waived");
+
+  await panel.getByRole("button", { name: /Revoke the waiver…/ }).click();
+  await dialog.getByLabel(/Reviewer/).fill(G2.reviewer);
+  await dialog.getByRole("button", { name: "Revoke the waiver" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(panel.getByText("Waiver revoked")).toBeVisible();
+  await expect(panel.getByRole("button", { name: /Waive research again…/ })).toBeVisible();
+  expect((await api.get(`${p}/research`)).gates.g2).not.toBe("waived");
+});
+
 test("visuals: plan, a search bound to the engine preview, the gallery, an import", async ({ page }) => {
   test.setTimeout(240_000);
   const api = await backend(page);
