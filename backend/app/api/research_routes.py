@@ -31,6 +31,8 @@ from app.research_schemas import (
     ResearchApproveRequest,
     ResearchEditRequest,
     ResearchExportRequest,
+    ResearchWaiveRequest,
+    ResearchWaiveRevokeRequest,
 )
 from app.state import AppState, get_state
 
@@ -257,6 +259,8 @@ def _write_failure(res, what: str) -> ApiError:
         return ApiError(422, "not_approvable", first or f"The engine refused to {what}.", {
             "items": items,
         })  # fmt: skip
+    if code == "research_waiver_refused":
+        return ApiError(409, "research_waiver_refused", first or f"The engine refused to {what}.")
     if code == "invalid_input":
         return ApiError(422, "invalid_edit", f"The engine refused to {what}: {first}", {
             "errors": [{"loc": "", "msg": first, "code": "invalid_input"}],
@@ -489,6 +493,7 @@ async def research_approve(project_id: str, body: ResearchApproveRequest, s: Sta
         "result": {
             "status": data.get("status"),
             "revision": _revision_or_none(data.get("revision")),
+            "waiver_superseded": data.get("waiver_superseded") is True,  # engine D-133
             "approval": {
                 k: approval.get(k)
                 for k in ("reviewer", "approved_at", "comment", "policy_version", "meaning")
@@ -541,3 +546,62 @@ async def research_export(project_id: str, body: ResearchExportRequest, s: State
         },
         "research": await research_view(s, row, root),
     }
+
+
+# ---------------------------------------------------------------------- waiver (engine D-133)
+
+
+def _waiver_result(data: dict) -> dict:
+    waiver = data.get("waiver") if isinstance(data.get("waiver"), dict) else {}
+    keep = ("status", "reviewer", "waived_at", "reason", "revoked_by", "revoked_at",
+            "revoke_reason", "superseded_at")  # fmt: skip
+    return {
+        "status": data.get("status"),
+        "revision": _revision_or_none(data.get("revision")),
+        "waiver": {k: waiver.get(k) for k in keep},
+    }
+
+
+@router.post("/projects/{project_id}/research/waive")
+async def research_waive(project_id: str, body: ResearchWaiveRequest, s: State) -> dict:
+    """Publish without verified research: ``research-waive --expect-revision`` (engine
+    D-133). The engine refuses when the research is approved and current, without a current
+    G1, or when the reason or acknowledgement is not acceptable; a refusal records nothing."""
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    data = await _engine_write(
+        s,
+        row,
+        "waive the research",
+        lambda: s.engine.research_waive(
+            root,
+            expect_revision=body.expected_revision,
+            reviewer=body.reviewer,
+            reason=body.reason,
+            acknowledgement=body.acknowledgement,
+        ),
+    )
+    return {"result": _waiver_result(data), "research": await research_view(s, row, root)}
+
+
+@router.post("/projects/{project_id}/research/waive/revoke")
+async def research_waive_revoke(
+    project_id: str, body: ResearchWaiveRevokeRequest, s: State
+) -> dict:
+    """Revoke the research waiver (``research-waive --revoke``): G2 needs verified research
+    again. The record stays, marked revoked."""
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    data = await _engine_write(
+        s,
+        row,
+        "revoke the research waiver",
+        lambda: s.engine.research_waive(
+            root,
+            revoke=True,
+            expect_revision=body.expected_revision,
+            reviewer=body.reviewer,
+            reason=body.reason,
+        ),
+    )
+    return {"result": _waiver_result(data), "research": await research_view(s, row, root)}

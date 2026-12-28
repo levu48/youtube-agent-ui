@@ -40,6 +40,8 @@ def _sha(p: Path) -> str | None:
 
 def revision(root: Path) -> str:
     files = {rel: _sha(root / rel) for rel in FILES}
+    if (waiver := _sha(root / "research-waiver.json")) is not None:  # D-133: once it exists
+        files["research-waiver.json"] = waiver
     blob = json.dumps(
         {"files": files, "narration_fingerprint": None, "scheme": "m5-research-revision-1"},
         sort_keys=True,
@@ -252,6 +254,9 @@ def check(root: Path) -> int:
         "coverage": {"sentences": len(claims), "covered": len(claims), "uncovered": [], "note": ""},
         "revision": revision(root),
     }
+    import fake_research_waiver as W
+
+    report["waiver"] = W.view(root)
     print(json.dumps(report, ensure_ascii=False))
     return 0 if approvable else 14
 
@@ -550,4 +555,8 @@ def main(cmd: str, root: Path, o: dict, argv: list[str]) -> int:
         return G.apply(root, o)
     if cmd == "research-export":
         return G.export(root, o)
+    if cmd == "research-waive":
+        import fake_research_waiver as W
+
+        return W.waive(root, o, argv)
     return _error("invalid_input", 2, f"unknown command {cmd}")

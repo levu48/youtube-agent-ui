@@ -1318,6 +1318,95 @@ def test_clearance_evidence_waiver_with_real_engine(settings):
         assert rec["rights_basis"] == "human_attestation_waived"
 
 
+def test_research_waiver_with_real_engine(settings):
+    """D-133 through the UI, offline: with no research at all, a named reviewer waives it with
+    the engine's own acknowledgement (proving the fake's copy is the engine's). G2 is then
+    ``waived`` in the UI and the CLI; revoking blocks it again; research work after a new
+    waiver makes it stale."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the fake's modules
+    import fake_research_waiver as FW
+
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root_real / "hcm-demo"
+    reason = "A personal travel diary video: the narration is my own recollection, not history."
+    with Client(create_app(settings)) as c:
+        assert c.post("/api/v1/projects", json=PROJECT).status_code == 201
+        job_id = c.post(f"{api}/draft-jobs", json={"provider": "fixture"}).json()["job_id"]
+        wait_for(
+            lambda: c.get(f"/api/v1/jobs/{job_id}").json()["status"] == "succeeded", timeout=60
+        )
+        draft = c.get(f"{api}/draft").json()
+        r = c.post(f"{api}/draft/approve",
+                   json={"reviewer": "Nguyễn Văn A", "confirm": True,
+                         "review_token": draft["review_token"]})  # fmt: skip
+        assert r.status_code == 200, r.text
+
+        view = c.get(f"{api}/research").json()
+        waiver = view["report"]["waiver"]
+        assert waiver["status"] == "none" and waiver["record"] is None
+        assert waiver["acknowledgement"] == FW.ACKNOWLEDGEMENT
+
+        def waive(**kw):
+            ack = waiver["acknowledgement"]
+            body = {"expected_revision": c.get(f"{api}/research").json()["revision"],
+                    "reviewer": "Trần Thị B", "reason": reason, "acknowledgement": ack,
+                    "confirm": True, **kw}  # fmt: skip
+            return c.post(f"{api}/research/waive", json=body)
+
+        def revoke(**kw):
+            body = {"expected_revision": c.get(f"{api}/research").json()["revision"],
+                    "reviewer": "Nguyễn Văn A", "confirm": True, **kw}  # fmt: skip
+            return c.post(f"{api}/research/waive/revoke", json=body)
+
+        r = waive(reason="because")
+        assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_edit", r.text
+        r = waive(acknowledgement="I agree.")
+        assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_edit", r.text
+        r = revoke()
+        assert r.status_code == 409, r.text
+        assert r.json()["error"]["code"] == "research_waiver_refused"
+        assert not (root / "research-waiver.json").exists()
+
+        r = waive()
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert out["result"]["status"] == "waived"
+        assert out["result"]["waiver"]["reviewer"] == "Trần Thị B"
+        assert out["research"]["report"]["waiver"]["status"] == "active"
+        assert out["research"]["gates"]["g2"] == "waived"
+        assert out["result"]["revision"] == out["research"]["revision"]
+        assert waive().json()["result"]["status"] == "already_waived"
+        check = json.loads(_cli("research-check", f"--project-root={root}", "--json").stdout)
+        assert (
+            check["waiver"]["status"] == "active" and check["revision"] == out["result"]["revision"]
+        )
+        status = json.loads(_cli("production-status", f"--project-root={root}", "--json").stdout)
+        details = {s["stage"]: s["detail"] for s in status["stages"]}
+        assert details["research"] == "G2 research: waived"
+
+        r = revoke(reason="We will research it after all.")
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert out["result"]["status"] == "revoked"
+        assert out["result"]["waiver"]["revoke_reason"] == "We will research it after all."
+        assert out["research"]["report"]["waiver"]["status"] == "revoked"
+        assert out["research"]["gates"]["g2"] != "waived"
+
+        # Research work after a new waiver makes it stale.
+        assert waive().status_code == 200
+        rev = c.get(f"{api}/research").json()["revision"]
+        jid = c.post(f"{api}/research/plan", json={"expected_revision": rev}).json()["job_id"]
+        wait_for(
+            lambda: c.get(f"/api/v1/jobs/{jid}").json()["status"] in ("succeeded", "failed"),
+            timeout=90,
+        )
+        view = c.get(f"{api}/research").json()
+        assert view["report"]["waiver"]["status"] == "stale"
+        assert view["gates"]["g2"] != "waived"
+
+
 def _cli_json(*args: str) -> dict:
     out = subprocess.run(
         ["uv", "run", "--no-sync", "ytagent", *args],

@@ -338,6 +338,25 @@ class ResearchApproveRequest(_Strict):
     confirm: Literal[True]
 
 
+class ResearchWaiveRequest(_Strict):
+    """G2 without verified research (engine D-133), at the revision the reviewer looked at.
+    ``acknowledgement`` must be the engine's exact sentence (research-check's
+    ``waiver.acknowledgement``); the engine judges it and the reason."""
+
+    expected_revision: str = Field(pattern=HEX64)
+    reviewer: Short
+    reason: Annotated[str, Field(min_length=1, max_length=2000)]
+    acknowledgement: Annotated[str, Field(min_length=1, max_length=500)]
+    confirm: Literal[True]
+
+
+class ResearchWaiveRevokeRequest(_Strict):
+    expected_revision: str = Field(pattern=HEX64)
+    reviewer: Short
+    reason: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
+    confirm: Literal[True]
+
+
 class ResearchApplyRequest(_Strict):
     expected_revision: str = Field(pattern=HEX64)
     confirm: Literal[True]

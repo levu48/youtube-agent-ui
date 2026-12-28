@@ -1,0 +1,154 @@
+"""The research waiver for the fake engine (mirrors engine D-133 at feat/research-waiver,
+simplified; no journal, so never ``untrusted``).
+
+``research-waive --reviewer --reason --acknowledge [--revoke] --expect-revision --json``
+records ``research-waiver.json`` bound to the input, outline, script, the narration and the
+research files that exist. Refusals: a changed revision (``revision_mismatch``), a generic
+reviewer, a short reason or the wrong acknowledgement (``invalid_input``, exit 2), no current
+G1 (``g1_not_current``, exit 12) and approved, current research (``research_waiver_refused``,
+exit 2). ``research-check --json`` reports ``waiver``; G2 is ``waived`` while it is active and
+the research is not approved.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import fake_research as R
+
+WAIVER = "research-waiver.json"
+ACKNOWLEDGEMENT = (
+    "I am publishing this video without verified research. I take personal responsibility "
+    "for its factual claims, which the tool did not check, and I understand that its credits "
+    "and report will say that the research was waived."
+)
+DRAFT_BINDS = ("input.json", "outline.json", "script.json")
+RESEARCH_BINDS = (
+    "research-plan.json",
+    "evidence.json",
+    "research-review.json",
+    "research.json",
+    "render/research/snapshots.json",
+    "research-approval.json",
+)
+GENERIC = ("reviewer", "admin", "user", "test", "unknown")
+PLACEHOLDERS = ("n/a", "na", "none", "tbd", "todo", "test", "...")
+
+
+def _narration(root: Path) -> str | None:
+    sb = R._read(root, "storyboard.draft.json", None)
+    if not sb:
+        return None
+    text = json.dumps([s.get("narration") for s in sb.get("scenes", [])], ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def binding(root: Path) -> dict[str, str]:
+    out = {rel: R._sha(root / rel) or "" for rel in DRAFT_BINDS}
+    out["narration_fingerprint"] = _narration(root) or ""
+    out.update({rel: h for rel in RESEARCH_BINDS if (h := R._sha(root / rel))})
+    return out
+
+
+def status(root: Path) -> str:
+    rec = R._read(root, WAIVER, None)
+    if rec is None:
+        return "none"
+    if rec.get("status") in ("revoked", "superseded"):
+        return rec["status"]
+    return "active" if rec.get("bound") == binding(root) else "stale"
+
+
+def view(root: Path) -> dict:
+    return {
+        "status": status(root),
+        "record": R._read(root, WAIVER, None),
+        "acknowledgement": ACKNOWLEDGEMENT,
+    }
+
+
+def supersede(root: Path) -> bool:
+    """research-approve: an active or stale waiver is superseded for good."""
+    if status(root) not in ("active", "stale"):
+        return False
+    rec = R._read(root, WAIVER, {})
+    R._write(root, WAIVER, {**rec, "status": "superseded", "superseded_at": "2026-11-23T12:00:01Z"})
+    return True
+
+
+def _flat(value: str | None) -> str:
+    return " ".join((value or "").split())
+
+
+def _reason_problem(reason: str) -> str | None:
+    if reason.casefold() in PLACEHOLDERS or len(reason) < 40 or len(reason.split()) < 6:
+        return "--reason must be a real explanation (at least 40 characters and 6 words)"
+    if len(reason) > 2000:
+        return "--reason must be at most 2000 characters"
+    return None
+
+
+def _ok(status_: str, rec: dict, root: Path) -> int:
+    out = {"ok": True, "status": status_, "waiver": rec, "revision": R.revision(root)}
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def waive(root: Path, o: dict, argv: list[str]) -> int:
+    import fake_research_g2 as G
+
+    if (err := R._expect(root, o)) is not None:
+        return err
+    who = _flat(o.get("reviewer"))
+    if not who or who.casefold() in GENERIC:
+        return R._error("invalid_input", 2, "--reviewer must name a real person")
+    revoke = "--revoke" in argv
+    if revoke:
+        if "acknowledge" in o:
+            return R._error("invalid_input", 2, "--acknowledge cannot be used with --revoke")
+        st = status(root)
+        if st == "none":
+            return R._error("research_waiver_refused", 2, "there is no research waiver to revoke")
+        if st == "superseded":
+            msg = "the research waiver was already superseded by a research approval"
+            return R._error("research_waiver_refused", 2, msg)
+        rec = R._read(root, WAIVER, {})
+        if st == "revoked":
+            return _ok("already_revoked", rec, root)
+        why = _flat(o.get("reason")) or None
+        rec = {**rec, "status": "revoked", "revoked_by": who,
+               "revoked_at": "2026-11-23T12:00:02Z", "revoke_reason": why}  # fmt: skip
+        R._write(root, WAIVER, rec)
+        return _ok("revoked", rec, root)
+    reason = _flat(o.get("reason"))
+    if (problem := _reason_problem(reason)) is not None:
+        return R._error("invalid_input", 2, problem)
+    if _flat(o.get("acknowledge")) != ACKNOWLEDGEMENT:
+        return R._error("invalid_input", 2, f'--acknowledge must be exactly: "{ACKNOWLEDGEMENT}"')
+    if G.g1(root) not in ("approved", "stale_after_apply"):
+        msg = f"research-waive needs current M3 editorial approval: {G.g1(root)}"
+        return R._error("g1_not_current", 12, msg)
+    approval, _ = G.state(root)
+    if approval == "approved":
+        msg = "the research is approved and current: there is nothing to waive"
+        return R._error("research_waiver_refused", 2, msg)
+    rec = R._read(root, WAIVER, None)
+    if status(root) == "active" and rec["reviewer"] == who and rec["reason"] == reason:
+        return _ok("already_waived", rec, root)
+    rec = {
+        "status": "active",
+        "reviewer": who,
+        "waived_at": "2026-11-23T12:00:00Z",
+        "reason": reason,
+        "acknowledgement": ACKNOWLEDGEMENT,
+        "bound": binding(root),
+        "revoked_by": None,
+        "revoked_at": None,
+        "revoke_reason": None,
+        "superseded_at": None,
+        "meaning": "G2 waived: the research was not verified.",
+    }
+    R._write(root, WAIVER, rec)
+    return _ok("waived", rec, root)

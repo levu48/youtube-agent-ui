@@ -29,6 +29,9 @@ FIELD_LIMITS = {
     # Engine ReviewRecord limits (models.py): reviewer 1-200, comment <= 2000.
     "reviewer": (1, 200),
     "comment": (0, 2000),
+    # Engine D-133 research waiver: reason and revoke reason at most 2000 characters.
+    "reason": (1, 2000),
+    "acknowledgement": (1, 500),
 }
 
 
@@ -51,6 +54,7 @@ class EngineOp(StrEnum):
     RESEARCH_APPROVE = "research-approve"
     RESEARCH_APPLY = "research-apply"
     RESEARCH_EXPORT = "research-export"
+    RESEARCH_WAIVE = "research-waive"
     VISUALS_STATE = "visuals-state"
     VISUALS_PLAN = "visuals-plan"
     VISUALS_ACQUIRE = "visuals-acquire"
@@ -470,6 +474,42 @@ def research_export_args(root: Path, *, expect_revision: str) -> list[str]:
     """Write sources.md, the citation plan and the report. Never ``--replace-output``: a
     hand-edited export is refused by the engine and left for the CLI."""
     return [EngineOp.RESEARCH_EXPORT.value, _root(root), _revision(expect_revision), "--json"]
+
+
+def _single_line(name: str, value: str) -> str:
+    if any(ch in value for ch in "\r\n\t"):
+        raise ArgumentError(f"{name} must be a single line")
+    return value
+
+
+def research_waive_args(
+    root: Path, *, expect_revision: str, reviewer: str, reason: str, acknowledgement: str
+) -> list[str]:
+    """G2 without verified research (engine D-133): a named reviewer's recorded waiver, at
+    the revision they looked at. The reason's quality (at least 40 characters and 6 words,
+    not a placeholder) and the exact acknowledgement are the engine's to judge."""
+    who = _single_line("reviewer", clean_text("reviewer", reviewer, required=True) or "")
+    why = clean_text("reason", reason, required=True) or ""
+    ack = _single_line(
+        "acknowledgement", clean_text("acknowledgement", acknowledgement, required=True) or ""
+    )
+    return [
+        EngineOp.RESEARCH_WAIVE.value, _root(root), f"--reviewer={who}", f"--reason={why}",
+        f"--acknowledge={ack}", _revision(expect_revision), "--json",
+    ]  # fmt: skip
+
+
+def research_waive_revoke_args(
+    root: Path, *, expect_revision: str, reviewer: str, reason: str | None = None
+) -> list[str]:
+    """Revoke the research waiver (engine D-133): G2 needs verified research again. Never
+    with ``--acknowledge`` (the engine refuses it with ``--revoke``)."""
+    who = _single_line("reviewer", clean_text("reviewer", reviewer, required=True) or "")
+    argv = [EngineOp.RESEARCH_WAIVE.value, _root(root), f"--reviewer={who}", "--revoke"]
+    why = clean_text("reason", reason)
+    if why is not None:
+        argv.append(f"--reason={why}")
+    return [*argv, _revision(expect_revision), "--json"]
 
 
 # ---------------------------------------------------------------------- visuals (M4, D-122)
