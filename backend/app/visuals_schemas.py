@@ -26,8 +26,9 @@ MAX_OPERATIONS = 200
 MAX_SHOTS = 20
 MOTIONS = ("static", "slow_zoom", "slow_zoom_out", "pan_left", "pan_right")
 FITS = ("auto", "cover", "contain")
-# visuals/models.py CLEARANCE_BASES and CLEARANCE_ACKNOWLEDGEMENT. The acknowledgement must be
-# sent exactly; the real-engine integration test proves this copy is the engine's.
+# visuals/models.py CLEARANCE_BASES, CLEARANCE_ACKNOWLEDGEMENT and (D-132)
+# CLEARANCE_WAIVER_ACKNOWLEDGEMENT. An acknowledgement must be sent exactly; the real-engine
+# integration test proves these copies are the engine's.
 CLEARANCE_BASES = (
     "license_confirmed_at_source",
     "public_domain_confirmed",
@@ -38,6 +39,11 @@ CLEARANCE_BASES = (
 CLEARANCE_ACKNOWLEDGEMENT = (
     "I reviewed the source and licence of this exact image and take responsibility for this "
     "rights decision. The tool did not verify it and it is not legal advice."
+)
+CLEARANCE_WAIVER_ACKNOWLEDGEMENT = (
+    "I confirm the rights to use this exact image although its licence details or documentary "
+    "evidence are incomplete, and take personal responsibility for this decision. The tool did "
+    "not verify it and it is not legal advice."
 )
 
 SceneId = Annotated[str, Field(pattern=commands.SCENE_ID_RE.pattern)]
@@ -97,8 +103,16 @@ class ClearanceSet(_Op):
         "own_work", "provider_terms_reviewed",
     ]  # fmt: skip
     justification: Annotated[str, Field(min_length=1, max_length=4000)]
-    evidence: Annotated[str, Field(min_length=1, max_length=2000)]
+    # Empty only under an evidence waiver (engine D-132); the engine decides the rest.
+    evidence: Annotated[str, Field(max_length=2000)] = ""
+    evidence_waiver: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
     acknowledgement: Annotated[str, Field(min_length=1, max_length=500)]
+
+    @model_validator(mode="after")
+    def _evidence_or_waiver(self) -> ClearanceSet:
+        if not self.evidence.strip() and self.evidence_waiver is None:
+            raise ValueError("name the evidence, or waive it with a reason (evidence_waiver)")
+        return self
 
 
 class ClearanceRevoke(_Op):

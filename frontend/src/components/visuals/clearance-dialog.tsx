@@ -10,7 +10,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { VisualsError } from "@/components/visuals/visuals-error";
 import { useVisualsEdit } from "@/hooks/use-visuals-edit";
-import { candidateImageUrl, type VisualCandidate, type VisualsView } from "@/lib/api";
+import { candidateImageUrl, type VisualCandidate, type VisualsOperation, type VisualsView } from "@/lib/api";
+import { aiGenerated, justificationOk, missingEvidence, waiverRefusal } from "@/lib/clearance";
 import { CLEARANCE_BASIS } from "@/lib/status";
 
 /** What the dialog was opened on. It never follows a later view: a change to any of these
@@ -44,16 +45,6 @@ export function targetChange(t: ClearanceTarget, view: VisualsView): string | nu
   return null;
 }
 
-/** Evidence fields the engine needs before a human attestation counts as verified rights. */
-function missingEvidence(c: VisualCandidate): string[] {
-  if (c.source_type === "generated") return [];
-  const out = [];
-  if (!c.rights?.license_name) out.push("licence name");
-  if (!c.rights?.creator) out.push("creator");
-  if (!c.source_page_url) out.push("source URL");
-  return out;
-}
-
 const words = (s: string) => s.split(/\s+/).filter((w) => w.length > 1).length;
 
 export function ClearanceDialog({
@@ -74,15 +65,23 @@ export function ClearanceDialog({
   const c = target.candidate;
   const generated = c.source_type === "generated";
   const bases = (view.editing.bases ?? []).filter((b) => (b === "provider_terms_reviewed") === generated);
-  const ack = view.editing.acknowledgement ?? "";
-  const [f, setF] = useState({ reviewer: "", basis: "", justification: "", evidence: "" });
+  const plainAck = view.editing.acknowledgement ?? "";
+  const waiverAck = view.editing.waiver_acknowledgement ?? "";
+  const [f, setF] = useState({ reviewer: "", basis: "", justification: "", evidence: "", waiver: "" });
   const [agreed, setAgreed] = useState(false);
+  const [waive, setWaive] = useState(false);
   // The reviewer attests to the image they saw: nothing can be recorded until the browser has
   // displayed these exact, hash-verified bytes. A failure withdraws the statement.
   const [shown, setShown] = useState<"loading" | "loaded" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
   const changed = targetChange(target, view);
   const missing = missingEvidence(c);
+  // Engine D-132: a waiver is offered only where evidence is missing and the image is not
+  // AI-generated; a CC BY credit it cannot replace keeps it closed, with the reason.
+  const offerWaiver = Boolean(waiverAck) && missing.length > 0 && !aiGenerated(c);
+  const waiverClosed = offerWaiver ? waiverRefusal(c) : null;
+  const waiving = waive && offerWaiver && !waiverClosed;
+  const ack = waiving ? waiverAck : plainAck;
   const url = candidateImageUrl(projectId, { id: c.id, sha256: target.sha256 });
   const problem =
     shown !== "loaded"
@@ -95,7 +94,9 @@ export function ClearanceDialog({
       ? "Choose the basis of your decision."
       : words(f.justification) < 6
         ? "Explain the decision (the engine expects at least about six words)."
-        : !f.evidence.trim()
+        : waiving && !justificationOk(f.waiver)
+          ? "Say why the evidence is incomplete (the engine expects at least about six words)."
+          : !waiving && !f.evidence.trim()
           ? "Name the evidence: a document in the project or an https link."
           : !agreed
             ? "Confirm the statement above."
@@ -104,20 +105,22 @@ export function ClearanceDialog({
 
   const submit = async () => {
     try {
-      await edit.run([
-        {
-          op: "clearance.set",
-          candidate_id: c.id,
-          expected_candidate_sha256: target.sha256,
-          expected_rights_fingerprint: target.rights_fingerprint,
-          reviewer: f.reviewer.trim(),
-          basis: f.basis,
-          justification: f.justification.trim(),
-          evidence: f.evidence.trim(),
-          acknowledgement: ack,
-        },
-      ]);
-      toast.success(`Rights clearance recorded for ${c.id}`);
+      const op: VisualsOperation = {
+        op: "clearance.set",
+        candidate_id: c.id,
+        expected_candidate_sha256: target.sha256,
+        expected_rights_fingerprint: target.rights_fingerprint,
+        reviewer: f.reviewer.trim(),
+        basis: f.basis,
+        justification: f.justification.trim(),
+        // Only what the reviewer gave: the engine refuses a null, and an empty evidence is
+        // its default under a waiver.
+        ...(f.evidence.trim() ? { evidence: f.evidence.trim() } : {}),
+        ...(waiving ? { evidence_waiver: f.waiver.trim() } : {}),
+        acknowledgement: ack,
+      };
+      await edit.run([op]);
+      toast.success(waiving ? `Rights clearance recorded for ${c.id}, with the evidence waived` : `Rights clearance recorded for ${c.id}`);
       onClose();
     } catch {
       // shown below, in the engine's words
@@ -185,7 +188,8 @@ export function ClearanceDialog({
           {missing.length ? (
             <p className="rounded border border-amber-200 bg-amber-50 p-2 text-sm text-warning">
               The engine counts a clearance as verified rights only with complete evidence. This image is missing:{" "}
-              {missing.join(", ")}. Re-import it with these fields if you have them.
+              {missing.join(", ")}. Re-import it with these fields if you have them
+              {offerWaiver ? ", or waive the evidence below with a reason" : ""}.
             </p>
           ) : null}
           <LineField label="Reviewer" value={f.reviewer} onChange={(v) => setF({ ...f, reviewer: v })} required hint={REVIEWER_HINT} />
@@ -214,17 +218,54 @@ export function ClearanceDialog({
             required
             hint={`Why you may use this exact image (${words(f.justification)} words; the engine expects about six or more).`}
           />
+          {offerWaiver ? (
+            <div className="space-y-2 rounded-lg border border-amber-300 p-3">
+              <div className="flex items-start gap-2">
+                <input
+                  id={`${id}-waive`}
+                  type="checkbox"
+                  checked={waiving}
+                  disabled={Boolean(waiverClosed)}
+                  aria-describedby={`${id}-waive-hint`}
+                  onChange={(e) => {
+                    setWaive(e.target.checked);
+                    setAgreed(false); // the statement changes with it
+                  }}
+                  className="mt-1 size-4"
+                />
+                <Label htmlFor={`${id}-waive`} className="font-normal">
+                  Waive the evidence: I confirm the rights without complete licence details or a document
+                </Label>
+              </div>
+              <p id={`${id}-waive-hint`} className="text-xs text-muted-foreground">
+                {waiverClosed
+                  ? `Not possible for this image: ${waiverClosed}.`
+                  : "The engine then counts the rights as verified on your word alone, and says so in every report and in the release check (“without complete evidence”). The tool does not verify it."}
+              </p>
+              {waiving ? (
+                <TextField
+                  label="Why the evidence is incomplete"
+                  value={f.waiver}
+                  onChange={(v) => setF({ ...f, waiver: v })}
+                  required
+                  hint="Recorded with the clearance and shown in the reports (the engine expects about six or more words)."
+                />
+              ) : null}
+            </div>
+          ) : null}
           <LineField
-            label="Evidence"
+            label={waiving ? "Evidence (optional with a waiver)" : "Evidence"}
             value={f.evidence}
             onChange={(v) => setF({ ...f, evidence: v })}
-            required
+            required={!waiving}
             max={2000}
             placeholder="permissions/letter.pdf or https://…"
             hint="A document inside the project, or an https link (never fetched). A document's bytes are bound: if it changes, the clearance stops counting."
           />
           <div className="space-y-2 rounded-lg border p-3">
-            <p className="text-sm font-medium">Statement (the engine&apos;s exact words)</p>
+            <p className="text-sm font-medium">
+              Statement (the engine&apos;s exact words{waiving ? ", for a clearance that waives the evidence" : ""})
+            </p>
             <blockquote className="border-l-4 pl-3 text-sm">{ack}</blockquote>
             <div className="flex items-start gap-2">
               <input

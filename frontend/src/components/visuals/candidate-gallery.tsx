@@ -7,6 +7,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { candidateImageUrl, type RightsClearance, type VisualCandidate, type VisualsView } from "@/lib/api";
+import { waiverStatus } from "@/lib/clearance";
 import { CLEARANCE_BASIS, IMAGE_INTEGRITY, humanize, rightsPresentation } from "@/lib/status";
 
 export function clearanceFor(view: VisualsView, id: string): RightsClearance | null {
@@ -72,6 +73,29 @@ function Labels({ c }: { c: VisualCandidate }) {
       {c.source_type === "import" ? <span className="rounded border px-1.5 text-xs">Imported by you</span> : null}
       {!c.selectable ? <span className="rounded border px-1.5 text-xs">Not selectable ({humanize(c.status)})</span> : null}
     </div>
+  );
+}
+
+/** What the engine's report says of a waived clearance, never the recorded clearance alone. */
+const WAIVER_NOTE = {
+  accepted: "The engine counts the rights as attested by the reviewer without complete evidence; the tool did not verify them.",
+  refused: "The engine does not accept this clearance now: see the errors in the report.",
+  unreported: "The engine reports on it once the image is used as a shot.",
+} as const;
+
+function WaiverBadge({ view, id }: { view: VisualsView; id: string }) {
+  if (!clearanceFor(view, id)?.evidence_waiver) return null;
+  const status = waiverStatus(view, id);
+  if (status === "refused")
+    return (
+      <span className="self-start rounded border border-red-200 bg-red-50 px-1.5 text-xs font-medium text-danger">
+        Waived clearance not accepted by the engine
+      </span>
+    );
+  return (
+    <span className="self-start rounded border border-amber-300 bg-amber-50 px-1.5 text-xs font-medium text-warning">
+      {status === "accepted" ? "Rights attested without complete evidence (waived)" : "Clearance waives the evidence"}
+    </span>
   );
 }
 
@@ -151,6 +175,7 @@ function Details({ c, view }: { c: VisualCandidate; view: VisualsView }) {
             Recorded{cleared.reviewer ? ` by ${cleared.reviewer}` : ""}
             {cleared.basis ? ` (${CLEARANCE_BASIS[cleared.basis] ?? humanize(cleared.basis)})` : ""}.
             {cleared.justification ? ` ${cleared.justification}` : ""}
+            {cleared.evidence_waiver ? ` Evidence waived: ${cleared.evidence_waiver} ${WAIVER_NOTE[waiverStatus(view, c.id)]}` : ""}
             {local
               ? ` Evidence ${evidence}: ${view.evidence_inputs[evidence!] ? "found" : "missing or refused"}.${cleared.evidence_sha256 ? " Its bytes are bound: if the document changes, the clearance no longer counts." : " Written by hand: the engine checks only that the document exists."}`
               : evidence
@@ -218,6 +243,7 @@ export function CandidateGallery({
               </div>
               <p className="line-clamp-2 text-sm font-medium break-words">{c.title ?? c.id}</p>
               <StatusBadge presentation={rightsPresentation(c.rights?.status)} prefix="Rights evidence" className="self-start" />
+              <WaiverBadge view={view} id={c.id} />
               <Labels c={c} />
               <Details c={c} view={view} />
               <div className="mt-auto flex flex-wrap gap-1">

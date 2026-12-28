@@ -41,6 +41,7 @@ from app.state import AppState, get_state
 from app.visuals_schemas import (
     CLEARANCE_ACKNOWLEDGEMENT,
     CLEARANCE_BASES,
+    CLEARANCE_WAIVER_ACKNOWLEDGEMENT,
     FITS,
     MAX_SHOTS,
     MOTIONS,
@@ -63,6 +64,8 @@ EDITING = {
     # The engine's exact clearance acknowledgement and its bases (visuals/models.py), shown
     # verbatim; the engine refuses any other text.
     "acknowledgement": CLEARANCE_ACKNOWLEDGEMENT,
+    # D-132: the stronger text a clearance that waives incomplete evidence must carry.
+    "waiver_acknowledgement": CLEARANCE_WAIVER_ACKNOWLEDGEMENT,
     "bases": list(CLEARANCE_BASES),
     "motions": list(MOTIONS),
     "fits": list(FITS),
