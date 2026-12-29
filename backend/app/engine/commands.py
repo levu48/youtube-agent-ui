@@ -499,6 +499,16 @@ def research_waive_args(
     ]  # fmt: skip
 
 
+def research_bypass_args(root: Path, *, expect_revision: str, reviewer: str) -> list[str]:
+    """A one-click research bypass (engine D-134): the D-133 waiver with only the reviewer's
+    name, no reason and no acknowledgement (the engine refuses either with ``--bypass``)."""
+    who = _single_line("reviewer", clean_text("reviewer", reviewer, required=True) or "")
+    return [
+        EngineOp.RESEARCH_WAIVE.value, _root(root), f"--reviewer={who}", "--bypass",
+        _revision(expect_revision), "--json",
+    ]  # fmt: skip
+
+
 def research_waive_revoke_args(
     root: Path, *, expect_revision: str, reviewer: str, reason: str | None = None
 ) -> list[str]:

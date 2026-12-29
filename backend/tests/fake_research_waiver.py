@@ -1,5 +1,6 @@
 """The research waiver for the fake engine (mirrors engine D-133 at feat/research-waiver,
-simplified; no journal, so never ``untrusted``).
+simplified; no journal, so never ``untrusted``), and its one-click bypass (D-134,
+``--bypass``: the reviewer's name only).
 
 ``research-waive --reviewer --reason --acknowledge [--revoke] --expect-revision --json``
 records ``research-waiver.json`` bound to the input, outline, script, the narration and the
@@ -24,6 +25,11 @@ ACKNOWLEDGEMENT = (
     "I am publishing this video without verified research. I take personal responsibility "
     "for its factual claims, which the tool did not check, and I understand that its credits "
     "and report will say that the research was waived."
+)
+BYPASS_MEANING = (  # the engine's RESEARCH_BYPASS_MEANING (D-134)
+    "A named reviewer bypassed the research with one click (D-134): no reason was given, no "
+    "statement was made, and no claim was checked against sources, by the tool or by a "
+    "recorded review."
 )
 DRAFT_BINDS = ("input.json", "outline.json", "script.json")
 RESEARCH_BINDS = (
@@ -124,6 +130,8 @@ def waive(root: Path, o: dict, argv: list[str]) -> int:
     if not who or who.casefold() in GENERIC:
         return R._error("invalid_input", 2, "--reviewer must name a real person")
     revoke = "--revoke" in argv
+    if revoke and "--bypass" in argv:
+        return R._error("invalid_input", 2, "--bypass records a waiver; not with --revoke")
     if revoke:
         if "acknowledge" in o:
             return R._error("invalid_input", 2, "--acknowledge cannot be used with --revoke")
@@ -141,11 +149,20 @@ def waive(root: Path, o: dict, argv: list[str]) -> int:
                "revoked_at": "2026-11-23T12:00:02Z", "revoke_reason": why}  # fmt: skip
         R._write(root, WAIVER, rec)
         return _ok("revoked", rec, root)
+    bypass = "--bypass" in argv  # D-134: the reviewer's name only
     reason = _flat(o.get("reason"))
-    if (problem := _reason_problem(reason)) is not None:
-        return R._error("invalid_input", 2, problem)
-    if _flat(o.get("acknowledge")) != ACKNOWLEDGEMENT:
-        return R._error("invalid_input", 2, f'--acknowledge must be exactly: "{ACKNOWLEDGEMENT}"')
+    if bypass:
+        if _flat(o.get("reason")) or _flat(o.get("acknowledge")):  # blank is accepted
+            msg = ("--bypass takes only --reviewer: leave out --reason and --acknowledge (or "
+                   "record a reasoned waiver without --bypass)")  # fmt: skip
+            return R._error("invalid_input", 2, msg)
+        reason = ""
+    else:
+        if (problem := _reason_problem(reason)) is not None:
+            return R._error("invalid_input", 2, problem)
+        if _flat(o.get("acknowledge")) != ACKNOWLEDGEMENT:
+            msg = f'--acknowledge must be exactly: "{ACKNOWLEDGEMENT}"'
+            return R._error("invalid_input", 2, msg)
     if G.g1(root) not in ("approved", "stale_after_apply"):
         msg = f"research-waive needs current M3 editorial approval: {G.g1(root)}"
         return R._error("g1_not_current", 12, msg)
@@ -154,20 +171,22 @@ def waive(root: Path, o: dict, argv: list[str]) -> int:
         msg = "the research is approved and current: there is nothing to waive"
         return R._error("research_waiver_refused", 2, msg)
     rec = R._read(root, WAIVER, None)
-    if status(root) == "active" and rec["reviewer"] == who and rec["reason"] == reason:
+    if (status(root) == "active" and rec["reviewer"] == who and rec["reason"] == reason
+            and (rec.get("bypass") is True) == bypass):  # fmt: skip
         return _ok("already_waived", rec, root)
     rec = {
         "status": "active",
         "reviewer": who,
         "waived_at": "2026-11-23T12:00:00Z",
         "reason": reason,
-        "acknowledgement": ACKNOWLEDGEMENT,
+        "acknowledgement": "" if bypass else ACKNOWLEDGEMENT,
         "bound": binding(root),
         "revoked_by": None,
         "revoked_at": None,
         "revoke_reason": None,
         "superseded_at": None,
-        "meaning": "G2 waived: the research was not verified.",
+        "meaning": BYPASS_MEANING if bypass else "G2 waived: the research was not verified.",
+        **({"bypass": True} if bypass else {}),
     }
     R._write(root, WAIVER, rec)
     return _ok("waived", rec, root)

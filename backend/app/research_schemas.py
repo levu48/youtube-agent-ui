@@ -350,6 +350,15 @@ class ResearchWaiveRequest(_Strict):
     confirm: Literal[True]
 
 
+class ResearchBypassRequest(_Strict):
+    """A one-click research bypass (engine D-134): only the reviewer's name, at the revision
+    they looked at. The engine records it as a waiver labelled "bypassed"."""
+
+    expected_revision: str = Field(pattern=HEX64)
+    reviewer: Short
+    confirm: Literal[True]
+
+
 class ResearchWaiveRevokeRequest(_Strict):
     expected_revision: str = Field(pattern=HEX64)
     reviewer: Short

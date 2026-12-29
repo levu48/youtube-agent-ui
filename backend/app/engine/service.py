@@ -283,12 +283,15 @@ class EngineService:
         async with self._sem:
             return await self.cli.run(args, timeout=self.read_timeout)
 
-    async def research_waive(self, root: Path, *, revoke: bool = False, **kw: Any) -> EngineResult:
-        args = (
-            commands.research_waive_revoke_args(root, **kw)
-            if revoke
-            else commands.research_waive_args(root, **kw)
-        )
+    async def research_waive(
+        self, root: Path, *, revoke: bool = False, bypass: bool = False, **kw: Any
+    ) -> EngineResult:
+        if revoke:
+            args = commands.research_waive_revoke_args(root, **kw)
+        elif bypass:  # engine D-134: the reviewer's name only
+            args = commands.research_bypass_args(root, **kw)
+        else:
+            args = commands.research_waive_args(root, **kw)
         async with self._sem:
             return await self.cli.run(args, timeout=self.read_timeout)
 

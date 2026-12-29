@@ -433,6 +433,9 @@ export interface ResearchWaiverRecord {
   revoked_at: string | null;
   revoke_reason: string | null;
   superseded_at: string | null;
+  /** Engine D-134: a one-click bypass (the reviewer's name only; no reason). The engine
+   * writes it only when true. */
+  bypass?: boolean;
 }
 
 export interface ResearchWaiverView {
@@ -920,6 +923,9 @@ export const api = {
     post<{ result: ResearchApproveResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/approve`, body),
   researchWaive: (id: string, body: { expected_revision: string; reviewer: string; reason: string; acknowledgement: string; confirm: true }) =>
     post<{ result: ResearchWaiveResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/waive`, body),
+  /** Engine D-134: a one-click research bypass, the reviewer's name only. */
+  researchBypass: (id: string, body: { expected_revision: string; reviewer: string; confirm: true }) =>
+    post<{ result: ResearchWaiveResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/bypass`, body),
   researchWaiveRevoke: (id: string, body: { expected_revision: string; reviewer: string; reason?: string; confirm: true }) =>
     post<{ result: ResearchWaiveResult; research: ResearchView }>(`/projects/${encodeURIComponent(id)}/research/waive/revoke`, body),
   researchApply: (id: string, expected_revision: string) =>
@@ -1577,6 +1583,9 @@ export interface RightsClearance {
   candidate_sha256?: string;
   rights_fingerprint?: string;
   evidence_sha256?: string | null;
+  /** Engine D-134: a one-click bypass with the reviewer's name only (no basis, justification,
+   * evidence or statement); written only when true. */
+  bypass?: boolean;
 }
 
 export interface VisualSelection {
@@ -1615,6 +1624,14 @@ export type VisualsOperation =
       evidence?: string;
       evidence_waiver?: string;
       acknowledgement: string;
+    }
+  | {
+      /** Engine D-134: the reviewer's name only. */
+      op: "clearance.bypass";
+      candidate_id: string;
+      expected_candidate_sha256: string;
+      expected_rights_fingerprint: string;
+      reviewer: string;
     }
   | { op: "clearance.revoke"; candidate_id: string; reviewer: string; reason: string }
   | { op: "plan.update"; scene_id: string; search_query?: string; search_enabled?: boolean; generation_enabled?: boolean; notes?: string };

@@ -7,7 +7,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { candidateImageUrl, type RightsClearance, type VisualCandidate, type VisualsView } from "@/lib/api";
-import { waiverStatus } from "@/lib/clearance";
+import { bypassStatus, waiverStatus } from "@/lib/clearance";
 import { CLEARANCE_BASIS, IMAGE_INTEGRITY, humanize, rightsPresentation } from "@/lib/status";
 
 export function clearanceFor(view: VisualsView, id: string): RightsClearance | null {
@@ -83,7 +83,21 @@ const WAIVER_NOTE = {
   unreported: "The engine reports on it once the image is used as a shot.",
 } as const;
 
+const BYPASS_NOTE = {
+  accepted: "The engine counts the rights as cleared, labelled NOT reviewed in its report and the credits.",
+  refused: "The engine does not accept this bypass now: see the errors in the report.",
+  unreported: "The engine reports on it once the image is used as a shot.",
+} as const;
+
 function WaiverBadge({ view, id }: { view: VisualsView; id: string }) {
+  if (clearanceFor(view, id)?.bypass) {
+    const status = bypassStatus(view, id);
+    return status === "refused" ? (
+      <span className="self-start rounded border border-red-200 bg-red-50 px-1.5 text-xs font-medium text-danger">Bypass not accepted by the engine</span>
+    ) : (
+      <span className="self-start rounded border border-amber-300 bg-amber-50 px-1.5 text-xs font-medium text-warning">Rights bypassed: NOT reviewed</span>
+    );
+  }
   if (!clearanceFor(view, id)?.evidence_waiver) return null;
   const status = waiverStatus(view, id);
   if (status === "refused")
@@ -172,8 +186,11 @@ function Details({ c, view }: { c: VisualCandidate; view: VisualsView }) {
         <>
           <dt className="text-muted-foreground">Clearance</dt>
           <dd className="min-w-0 break-words">
-            Recorded{cleared.reviewer ? ` by ${cleared.reviewer}` : ""}
-            {cleared.basis ? ` (${CLEARANCE_BASIS[cleared.basis] ?? humanize(cleared.basis)})` : ""}.
+            {cleared.bypass ? "Bypassed with one click" : "Recorded"}
+            {cleared.reviewer ? ` by ${cleared.reviewer}` : ""}
+            {cleared.bypass ? `, with no reason, evidence or licence check. ${BYPASS_NOTE[bypassStatus(view, c.id)]}` : ""}
+            {cleared.basis ? ` (${CLEARANCE_BASIS[cleared.basis] ?? humanize(cleared.basis)})` : ""}
+            {cleared.bypass ? "" : "."}
             {cleared.justification ? ` ${cleared.justification}` : ""}
             {cleared.evidence_waiver ? ` Evidence waived: ${cleared.evidence_waiver} ${WAIVER_NOTE[waiverStatus(view, c.id)]}` : ""}
             {local

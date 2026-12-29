@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, FileUp, Globe, ImageIcon, Play, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowLeft, FileUp, Globe, ImageIcon, Play, RefreshCw, ShieldCheck, Zap } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
@@ -16,6 +16,7 @@ import { AcquireDialog } from "@/components/visuals/acquire-dialog";
 import { ApplyPanel } from "@/components/visuals/apply-panel";
 import { AssetFacts } from "@/components/visuals/asset-facts";
 import { CandidateGallery } from "@/components/visuals/candidate-gallery";
+import { BulkBypassDialog } from "@/components/visuals/bulk-bypass-dialog";
 import { BulkClearanceDialog } from "@/components/visuals/bulk-clearance-dialog";
 import { EditDetailsDialog, type DetailsTarget } from "@/components/visuals/edit-details-dialog";
 import { RemoveDialog, type RemoveTarget } from "@/components/visuals/remove-dialog";
@@ -53,6 +54,7 @@ export function VisualsView() {
   const [importScene, setImportScene] = useState<string | null | false>(false);
   const [clearing, setClearing] = useState<ClearanceTarget | null>(null);
   const [bulkClearing, setBulkClearing] = useState(false);
+  const [bypassing, setBypassing] = useState(false);
   const [revoking, setRevoking] = useState<VisualCandidate | null>(null);
   const [detailing, setDetailing] = useState<DetailsTarget | null>(null);
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
@@ -169,7 +171,7 @@ export function VisualsView() {
           ) : (
             <>
               <Toolbar view={v} block={block} editBlock={editBlock} onSearch={() => setAcquireOpen(true)} onImport={() => setImportScene(null)}
-                onBulkClear={() => setBulkClearing(true)} />
+                onBulkClear={() => setBulkClearing(true)} onBypass={() => setBypassing(true)} />
               <Tabs tab={tab} setTab={setTab} />
               <div role="tabpanel" id={`vpanel-${tab}`} aria-labelledby={`vtab-${tab}`} tabIndex={-1} className="focus-visible:outline-none">
                 {tab === "scenes" ? (
@@ -215,6 +217,7 @@ export function VisualsView() {
           {bulkClearing ? (
             <BulkClearanceDialog view={v} projectId={projectId} block={editBlock} onClose={() => setBulkClearing(false)} />
           ) : null}
+          {bypassing ? <BulkBypassDialog view={v} projectId={projectId} block={editBlock} onClose={() => setBypassing(false)} /> : null}
           {detailing ? (
             <EditDetailsDialog target={detailing} view={v} projectId={projectId} block={editBlock} onClose={() => setDetailing(null)} />
           ) : null}
@@ -257,6 +260,7 @@ function Toolbar({
   onSearch,
   onImport,
   onBulkClear,
+  onBypass,
 }: {
   view: View;
   block: string | null;
@@ -264,6 +268,7 @@ function Toolbar({
   onSearch: () => void;
   onImport: () => void;
   onBulkClear: () => void;
+  onBypass: () => void;
 }) {
   const off = !view.network.enabled;
   const name = view.network.search_provider === "fixture" ? "test images" : "Wikimedia Commons";
@@ -278,6 +283,9 @@ function Toolbar({
         </Button>
         <Button variant="outline" onClick={onBulkClear} disabled={Boolean(editBlock) || !view.catalog_trusted}>
           <ShieldCheck aria-hidden /> Clear image rights…
+        </Button>
+        <Button variant="outline" onClick={onBypass} disabled={Boolean(editBlock) || !view.catalog_trusted}>
+          <Zap aria-hidden /> Bypass image rights…
         </Button>
         <p id="vnet-note" className="text-xs text-muted-foreground">
           {block ??

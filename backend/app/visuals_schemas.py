@@ -115,6 +115,17 @@ class ClearanceSet(_Op):
         return self
 
 
+class ClearanceBypass(_Op):
+    """A one-click rights bypass (engine D-134): the reviewer's name only, bound to the image
+    bytes and rights evidence shown. The engine refuses it where it refuses a waiver."""
+
+    op: Literal["clearance.bypass"]
+    candidate_id: CandidateId
+    expected_candidate_sha256: Sha
+    expected_rights_fingerprint: Sha
+    reviewer: Reviewer
+
+
 class ClearanceRevoke(_Op):
     op: Literal["clearance.revoke"]
     candidate_id: CandidateId
@@ -132,7 +143,7 @@ class PlanUpdate(_Op):
 
 
 Operation = Annotated[
-    ShotsSet | ShotsClear | ClearanceSet | ClearanceRevoke | PlanUpdate,
+    ShotsSet | ShotsClear | ClearanceSet | ClearanceBypass | ClearanceRevoke | PlanUpdate,
     Field(discriminator="op"),
 ]
 
