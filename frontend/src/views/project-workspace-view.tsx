@@ -5,6 +5,7 @@ import { BookOpen, CheckCircle2, Clapperboard, ImageIcon, Mic, Search, XCircle }
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 
+import { BriefChangedNotice, EditBriefButton } from "@/components/brief-dialog";
 import { DraftPanel } from "@/components/draft-panel";
 import { JobCard } from "@/components/job-card";
 import { NextActionPanel } from "@/components/next-action-panel";
@@ -124,6 +125,7 @@ export function ProjectWorkspaceView() {
           </div>
         </dl>
         <div className="flex flex-wrap gap-2">
+          <EditBriefButton projectId={p.id} size="sm" />
           <ProjectManageActions project={p} size="sm" />
         </div>
       </div>
@@ -154,6 +156,8 @@ export function ProjectWorkspaceView() {
             <ErrorState title="Engine status unavailable" message={(status.error as Error).message} onRetry={() => status.refetch()} />
           ) : null}
         </section>
+
+        {draftExists ? <BriefChangedNotice projectId={p.id} /> : null}
 
         <NextActionPanel projectId={p.id} status={status.data} activeJob={active} draftAvailable={draftExists} />
 

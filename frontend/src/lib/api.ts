@@ -98,6 +98,48 @@ export interface Project {
   active_job: Job | null;
 }
 
+/** The project brief, input.json (engine D-136): what the drafting prompt is written from. */
+export interface Brief {
+  idea: string | null;
+  language: Language | null;
+  duration_seconds: number | null;
+  audience: string | null;
+  tone: string | null;
+  guidance: string | null;
+}
+
+export interface BriefView {
+  brief: Brief;
+  input_error: string | null;
+  revision: string | null;
+  supported: boolean;
+  reason: string | null;
+  limits: Record<"idea" | "audience" | "tone" | "guidance" | "duration_seconds", [number, number]>;
+  /** The outline and script were written from an earlier brief (null: unknown or no draft). */
+  input_changed_since_draft: boolean | null;
+}
+
+export interface BriefEditInput {
+  expected_revision: string;
+  dry_run?: boolean;
+  idea?: string;
+  audience?: string | null;
+  tone?: string;
+  guidance?: string | null;
+  duration_seconds?: number;
+}
+
+export interface BriefEditResult {
+  result: {
+    dry_run: boolean;
+    changed: string[];
+    revision: string | null;
+    approval_stale: boolean;
+    draft_needs_regeneration: boolean;
+  };
+  brief: BriefView;
+}
+
 export interface ProjectSummary extends Project {
   status: StatusSummary;
 }
@@ -885,6 +927,9 @@ export const api = {
     request<LocationPreview>(`/projects/location-preview?slug=${encodeURIComponent(slug)}`),
   discoverable: () => request<{ slug: string; location: string }[]>("/projects/discoverable"),
   register: (slug: string) => post<Project>("/projects/register", { slug }),
+  brief: (id: string) => request<BriefView>(`/projects/${encodeURIComponent(id)}/brief`),
+  editBrief: (id: string, input: BriefEditInput) =>
+    post<BriefEditResult>(`/projects/${encodeURIComponent(id)}/brief`, input),
   archiveProject: (id: string) => post<Project>(`/projects/${encodeURIComponent(id)}/archive`),
   unarchiveProject: (id: string) => post<Project>(`/projects/${encodeURIComponent(id)}/unarchive`),
   /** Engine D-135: the engine moves the folder to the Trash; `trashed_to` is null when the

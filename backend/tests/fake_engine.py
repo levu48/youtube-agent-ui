@@ -16,6 +16,12 @@ review.json binding the reviewed files' hashes. Modes: ``approve_conflict`` (exi
 draft-check reports ``revision`` and draft-approve takes ``--expect-revision`` and ``--json``,
 checking the revision on the same snapshot it approves (so ``approve_race`` is refused).
 
+``input-edit`` (engine D-136, needs ``FAKE_REVISION=1``) edits the brief in input.json from a
+JSON object on stdin, with the engine's order: validation (``invalid_input`` with per-field
+``details``), the revision (``revision_mismatch``), then the write. Mode ``brief_conflict``
+(exit 9 ``concurrency``). After an edit with a draft present, draft-check reports
+``input_changed_since_draft`` until the next draft run.
+
 ``draft-edit`` (needs ``FAKE_REVISION=1``) mirrors the real engine's order and JSON errors
 (verified at 573ebdd): patch validation (``invalid_patch``), revision (``revision_mismatch``),
 downstream artifacts (``downstream_artifacts``), then the edit, published with regenerated
@@ -138,6 +144,13 @@ def _draft_edit(root: Path, o: dict, mode: str) -> int:
         return _json_error("invalid_patch", 2, msg, details=problems)
     if mode == "edit_conflict":
         return _json_error("concurrency", 9, "another run holds the draft lock")
+    if (root / BRIEF_MARK).exists():  # as the engine: a draft older than its brief has errors
+        return _json_error(
+            "invalid_input",
+            2,
+            "cannot edit: the draft has errors (script.json was written with "
+            "a different input.json); regenerate it with `draft`",
+        )
     if mode == "edit_race":
         with open(root / "outline.json", "a", encoding="utf-8") as fh:
             fh.write("\n")
@@ -239,6 +252,15 @@ def _check(root: Path) -> dict:
     report["approval_status"], report["approval_changed"] = status, changed
     if os.environ.get("FAKE_REVISION") == "1":
         report["revision"] = _revision(root)
+        if (root / "outline.json").exists():
+            changed = (root / BRIEF_MARK).exists()
+            report["input_changed_since_draft"] = changed
+            if changed:  # as the engine: the draft is stale until generated again
+                report["ok"] = False
+                report.setdefault("errors", []).append(
+                    "script.json was written with a different input.json (idea, tone, audience "
+                    "or guidance changed; stale); regenerate it with `draft`"
+                )
     if os.environ.get("FAKE_MODE") == "approve_garbled":
         report["artifacts"] = []
     return report
@@ -253,6 +275,72 @@ def _opts(argv: list[str]) -> dict[str, str]:
         elif a.startswith("--"):
             out[a[2:]] = "1"
     return out
+
+
+BRIEF_MARK = ".fake-brief-changed"
+BRIEF_FIELDS = {
+    "idea": (str, 5, 2000, False),
+    "audience": (str, 0, 500, True),
+    "tone": (str, 1, 200, False),
+    "editorial_guidance": (str, 0, 2000, True),
+    "target_duration_seconds": (int, 60, 3600, False),
+}
+
+
+def _input_edit(root: Path, o: dict, mode: str) -> int:
+    try:
+        patch = json.loads(sys.stdin.read() or "null")
+    except ValueError:
+        patch = None
+    problems = []
+    if not isinstance(patch, dict) or not patch:
+        problems.append({"loc": "", "msg": "expected a non-empty JSON object"})
+        patch = {}
+    for key, value in patch.items():
+        if key == "language":
+            problems.append({"loc": key, "msg": "the language cannot change"})
+            continue
+        spec = BRIEF_FIELDS.get(key)
+        if spec is None:
+            problems.append({"loc": key, "msg": "unknown field"})
+            continue
+        typ, lo, hi, nullable = spec
+        if nullable and isinstance(value, str) and not value.strip():
+            patch[key] = value = None  # as DraftInput: blank text clears an optional field
+        if value is None:
+            if not nullable:
+                problems.append({"loc": key, "msg": "cannot be null"})
+            continue
+        if typ is int and (isinstance(value, bool) or not isinstance(value, int)):
+            problems.append({"loc": key, "msg": "must be an integer"})
+        elif typ is str and not isinstance(value, str):
+            problems.append({"loc": key, "msg": "must be a string"})
+        elif not lo <= (value if typ is int else len(value)) <= hi:
+            problems.append({"loc": key, "msg": f"must be {lo}-{hi}"})
+    if problems:
+        return _json_error("invalid_input", 2, "invalid brief", details=problems)
+    if mode == "brief_conflict":
+        return _json_error("concurrency", 9, "another run holds the draft lock")
+    previous = _revision(root)
+    if o.get("expect-revision") != previous:
+        return _json_error("revision_mismatch", 9, "the draft changed", current_revision=previous)
+    current = json.loads((root / "input.json").read_text(encoding="utf-8"))
+    review = root / "review.json"
+    covered = review.exists() and _sha(root / "input.json") in review.read_text(encoding="utf-8")
+    new = {**current, **patch}
+    changed = [k for k in patch if current.get(k) != new.get(k)]
+    dry = "dry-run" in o
+    if changed and not dry:
+        (root / "input.json").write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+        if (root / "outline.json").exists():
+            (root / BRIEF_MARK).write_text("1", encoding="utf-8")
+    print(json.dumps({
+        "ok": True, "dry_run": dry, "changed": changed, "input": new,
+        "previous_revision": previous, "revision": _revision(root),
+        "approval_stale": bool(changed) and covered and not dry,
+        "draft_needs_regeneration": bool(changed) and (root / "outline.json").exists(),
+    }, ensure_ascii=False))  # fmt: skip
+    return 0
 
 
 def _project_delete(root: Path, o: dict, mode: str) -> int:
@@ -334,7 +422,10 @@ def main() -> int:
             "resume",
             "production-review",
             "project-delete",
+            "input-edit",
         ]
+        if mode == "no_input_edit":  # an engine before D-136
+            cmds = [c for c in cmds if c != "input-edit"]
         if mode == "no_project_delete":  # an engine before D-135
             cmds = [c for c in cmds if c != "project-delete"]
         if mode == "no_production":  # an engine before P1 (D-127)
@@ -371,6 +462,8 @@ def main() -> int:
         pass
     if cmd == "project-delete":  # engine D-135: move the folder to the Trash
         return _project_delete(root, o, mode)
+    if cmd == "input-edit" and os.environ.get("FAKE_REVISION") == "1":  # engine D-136
+        return _input_edit(root, o, mode)
     if cmd == "create":
         if (root / "input.json").exists():
             print(f"error: {root} is already a project", file=sys.stderr)
@@ -398,6 +491,7 @@ def main() -> int:
         return 0
     if cmd == "draft":
         (root / "draft-argv.json").write_text(json.dumps(argv), encoding="utf-8")
+        (root / BRIEF_MARK).unlink(missing_ok=True)  # the new draft is from the current brief
         print("starting draft", flush=True)
         if mode.startswith("tree_"):
             # Launcher/child process tree (see tests/spawn_tree.py).

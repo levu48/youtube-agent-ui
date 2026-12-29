@@ -55,6 +55,48 @@ class ProjectRegister(_Strict):
         return v
 
 
+# Brief fields in the API → their names in the engine's input.json.
+BRIEF_ENGINE_NAMES = {
+    "idea": "idea",
+    "audience": "audience",
+    "tone": "tone",
+    "guidance": "editorial_guidance",
+    "duration_seconds": "target_duration_seconds",
+}
+
+
+class BriefEdit(_Strict):
+    """Edit the project brief (engine D-136). Only the fields sent change; ``null`` clears
+    ``audience`` or ``guidance``. The language is fixed. Bounds are the engine's own."""
+
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    dry_run: bool = False
+    idea: str | None = Field(default=None, min_length=5, max_length=2000)
+    audience: str | None = Field(default=None, max_length=500)
+    tone: str | None = Field(default=None, min_length=1, max_length=200)
+    guidance: str | None = Field(default=None, max_length=2000)
+    duration_seconds: int | None = Field(default=None, ge=60, le=3600, strict=True)
+
+    @model_validator(mode="after")
+    def _required_not_null(self) -> BriefEdit:
+        for name in ("idea", "tone", "duration_seconds"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be empty")
+        if not any(n in self.model_fields_set for n in BRIEF_ENGINE_NAMES):
+            raise ValueError("Change at least one field of the brief.")
+        return self
+
+    def patch(self) -> dict:
+        """The engine's stdin object: only the fields sent, in input.json names."""
+        out = {}
+        for name, engine_name in BRIEF_ENGINE_NAMES.items():
+            if name in self.model_fields_set:
+                value = getattr(self, name)
+                # An emptied optional field is cleared, not stored as "".
+                out[engine_name] = None if value == "" else value
+        return out
+
+
 class ProjectDelete(_Strict):
     """Delete a project (engine D-135): the reviewer types the project's folder name."""
 

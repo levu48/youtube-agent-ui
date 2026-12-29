@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { EditBriefButton } from "@/components/brief-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ApprovalPanel } from "@/components/draft/approval-panel";
 import { ConflictDialog } from "@/components/draft/conflict-dialog";
@@ -302,6 +303,10 @@ export function DraftView() {
           </>
         }
       />
+      <div className="-mt-3 mb-4 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        <span>The draft is written from the project brief (topic, audience, tone, guidance, duration).</span>
+        <EditBriefButton projectId={projectId} size="sm" />
+      </div>
       {draft.isLoading ? (
         <LoadingSkeleton rows={3} label="Loading draft" />
       ) : draft.isError ? (
