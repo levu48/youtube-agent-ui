@@ -98,8 +98,13 @@ The endpoints above are implemented. The OpenAPI document generated from the Pyd
 | GET | `/projects/location-preview?slug=` | Server-derived location for a validated slug, and whether it is free. |
 | GET | `/projects/discoverable` | Unregistered engine projects directly under the projects root. |
 | POST | `/projects/register` | `{ "slug" }`: register one discovered project. |
+| POST | `/projects/{id}/archive` | Archive (UI only): the project gets `archived_at`, is listed under the Archived filter and is read-only until unarchived. Refused with `409 job_conflict` while a job is queued or running. Archiving again keeps the first time. Returns the project. |
+| POST | `/projects/{id}/unarchive` | Clears `archived_at`. Returns the project. |
+| POST | `/projects/{id}/delete` | `{ "confirm_name" }`, the project's folder name exactly. Runs `project-delete --project-root=… --confirm-name=… --json` (engine D-135), which moves the folder to the Trash; then the studio drops the project's row, jobs, job events and job logs. Returns `{id, trashed_to}` (home-relative), or `trashed_to: null` when the folder was already gone and only the studio's records were removed. Before any engine run: `422 confirm_mismatch`, `409 job_conflict` / `project_busy` (held with the same per-project reservation as other short engine writes, so no job starts meanwhile), `502 engine_unsupported` (an engine without `project-delete`). Engine refusals: `busy` → `409 project_busy`, `trash_unavailable` → `409 trash_unavailable`, `not_a_project` → `409 project_unsafe`, `invalid_input` → `422 validation_error`, each with the engine's redacted message. Allowed on archived and active projects. |
 | GET | `/projects/{id}/draft-available` | `{ "available": bool }` once `outline.json` and `script.json` are readable. |
 | GET | `/jobs?project_id=&limit=` | Recent jobs, newest first. |
+
+**Archived projects are read-only.** Every POST under `/projects/{id}/` on an archived project, except `archive`, `unarchive` and `delete`, is refused with `409 project_archived` before any route runs, and job submission checks it again in the same transaction that inserts the job. Reads are unchanged. Nothing in the engine project changes, and the CLI can still use it. `ProjectOut.archived_at` is `null` unless archived.
 | GET | `/jobs/{id}/events/page?after=&limit=` | Cursor page of persisted events with `id > after` (limit ≤ 1000): `{job_id, status, events, next_after, has_more}`. Used to seed and to poll without gaps. |
 
 Clarifications:

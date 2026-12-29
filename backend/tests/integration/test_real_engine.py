@@ -1944,3 +1944,38 @@ def test_production_preview_with_real_engine(settings):
             assert cli["details"]["findings"][0]["code"] == "candidate_missing"
         else:  # an engine before P2: no G4 from the browser
             assert r.status_code == 502 and r.json()["error"]["code"] == "engine_unsupported"
+
+
+def test_archive_and_delete_with_real_engine(settings, monkeypatch, tmp_root):
+    """Archive is UI only (read-only, the engine project untouched); Delete runs the engine's
+    ``project-delete`` (D-135), which moves the folder to the Trash: here a test folder on the
+    same volume, never the user's Trash."""
+    trash = tmp_root / "trash"
+    trash.mkdir()
+    monkeypatch.setenv("YTAGENT_TRASH_DIR", str(trash))
+    app = create_app(settings)  # the engine's environment is read now
+    with Client(app) as c:
+        assert c.post("/api/v1/projects", json=PROJECT).status_code == 201
+        assert "project-delete" in c.get("/api/v1/system/engine").json()["capabilities"]
+        root = settings.projects_root / "hcm-demo"
+        before = sorted(p.name for p in root.iterdir())
+        assert c.post("/api/v1/projects/hcm-demo/archive").status_code == 200
+        r = c.post("/api/v1/projects/hcm-demo/draft-jobs", json={"provider": "fixture"})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "project_archived"
+        assert sorted(p.name for p in root.iterdir()) == before
+        # The engine checks the name too; a mismatch never reaches it.
+        r = c.post("/api/v1/projects/hcm-demo/delete", json={"confirm_name": "other"})
+        assert r.status_code == 422
+        r = c.post("/api/v1/projects/hcm-demo/delete", json={"confirm_name": "hcm-demo"})
+        assert r.status_code == 200, r.text
+        assert not root.exists()
+        assert (trash / "hcm-demo" / "input.json").is_file()
+        assert (trash / "hcm-demo" / "state.json").is_file()
+        assert r.json()["trashed_to"].endswith("trash/hcm-demo")
+        assert c.get("/api/v1/projects/hcm-demo").status_code == 404
+        # A second project of the same name goes to the Trash beside the first.
+        assert c.post("/api/v1/projects", json=PROJECT).status_code == 201
+        r = c.post("/api/v1/projects/hcm-demo/delete", json={"confirm_name": "hcm-demo"})
+        assert r.status_code == 200, r.text
+        assert r.json()["trashed_to"] != str(trash / "hcm-demo")
+        assert len(list(trash.iterdir())) == 2
