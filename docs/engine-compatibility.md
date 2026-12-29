@@ -385,9 +385,9 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
-## Deleting a project (engine D-135), proposed on `feat/project-delete` (2026-12-29)
+## Deleting a project (engine D-135), merged as `f2352d2` (2026-12-29)
 
-**Not merged yet:** verified against the engine branch `feat/project-delete` at `9f3bbb4` in a scratch clone. `ENGINE_REF` stays at `de317a6` until the engine PR is merged.
+**Pinned engine:** `ENGINE_REF` is now `f2352d2d2662614157332e816c370d27ac8d6802`, the squash merge of `youtube-agent` PR #29 (D-135; its eight owner decisions approved as proposed on 2026-12-29). Its tree is identical to the PR's last commit `81a9b55`. The PR was reviewed by an independent reviewer (one round; its documentation points fixed in `9f3bbb4`; `81a9b55` records the approval). The engine's full suite passed at `2fe5821` (2206 passed, 14 deselected); later commits changed an `lstat` failure path and docs, after which the 32 `project-delete` tests and ruff passed. Its GitHub CI did not run (account billing).
 
 - **Command.** `ytagent project-delete --project-root P --confirm-name NAME --json`. It moves the project directory into the Trash with one `os.rename` (`~/.Trash`, or `YTAGENT_TRASH_DIR` when set), never deleting anything. Destination `<trash>/<name>`, or `<name> YYYY-MM-DD HH.MM.SS` (then ` 2`, ` 3`…) when taken.
 - **Success.** `{ok: true, project_root, name, trashed_to}`, exit 0.
