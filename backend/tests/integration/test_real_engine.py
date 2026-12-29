@@ -1979,3 +1979,76 @@ def test_archive_and_delete_with_real_engine(settings, monkeypatch, tmp_root):
         assert r.status_code == 200, r.text
         assert r.json()["trashed_to"] != str(trash / "hcm-demo")
         assert len(list(trash.iterdir())) == 2
+
+
+def test_edit_brief_with_real_engine(real_client, settings):
+    """Engine D-136 ``input-edit``: the brief changes, the draft is flagged as written from an
+    earlier brief until it is generated again, and a hand-edited script is never overwritten."""
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root / "hcm-demo"
+    assert real_client.post("/api/v1/projects", json=PROJECT).status_code == 201
+
+    def draft(from_stage: str = "outline") -> dict:
+        job = real_client.post(
+            f"{api}/draft-jobs", json={"provider": "fixture", "from_stage": from_stage}
+        ).json()["job_id"]
+        return wait_for(
+            lambda: (
+                (j := real_client.get(f"/api/v1/jobs/{job}").json())["status"]
+                in ("succeeded", "failed")
+                and j
+            ),
+            timeout=120,
+        )
+
+    assert draft()["status"] == "succeeded"
+    view = real_client.get(f"{api}/brief").json()
+    assert view["supported"] is True, view
+    assert view["input_changed_since_draft"] is False
+    others = {p: (root / p).read_bytes() for p in ("outline.json", "script.json")}
+
+    r = real_client.post(
+        f"{api}/brief",
+        json={
+            "expected_revision": view["revision"],
+            "idea": "Hồ Chí Minh và năm 1945",
+            "guidance": None,
+            "duration_seconds": 240,
+        },  # fmt: skip
+    )
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    assert set(res["changed"]) == {"idea", "editorial_guidance", "target_duration_seconds"}
+    assert res["draft_needs_regeneration"] is True
+    data = json.loads((root / "input.json").read_text(encoding="utf-8"))
+    assert data["idea"] == "Hồ Chí Minh và năm 1945" and data["editorial_guidance"] is None
+    assert data["target_duration_seconds"] == 240 and data["language"] == "vi"
+    assert {p: (root / p).read_bytes() for p in others} == others  # nothing else written
+    assert r.json()["brief"]["input_changed_since_draft"] is True
+    # A stale revision and the language are refused; nothing changes.
+    stale = view["revision"]
+    r = real_client.post(f"{api}/brief", json={"expected_revision": stale, "tone": "Calm"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "revision_conflict"
+    rev = real_client.get(f"{api}/brief").json()["revision"]
+    r = real_client.post(f"{api}/brief", json={"expected_revision": rev, "language": "en"})
+    assert r.status_code == 422
+
+    # Generated again from the outline: the draft is from the new brief.
+    assert draft()["status"] == "succeeded"
+    assert real_client.get(f"{api}/brief").json()["input_changed_since_draft"] is False
+
+    # A hand-edited script is never overwritten by a later brief change.
+    d = real_client.get(f"{api}/draft/editable").json()
+    sec = d["script"]["data"]["sections"][0]["outline_section_id"]
+    hand = {"outline_section_id": sec, "narration": "Một câu viết tay."}
+    r = real_client.post(
+        f"{api}/draft/edit",
+        json={"expected_revision": d["editing"]["revision"], "script": {"sections": [hand]}},
+    )
+    assert r.status_code == 200, r.text
+    rev = real_client.get(f"{api}/brief").json()["revision"]
+    r = real_client.post(f"{api}/brief", json={"expected_revision": rev, "tone": "Calm"})
+    assert r.status_code == 200, r.text
+    edited = (root / "script.json").read_bytes()
+    assert draft("script")["status"] == "failed"
+    assert (root / "script.json").read_bytes() == edited

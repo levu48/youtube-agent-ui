@@ -250,8 +250,10 @@ export function BriefChangedNotice({ projectId }: { projectId: string }) {
   if (!q.data?.input_changed_since_draft) return null;
   return (
     <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-      The brief changed after this draft was written. Generate the draft again (from the outline) to use the new brief.
-      If you edited the outline or script by hand, the engine keeps your edits and refuses to regenerate over them.
+      <span className="font-semibold">The brief changed after this draft was written.</span> Until the draft is
+      generated again, the engine treats it as out of date: it cannot be edited or approved. Generate the draft again
+      from the Outline stage to use the new brief. If you edited the outline by hand, generate from the Script stage
+      instead to keep it. The engine never overwrites hand edits: a hand-edited script cannot be regenerated here.
     </p>
   );
 }
