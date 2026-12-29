@@ -61,3 +61,25 @@ export function waiverStatus(view: VisualsView, id: string): "accepted" | "refus
     return "accepted";
   return "unreported";
 }
+
+/** Why a one-click bypass (engine D-134) is not possible for this image, or null. The engine
+ * refuses it where it refuses a waiver (an AI-generated image; a CC BY credit still missing),
+ * but, unlike a waiver, also for an image whose details are complete. */
+export function bypassRefusal(c: VisualCandidate): string | null {
+  if (aiGenerated(c)) return "an AI-generated image cannot be bypassed: clear it with the generator's terms you reviewed";
+  const lic = (c.rights?.license_name ?? "").toUpperCase();
+  if (lic.replace(/-/g, " ").split(/\s+/).includes("BY") || lic.startsWith("CC BY")) {
+    const credit = [!c.rights?.credit_line && "an attribution", !c.rights?.creator && "a creator"].filter(Boolean);
+    if (credit.length) return `its licence (${c.rights?.license_name}) requires ${credit.join(" and ")} for its credit, which a bypass cannot replace`;
+  }
+  return null;
+}
+
+/** Whether the engine's report says a recorded bypass is accepted (its "rights NOT reviewed"
+ * warning, only for an image used as a shot), refused (an error), or neither yet. */
+export function bypassStatus(view: VisualsView, id: string): "accepted" | "refused" | "unreported" {
+  const lines = (xs: unknown[] | undefined) => (xs ?? []).filter((x): x is string => typeof x === "string");
+  if (lines(view.report?.errors).some((e) => e.startsWith(`visual-selection.json: rights clearance for ${id}: `))) return "refused";
+  if (lines(view.report?.warnings).some((w) => w.startsWith(`${id}: rights NOT reviewed: bypassed with one click`))) return "accepted";
+  return "unreported";
+}

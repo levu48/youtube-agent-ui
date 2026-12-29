@@ -244,6 +244,12 @@ def state(root: Path) -> dict:
                           f"{' '.join(clear[c['id']]['evidence_waiver'].split())})")  # fmt: skip
                 if waived not in warnings:
                     warnings.append(waived)
+            if c["id"] in clear and clear[c["id"]].get("bypass") is True:  # D-134, as worded
+                bypassed = (f"{c['id']}: rights NOT reviewed: bypassed with one click by "
+                            f"{clear[c['id']]['reviewer']} (no reason, evidence or licence "
+                            "check)")  # fmt: skip
+                if bypassed not in warnings:
+                    warnings.append(bypassed)
             if not _verified(c, clear):
                 why = f"{c['id']}: rights {c['rights']['status']}"
                 blockers.append(why)
@@ -337,8 +343,8 @@ def _apply_state(draft: list, would: list | None, applied: list | None, selected
 
 def _evidence_ok(root: Path, x: dict) -> bool:
     ref = str(x.get("evidence") or "").strip()
-    if not ref and x.get("evidence_waiver"):
-        return True  # D-132: no evidence, under a reasoned waiver
+    if not ref and (x.get("evidence_waiver") or x.get("bypass") is True):
+        return True  # D-132: no evidence, under a reasoned waiver; D-134: a one-click bypass
     if ref.startswith(("http://", "https://")):
         return True
     p = root / ref
@@ -355,6 +361,7 @@ def _clearances(root: Path, cands: list[dict]) -> dict[str, dict]:
     for x in (_read(root, SELECTION, {}) or {}).get("rights_clearances") or []:
         c = by_id.get(x.get("candidate_id"))
         waiver = x.get("evidence_waiver")
+        bypass = x.get("bypass") is True
         if (
             c is not None
             and x.get("candidate_sha256") == c.get("sha256")
@@ -362,6 +369,7 @@ def _clearances(root: Path, cands: list[dict]) -> dict[str, dict]:
             and _evidence_ok(root, x)
             and (waiver is None or (_explains(waiver) and not _waiver_problems(
                 c, str(x.get("evidence") or "").strip())))
+            and (not bypass or not _waiver_problems(c, "", "a bypass"))
         ):  # fmt: skip
             out[c["id"]] = x
     return out
@@ -393,6 +401,8 @@ def _missing(c: dict) -> list[str]:
 def _basis(c: dict, clear: dict) -> str:
     if c["id"] not in clear:
         return "licence_metadata"
+    if clear[c["id"]].get("bypass") is True:
+        return "human_bypass"  # D-134
     waived = clear[c["id"]].get("evidence_waiver")
     return "human_attestation_waived" if waived else "human_attestation"
 
@@ -406,7 +416,8 @@ def _verified(c: dict, clear: dict) -> bool:
         return True
     if c["rights"]["status"] != "manual_review" or c["id"] not in clear:
         return False
-    return bool(clear[c["id"]].get("evidence_waiver")) or not _missing(c)
+    x = clear[c["id"]]
+    return bool(x.get("evidence_waiver")) or x.get("bypass") is True or not _missing(c)
 
 
 def _history(root: Path) -> tuple[dict | None, list[str]]:
@@ -425,6 +436,11 @@ def _rights_reason(root: Path, rec: dict, bound: list[str], by_id: dict, clear: 
         return "candidate_missing"
     bad = [by_id[b] for b in bound if not _verified(by_id[b], clear)]
     if not bad:
+        # D-134: a clearance labelled as less reviewed than the applied credit needs an apply.
+        rank = {"human_bypass": 0, "human_attestation_waived": 1}
+        applied = rank.get(rec.get("rights_basis") or "", 2)
+        if any(rank.get(_basis(by_id[b], clear), 2) < applied for b in bound):
+            return "rights_basis_changed"
         return None
     entries = (_read(root, HISTORY, {}) or {}).get("entries") or []
     last = [e for e in entries if e.get("candidate_id") == bad[0]["id"]]
@@ -855,16 +871,19 @@ def _explains(text: str) -> bool:
     return len(flat) >= 40 and len(words) >= 6 and not placeholder
 
 
-def _waiver_problems(c: dict, evidence: str) -> list[str]:
-    """The engine's D-132 refusals of an evidence waiver, in its words (visuals/rights.py)."""
+def _waiver_problems(c: dict, evidence: str, what: str = "a waiver") -> list[str]:
+    """The engine's D-132 refusals of an evidence waiver (and D-134's of a one-click bypass,
+    ``what="a bypass"``, which has no "nothing to waive"), in its words (visuals/rights.py)."""
     r = c["rights"]
     out = []
     if c.get("source_type") == "generated" or c.get("synthetic"):
+        verb = "waive the evidence" if what == "a waiver" else f"be cleared by {what}"
         out.append("an AI-generated image (made by the image provider, or imported as "
-                   "generated) cannot waive the evidence: cite the generator's terms you "
+                   f"generated) cannot {verb}: cite the generator's terms you "
                    "reviewed (they always exist)")  # fmt: skip
-    elif evidence and all((r.get("license_name"), r.get("license_url"), r.get("creator"),
-                           c.get("source_page_url"), r.get("credit_line"))):  # fmt: skip
+    elif what == "a waiver" and evidence and all((
+            r.get("license_name"), r.get("license_url"), r.get("creator"),
+            c.get("source_page_url"), r.get("credit_line"))):  # fmt: skip
         out.append("nothing to waive: the licence details are complete and evidence is given; "
                    "remove evidence_waiver")  # fmt: skip
     lic = (r.get("license_name") or "").upper()
@@ -879,7 +898,7 @@ def _waiver_problems(c: dict, evidence: str) -> list[str]:
                 "(visuals-import --creator/--attribution)"
             )
             out.append(f"the stated licence ({r.get('license_name')}) requires "
-                       f"{', '.join(credit)} for its credit, which a waiver cannot replace: "
+                       f"{', '.join(credit)} for its credit, which {what} cannot replace: "
                        f"{fix}")  # fmt: skip
     return out
 
@@ -1014,6 +1033,33 @@ def _edit(root: Path, o: dict, mode: str) -> int:
                 rec["evidence_waiver"] = waiver
             if ev and local:
                 rec["evidence_sha256"] = _sha(root / ev)
+            sel["rights_clearances"] = [x for x in sel["rights_clearances"]
+                                        if x["candidate_id"] != c["id"]] + [rec]  # fmt: skip
+            added.append((i, "replaced" if old else "set", c["id"], op["reviewer"], None, rec))
+            touched |= {SELECTION, HISTORY, MANIFEST}
+        elif kind == "clearance.bypass":  # D-134: the reviewer's name only
+            c = by_id.get(op.get("candidate_id"))
+            if c is None:
+                fail(i, op, "unknown_candidate", f"unknown candidate {op.get('candidate_id')!r}")
+                continue
+            if c.get("placeholder") or c["rights"]["status"] != "manual_review":
+                fail(i, op, "not_clearable", f"{c['id']} is not a manual_review image")
+                continue
+            if (op.get("expected_candidate_sha256") != c["sha256"]
+                    or op.get("expected_rights_fingerprint") != _fingerprint(c)):  # fmt: skip
+                fail(i, op, "target_changed", f"the image or rights evidence of {c['id']} changed "
+                     "since you reviewed it: review it again")  # fmt: skip
+                continue
+            if problems_ := _waiver_problems(c, "", "a bypass"):
+                fail(i, op, "clearance_invalid", "; ".join(problems_))
+                continue
+            if _integrity(root, c) != "ok":
+                integrity_bad.append(c["id"])
+            old = next((x for x in sel["rights_clearances"] if x["candidate_id"] == c["id"]), None)
+            rec = {"candidate_id": c["id"], "decision": "cleared", "reviewer": op["reviewer"],
+                   "decided_at": "2026-11-27T12:00:00Z", "basis": "", "justification": "",
+                   "evidence": "", "acknowledgement": "", "candidate_sha256": c["sha256"],
+                   "rights_fingerprint": _fingerprint(c), "bypass": True}  # fmt: skip
             sel["rights_clearances"] = [x for x in sel["rights_clearances"]
                                         if x["candidate_id"] != c["id"]] + [rec]  # fmt: skip
             added.append((i, "replaced" if old else "set", c["id"], op["reviewer"], None, rec))

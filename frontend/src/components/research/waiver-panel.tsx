@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ShieldAlert, ShieldOff } from "lucide-react";
+import { ShieldAlert, ShieldOff, Zap } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 
@@ -14,14 +14,15 @@ import { api, type ResearchView } from "@/lib/api";
 import { justificationOk } from "@/lib/clearance";
 import { formatDateTime } from "@/lib/format";
 import { qk } from "@/lib/queries";
-import { WAIVER_STATUS } from "@/lib/status";
+import { BYPASS_ACTIVE, WAIVER_STATUS } from "@/lib/status";
 
 /**
  * Publish without verified research (engine D-133): a named reviewer's recorded waiver passes G2
  * instead of approved research. The engine decides everything: whether a waiver is allowed now,
  * whether the reason and the acknowledgement are acceptable, and what the waiver's state is. This
  * panel shows what research-check reports and runs `research-waive` (or `--revoke`) at the
- * loaded revision.
+ * loaded revision. A one-click bypass (engine D-134, `research-waive --bypass`) records the same
+ * waiver with only the reviewer's name, labelled "bypassed" by the engine.
  */
 export function WaiverPanel({
   projectId,
@@ -38,7 +39,7 @@ export function WaiverPanel({
   const qc = useQueryClient();
   // The dialog is bound to the revision it was opened at: a later change is the engine's
   // revision conflict, never a silently newer state.
-  const [open, setOpen] = useState<{ kind: "waive" | "revoke"; revision: string } | null>(null);
+  const [open, setOpen] = useState<{ kind: "waive" | "bypass" | "revoke"; revision: string } | null>(null);
   const report = view.report;
   const waiver = report?.waiver;
   if (!report || !waiver || !view.revision) return null; // an engine before D-133 reports none
@@ -63,17 +64,29 @@ export function WaiverPanel({
       </h3>
       {status === "none" ? (
         <p className="text-sm text-muted-foreground">
-          Instead of verifying the research, a named reviewer can waive it. The video then shows no source labels, and its credits, report
-          and final-review checklist say that the research was not verified.
+          Instead of verifying the research, a named reviewer can waive it with a reason, or bypass it with one click and only their
+          name. The video then shows no source labels, and its credits, report and final-review checklist say that the research was not
+          verified.
         </p>
       ) : (
         <div className="space-y-1 text-sm">
-          <StatusBadge presentation={WAIVER_STATUS[status] ?? { label: status, tone: "neutral", icon: ShieldAlert }} />
+          <StatusBadge
+            presentation={
+              status === "active" && record?.bypass ? BYPASS_ACTIVE : (WAIVER_STATUS[status] ?? { label: status, tone: "neutral", icon: ShieldAlert })
+            }
+          />
           {record && status !== "untrusted" ? (
-            <p>
-              Waived by <strong>{record.reviewer}</strong>
-              {record.waived_at ? ` on ${formatDateTime(record.waived_at)}` : ""}: {record.reason}
-            </p>
+            record.bypass ? (
+              <p>
+                Bypassed by <strong>{record.reviewer}</strong>
+                {record.waived_at ? ` on ${formatDateTime(record.waived_at)}` : ""} with one click, no reason given.
+              </p>
+            ) : (
+              <p>
+                Waived by <strong>{record.reviewer}</strong>
+                {record.waived_at ? ` on ${formatDateTime(record.waived_at)}` : ""}: {record.reason}
+              </p>
+            )
           ) : null}
           {record?.revoked_by ? (
             <p>
@@ -110,9 +123,14 @@ export function WaiverPanel({
             <ShieldAlert aria-hidden /> {status === "none" || status === "superseded" ? "Waive research…" : "Waive research again…"}
           </Button>
         ) : null}
+        {canWaive ? (
+          <Button size="sm" variant="outline" onClick={() => setOpen({ kind: "bypass", revision: view.revision! })} disabled={Boolean(disabled)}>
+            <Zap aria-hidden /> Bypass research…
+          </Button>
+        ) : null}
         {canRevoke ? (
           <Button size="sm" variant="outline" onClick={() => setOpen({ kind: "revoke", revision: view.revision! })} disabled={Boolean(disabled)}>
-            <ShieldOff aria-hidden /> Revoke the waiver…
+            <ShieldOff aria-hidden /> {record?.bypass ? "Revoke the bypass…" : "Revoke the waiver…"}
           </Button>
         ) : null}
       </div>
@@ -120,6 +138,7 @@ export function WaiverPanel({
       {open?.kind === "waive" ? (
         <WaiveDialog projectId={projectId} revision={open.revision} acknowledgement={waiver.acknowledgement} onClose={() => setOpen(null)} onDone={done} />
       ) : null}
+      {open?.kind === "bypass" ? <BypassDialog projectId={projectId} revision={open.revision} onClose={() => setOpen(null)} onDone={done} /> : null}
       {open?.kind === "revoke" ? <RevokeDialog projectId={projectId} revision={open.revision} onClose={() => setOpen(null)} onDone={done} /> : null}
     </section>
   );
@@ -188,6 +207,62 @@ function WaiveDialog({
           </Button>
           <Button onClick={() => m.mutate()} disabled={!reviewer.trim() || !reasonOk || !ack || m.isPending}>
             {m.isPending ? "Waiving…" : "Waive research"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The one-click bypass (engine D-134): only the reviewer's name. */
+function BypassDialog({
+  projectId,
+  revision,
+  onClose,
+  onDone,
+}: {
+  projectId: string;
+  revision: string;
+  onClose: () => void;
+  onDone: (r: { research: ResearchView }) => void;
+}) {
+  const qc = useQueryClient();
+  const [reviewer, setReviewer] = useState("");
+  const m = useMutation({
+    mutationFn: () => api.researchBypass(projectId, { expected_revision: revision, reviewer: reviewer.trim(), confirm: true }),
+    onSuccess: (r) => {
+      onDone(r);
+      toast.success(r.result.status === "already_waived" ? "The research was already bypassed" : `Research bypassed by ${r.result.waiver.reviewer}`);
+    },
+  });
+  const submit = () => {
+    if (reviewer.trim() && !m.isPending) m.mutate();
+  };
+  return (
+    <Dialog open onOpenChange={(o) => (o ? null : onClose())}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Bypass the research?</DialogTitle>
+          <DialogDescription>
+            G2 is passed with your name only: no reason and no statement. Nothing is verified: the video shows no source labels, and the
+            credits and report say the research was bypassed with one click by you.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <LineField label="Reviewer" value={reviewer} onChange={setReviewer} required hint={REVIEWER_HINT} />
+        </form>
+        <EditError error={m.error} onReload={() => qc.invalidateQueries({ queryKey: qk.research(projectId) })} />
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={!reviewer.trim() || m.isPending}>
+            <Zap aria-hidden /> {m.isPending ? "Bypassing…" : "Bypass research"}
           </Button>
         </DialogFooter>
       </DialogContent>

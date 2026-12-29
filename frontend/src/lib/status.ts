@@ -227,6 +227,9 @@ export const WAIVER_STATUS: Record<string, Presentation> = {
   untrusted: { label: "Waiver modified outside the tool: not trusted", tone: "danger", icon: XCircle },
 };
 
+/** An active one-click bypass (engine D-134): a waiver with no reason, labelled as such. */
+export const BYPASS_ACTIVE: Presentation = { label: "Bypassed: G2 passed without verified research", tone: "warning", icon: AlertTriangle };
+
 /** G1 and G2 as production-status reports them (`G1 editorial: …`, `G2 research: …`). */
 export const GATE_LABEL: Record<string, Presentation> = {
   approved: { label: "Approved", tone: "success", icon: CheckCircle2 },
@@ -332,6 +335,7 @@ export const RIGHTS_REASON: Record<string, string> = {
   candidate_missing: "No catalogue candidate has this image any more",
   candidate_ambiguous: "Applied before candidate tracking; several candidates have these bytes",
   evidence_changed: "The evidence document of its clearance changed after the clearance",
+  rights_basis_changed: "Its clearance changed to a bypass or waiver after apply: apply again so its credit says so",
 };
 
 /** Clearance bases (engine CLEARANCE_BASES), in words. */

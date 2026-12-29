@@ -25,7 +25,7 @@ import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { ApiError, CLAIM_KINDS, api, type LinkRef, type ResearchClaim, type ResearchSnapshot, type ResearchView as View } from "@/lib/api";
 import { qk } from "@/lib/queries";
-import { RESEARCH_APPROVAL, WAIVER_STATUS, claimPresentation, displayUrl, fetchOutcome, humanize } from "@/lib/status";
+import { BYPASS_ACTIVE, RESEARCH_APPROVAL, WAIVER_STATUS, claimPresentation, displayUrl, fetchOutcome, humanize } from "@/lib/status";
 
 type Tab = "claims" | "sources" | "validation";
 const TABS: { id: Tab; label: string }[] = [
@@ -66,7 +66,9 @@ export function ResearchView() {
   // rule, engine D-133): the header then says so, never "approved" or "not approved" alone.
   const g2 = v?.report
     ? !(v.report.approval_status === "approved" && v.report.approvable) && v.report.waiver?.status === "active"
-      ? WAIVER_STATUS.active
+      ? v.report.waiver.record?.bypass
+        ? BYPASS_ACTIVE
+        : WAIVER_STATUS.active
       : RESEARCH_APPROVAL[v.report.approval_status]
     : null;
   const editorial = v?.report?.items.find((i) => i.code === "editorial_not_current" && i.blocking);

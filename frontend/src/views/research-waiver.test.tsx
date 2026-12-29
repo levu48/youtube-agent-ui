@@ -196,3 +196,34 @@ describe("research waiver (engine D-133)", () => {
     expect(screen.queryByText("Publish without verified research")).not.toBeInTheDocument();
   });
 });
+
+describe("one-click research bypass (engine D-134)", () => {
+  const BYPASSED = { ...RECORD, reason: "", bypass: true };
+
+  it("bypasses with only the reviewer's name, at the loaded revision", async () => {
+    const after = view({ status: "active", record: BYPASSED, acknowledgement: ACK }, { revision: REV2 });
+    const { calls, user } = setup(view({ status: "none", record: null, acknowledgement: ACK }), {
+      "POST /projects/p1/research/bypass": () => ({ json: { result: { status: "waived", revision: REV2, waiver: BYPASSED }, research: after } }),
+    });
+    await user.click(await screen.findByRole("button", { name: /Bypass research…/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(dialog).getAllByRole("textbox")).toHaveLength(1);
+    const submit = within(dialog).getByRole("button", { name: "Bypass research" });
+    expect(submit).toBeDisabled();
+    await user.type(within(dialog).getByLabelText(/Reviewer/), "Trần Thị B");
+    await user.click(submit);
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")).toBeTruthy());
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ expected_revision: REV, reviewer: "Trần Thị B", confirm: true });
+    const panel = screen.getByRole("region", { name: "Publish without verified research" });
+    expect(await within(panel).findByText("Bypassed: G2 passed without verified research")).toBeInTheDocument();
+    expect(within(panel).getByText(/with one click, no reason given/)).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: /Revoke the bypass…/ })).toBeInTheDocument();
+  });
+
+  it("is offered only where a waiver is", async () => {
+    setup(view({ status: "active", record: BYPASSED, acknowledgement: ACK }));
+    expect(await screen.findByRole("button", { name: /Revoke the bypass…/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Bypass research…/ })).not.toBeInTheDocument();
+  });
+});

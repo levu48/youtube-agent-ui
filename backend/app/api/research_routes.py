@@ -29,6 +29,7 @@ from app.research_schemas import (
     ProvenanceInitRequest,
     ResearchApplyRequest,
     ResearchApproveRequest,
+    ResearchBypassRequest,
     ResearchEditRequest,
     ResearchExportRequest,
     ResearchWaiveRequest,
@@ -558,7 +559,8 @@ def _waiver_result(data: dict) -> dict:
     return {
         "status": data.get("status"),
         "revision": _revision_or_none(data.get("revision")),
-        "waiver": {k: waiver.get(k) for k in keep},
+        # engine D-134: a one-click bypass; the engine writes ``bypass`` only when true
+        "waiver": {**{k: waiver.get(k) for k in keep}, "bypass": waiver.get("bypass") is True},
     }
 
 
@@ -579,6 +581,24 @@ async def research_waive(project_id: str, body: ResearchWaiveRequest, s: State) 
             reviewer=body.reviewer,
             reason=body.reason,
             acknowledgement=body.acknowledgement,
+        ),
+    )
+    return {"result": _waiver_result(data), "research": await research_view(s, row, root)}
+
+
+@router.post("/projects/{project_id}/research/bypass")
+async def research_bypass(project_id: str, body: ResearchBypassRequest, s: State) -> dict:
+    """A one-click research bypass: ``research-waive --bypass`` (engine D-134), the reviewer's
+    name only. The engine records the D-133 waiver labelled "bypassed with one click", and
+    refuses it in the same cases (approved research, no current G1, a placeholder name)."""
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    data = await _engine_write(
+        s,
+        row,
+        "bypass the research",
+        lambda: s.engine.research_waive(
+            root, bypass=True, expect_revision=body.expected_revision, reviewer=body.reviewer
         ),
     )
     return {"result": _waiver_result(data), "research": await research_view(s, row, root)}
