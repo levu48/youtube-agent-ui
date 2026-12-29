@@ -385,9 +385,9 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
-## Editing the project brief (engine D-136), proposed on `feat/input-edit` (2026-12-29)
+## Editing the project brief (engine D-136), merged as `67696b2` (2026-12-29)
 
-**Not merged yet:** verified against the engine branch `feat/input-edit` at `ba68f32` in a scratch clone. `ENGINE_REF` stays at `f2352d2` until the engine PR is merged.
+**Pinned engine:** `ENGINE_REF` is now `67696b2e21cbff0f731cc32837d435995c63b56f`, the squash merge of `youtube-agent` PR #30 (D-136; its seven owner decisions approved as proposed on 2026-12-29). Its tree is identical to the PR's last commit `f452535`, which only records the approval on top of `ba68f32`. The PR was reviewed by an independent reviewer (one round; the engine change found correct). The engine's full suite passed at `ba68f32` in two independent local runs (2291 passed, 14 deselected). Its GitHub CI did not run (account billing).
 
 - **Command.** `ytagent input-edit --project-root P --expect-revision R [--dry-run] [--json]`, a JSON object on stdin (UTF-8, at most 64 KiB): `{"idea"?, "audience"?, "tone"?, "editorial_guidance"?, "target_duration_seconds"?}`. `null` (or blank text) clears audience or guidance. Validated with `DraftInput`'s own bounds, types strictly. Under the shared draft lock (waits up to 60 s, then `concurrency`), with the draft revision. Writes only `input.json`, as one journalled generation; every other field (language, visual strategy, voice) and every other file keep their bytes.
 - **Success.** `{ok, dry_run, project_root, run_id, changed, input, previous_revision, revision, approval_stale, approval_status, draft_needs_regeneration, warnings}`. Unchanged values: `changed: []`, nothing written.
