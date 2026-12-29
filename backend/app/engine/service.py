@@ -51,12 +51,15 @@ CAPABILITIES = [
     "production-metrics",
     "resume",
     "production-review",
+    "project-delete",
 ]
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
 EDITING_COMMANDS = ("visuals-edit", "visuals-apply")
 # Removing an unused import (engine D-130), offered only when the engine has it.
 REMOVE_COMMAND = "visuals-remove"
+# Deleting a project (engine D-135): moves its folder to the Trash; offered only when present.
+DELETE_COMMAND = "project-delete"
 # The engine's narration contract (D-125, M5 N1): the studio needs all three commands.
 NARRATION_COMMANDS = ("narration-state", "narration-settings", "voices")
 # Single-scene preview and voice clearance by command (D-126, M5 N2), offered only when present.
@@ -134,6 +137,18 @@ class EngineService:
         pinned engine, as ``subcommands`` documents."""
         have = await self.subcommands()
         return have is None or REMOVE_COMMAND in have
+
+    async def delete_support(self) -> bool:
+        """Whether this engine has ``project-delete`` (D-135). An unreadable list assumes the
+        pinned engine, as ``subcommands`` documents."""
+        have = await self.subcommands()
+        return have is None or DELETE_COMMAND in have
+
+    async def project_delete(self, root: Path, *, confirm_name: str) -> EngineResult:
+        """``project-delete --json`` (engine D-135): the engine moves the folder to the Trash."""
+        args = commands.project_delete_args(root, confirm_name=confirm_name)
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout)
 
     async def create(self, root: Path, spec: commands.CreateSpec) -> EngineResult:
         return await self.cli.run(commands.create_args(root, spec), timeout=self.read_timeout)

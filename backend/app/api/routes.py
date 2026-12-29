@@ -49,6 +49,8 @@ from app.schemas import (
     OllamaInfo,
     ProjectCreate,
     ProjectCreated,
+    ProjectDelete,
+    ProjectDeleted,
     ProjectOut,
     ProjectRegister,
     ProjectSummary,
@@ -113,6 +115,7 @@ def _project_out(s: AppState, row: ProjectRow) -> dict:
         location=home_relative(row.root_path),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        archived_at=row.archived_at,
         idea=meta.get("idea"),
         language=meta.get("language"),
         duration_seconds=meta.get("target_duration_seconds"),
@@ -183,6 +186,84 @@ async def register(body: ProjectRegister, s: State) -> ProjectOut:
 @router.get("/projects/{project_id}", response_model=ProjectOut)
 async def get_project(project_id: str, s: State) -> ProjectOut:
     return ProjectOut(**_project_out(s, s.projects.require(project_id)))
+
+
+@router.post("/projects/{project_id}/archive", response_model=ProjectOut)
+async def archive_project(project_id: str, s: State) -> ProjectOut:
+    """Hide the project and make it read-only in the studio. UI only: the engine project is
+    not touched, and the CLI can still use it."""
+    row = s.projects.require(project_id)
+    with s.jobs.exclusive(row.id):
+        row = s.projects.archive(row.id)
+    return ProjectOut(**_project_out(s, row))
+
+
+@router.post("/projects/{project_id}/unarchive", response_model=ProjectOut)
+async def unarchive_project(project_id: str, s: State) -> ProjectOut:
+    row = s.projects.unarchive(s.projects.require(project_id).id)
+    return ProjectOut(**_project_out(s, row))
+
+
+_DELETE_REFUSALS = {
+    "busy": (409, "project_busy"),
+    "trash_unavailable": (409, "trash_unavailable"),
+    "not_a_project": (409, "project_unsafe"),
+    "invalid_input": (422, "validation_error"),
+}
+
+
+@router.post("/projects/{project_id}/delete", response_model=ProjectDeleted)
+async def delete_project(project_id: str, body: ProjectDelete, s: State) -> ProjectDeleted:
+    """Delete a project: ``ytagent project-delete`` (engine D-135) moves its folder to the
+    Trash, then the studio forgets it. The UI itself never deletes engine files. When the
+    folder is already gone, only the studio's records are removed."""
+    row = s.projects.require(project_id)
+    if body.confirm_name != row.slug:
+        raise ApiError(
+            422, "confirm_mismatch", "Type the project's folder name exactly to delete it."
+        )
+    with s.jobs.exclusive(row.id):
+        try:
+            root = s.projects.confined_root(row)
+        except ApiError as exc:
+            if exc.code != "project_missing":
+                raise
+            root = None
+        trashed_to = None
+        if root is not None:
+            if not await s.engine.delete_support():
+                raise ApiError(
+                    502,
+                    "engine_unsupported",
+                    "This engine has no project-delete (engine D-135). Update youtube-agent "
+                    "to the pinned ENGINE_REF.",
+                )
+            try:
+                res = await s.engine.project_delete(root, confirm_name=row.slug)
+            except commands.ArgumentError as exc:
+                raise ApiError(422, "validation_error", str(exc)) from None
+            except Exception as exc:
+                pe = to_public(exc, operation="delete the project")
+                raise ApiError(pe.status, pe.code, pe.message) from None
+            finally:
+                s.engine.invalidate(row.id)
+            if res.timed_out:
+                raise ApiError(504, "engine_timeout", "The engine did not respond in time.")
+            if res.exit_code != 0:
+                err = _engine_json_error(res)
+                status, code = _DELETE_REFUSALS.get(str(err.get("code", "")), (502, "engine_error"))
+                message = redact(str(err.get("message") or "The engine refused to delete."))
+                raise ApiError(status, code, message[:MAX_ENGINE_MESSAGE])
+            try:
+                data = json.loads(res.stdout)
+            except ValueError:
+                data = None
+            if not isinstance(data, dict) or data.get("ok") is not True:
+                raise ApiError(502, "engine_bad_json", "The engine returned unreadable output.")
+            where = data.get("trashed_to")
+            trashed_to = home_relative(where) if isinstance(where, str) and where else None
+        s.projects.forget(row.id)
+    return ProjectDeleted(id=row.id, trashed_to=trashed_to)
 
 
 @router.get("/projects/{project_id}/status", response_model=StatusSummary)

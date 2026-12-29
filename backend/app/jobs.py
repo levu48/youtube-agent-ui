@@ -365,6 +365,15 @@ class JobManager:
         now = utcnow()
         payload = json.dumps({"args": args, **meta})
         with self.db.tx() as c:
+            archived = c.execute(
+                "SELECT archived_at FROM projects WHERE id=?", (project_id,)
+            ).fetchone()
+            if archived and archived["archived_at"]:
+                raise ApiError(
+                    409,
+                    "project_archived",
+                    "This project is archived and read-only. Unarchive it first.",
+                )
             active = c.execute(
                 "SELECT id FROM jobs WHERE project_id=? AND status IN ('queued','running')",
                 (project_id,),

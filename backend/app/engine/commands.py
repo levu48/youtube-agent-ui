@@ -75,6 +75,8 @@ class EngineOp(StrEnum):
     RESUME = "resume"
     # Final review (M6 UI-B, engine P2, D-129)
     PRODUCTION_REVIEW = "production-review"
+    # Delete a project by moving its folder to the Trash (engine D-135)
+    PROJECT_DELETE = "project-delete"
 
 
 class ArgumentError(ValueError):
@@ -668,6 +670,20 @@ def visuals_remove_args(root: Path, *, expect_revision: str, candidate_id: str) 
     ]
 
 
+def project_delete_args(root: Path, *, confirm_name: str) -> list[str]:
+    """Move the project folder to the Trash (engine D-135). The engine checks again that the
+    name is the folder's own and refuses while any of its writers holds the project."""
+    check_slug(confirm_name)
+    if root.name != confirm_name:
+        raise ArgumentError("the confirmation is not this project's folder name")
+    return [
+        EngineOp.PROJECT_DELETE.value,
+        _root(root),
+        f"--confirm-name={confirm_name}",
+        "--json",
+    ]
+
+
 def visuals_apply_args(root: Path, *, expect_revision: str, reviewer: str) -> list[str]:
     """Apply the selection to the draft (a human action). Never ``--replace-shots`` or
     ``--replace-assets``: hand-edited shots and assets are refused, never overwritten."""
@@ -1023,7 +1039,9 @@ FORBIDDEN_FLAGS = (
 # through to the package (M6 decision 1).
 FIXED_VALUES = {"--image-provider": "none", "--through": "package"}
 # Subcommands whose every flag must be in an explicit allowlist.
+PROJECT_DELETE_FLAGS = frozenset({"--project-root", "--confirm-name", "--json"})
 FLAG_ALLOWLISTS = {
+    EngineOp.PROJECT_DELETE.value: PROJECT_DELETE_FLAGS,
     EngineOp.RESUME.value: RESUME_FLAGS,
     EngineOp.PRODUCTION_REVIEW.value: REVIEW_FLAGS,
 }
