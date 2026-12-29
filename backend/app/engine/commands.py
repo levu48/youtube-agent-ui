@@ -77,6 +77,8 @@ class EngineOp(StrEnum):
     PRODUCTION_REVIEW = "production-review"
     # Delete a project by moving its folder to the Trash (engine D-135)
     PROJECT_DELETE = "project-delete"
+    # Edit the project brief, input.json (engine D-136)
+    INPUT_EDIT = "input-edit"
 
 
 class ArgumentError(ValueError):
@@ -670,6 +672,18 @@ def visuals_remove_args(root: Path, *, expect_revision: str, candidate_id: str) 
     ]
 
 
+def input_edit_args(root: Path, *, expect_revision: str, dry_run: bool = False) -> list[str]:
+    """Edit the project brief (engine D-136). The fields go on stdin as JSON, never on the
+    command line; the engine refuses unless the draft is at ``expect_revision``."""
+    if not isinstance(expect_revision, str) or not REVISION_RE.fullmatch(expect_revision):
+        raise ArgumentError("expect_revision must be a 64-character hex revision")
+    argv = [EngineOp.INPUT_EDIT.value, _root(root), f"--expect-revision={expect_revision}"]
+    argv.append("--json")
+    if dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
 def project_delete_args(root: Path, *, confirm_name: str) -> list[str]:
     """Move the project folder to the Trash (engine D-135). The engine checks again that the
     name is the folder's own and refuses while any of its writers holds the project."""
@@ -1040,7 +1054,9 @@ FORBIDDEN_FLAGS = (
 FIXED_VALUES = {"--image-provider": "none", "--through": "package"}
 # Subcommands whose every flag must be in an explicit allowlist.
 PROJECT_DELETE_FLAGS = frozenset({"--project-root", "--confirm-name", "--json"})
+INPUT_EDIT_FLAGS = frozenset({"--project-root", "--expect-revision", "--json", "--dry-run"})
 FLAG_ALLOWLISTS = {
+    EngineOp.INPUT_EDIT.value: INPUT_EDIT_FLAGS,
     EngineOp.PROJECT_DELETE.value: PROJECT_DELETE_FLAGS,
     EngineOp.RESUME.value: RESUME_FLAGS,
     EngineOp.PRODUCTION_REVIEW.value: REVIEW_FLAGS,

@@ -34,6 +34,7 @@ from app.projects import ProjectRow, read_input
 from app.schemas import (
     TERMINAL_STATUSES,
     AddSourceRequest,
+    BriefEdit,
     CollectPreviewRequest,
     CollectRequest,
     DiscoveredProject,
@@ -756,6 +757,173 @@ async def edit_draft(project_id: str, body: DraftEditRequest, s: State) -> dict:
         view["editing"] = await _editing(s, row, root, view)
         out["draft"] = view
     return out
+
+
+# ---------------------------------------------------------------------- project brief
+
+BRIEF_LIMITS = {
+    "idea": [5, 2000],
+    "audience": [0, 500],
+    "tone": [1, 200],
+    "guidance": [0, 2000],
+    "duration_seconds": [60, 3600],
+}
+
+
+async def _brief_view(s: AppState, row: ProjectRow, root) -> dict:
+    """The brief as the engine reads it (input.json), and whether it can be edited now."""
+    meta, err = read_input(root)
+    meta = meta or {}
+    revision = None
+    changed_since = None
+    try:
+        check = await s.engine.draft_check(root)
+        revision = engine_revision(check)
+        flag = check.get("input_changed_since_draft")
+        changed_since = flag if isinstance(flag, bool) else None
+    except Exception:  # noqa: BLE001 - shown as "cannot edit now", never fabricated
+        check = None
+    supported, reason = True, None
+    if s.projects.is_archived(row.id):
+        supported, reason = False, ARCHIVED_MESSAGE
+    elif not await s.engine.brief_support():
+        supported, reason = (
+            False,
+            "This engine has no input-edit (engine D-136). Update youtube-agent to the "
+            "pinned ENGINE_REF.",
+        )
+    elif err:
+        supported, reason = False, f"input.json could not be read: {err}"
+    elif revision is None:
+        supported, reason = False, "The engine check could not be run."
+    return {
+        "brief": {
+            "idea": meta.get("idea"),
+            "language": meta.get("language"),
+            "duration_seconds": meta.get("target_duration_seconds"),
+            "audience": meta.get("audience"),
+            "tone": meta.get("tone"),
+            "guidance": meta.get("editorial_guidance"),
+        },
+        "input_error": err,
+        "revision": revision,
+        "supported": supported,
+        "reason": reason,
+        "limits": BRIEF_LIMITS,
+        # Engine D-136: the outline/script were written from an earlier brief (None: unknown).
+        "input_changed_since_draft": changed_since,
+    }
+
+
+@router.get("/projects/{project_id}/brief")
+async def project_brief(project_id: str, s: State) -> dict:
+    row = s.projects.require(project_id)
+    return await _brief_view(s, row, s.projects.confined_root(row))
+
+
+def _brief_failure(res) -> ApiError:
+    """Map a failed ``input-edit --json`` to a public error. Messages are redacted."""
+    jerr = _engine_json_error(res)
+    code = jerr.get("code")
+    message = redact(str(jerr.get("message") or "")).strip()
+    first = message.splitlines()[0].removeprefix("error:").strip() if message else ""
+    first = first[:MAX_ENGINE_MESSAGE]
+    if code == "revision_mismatch":
+        return ApiError(
+            409,
+            "revision_conflict",
+            "The project changed since you opened the brief (a save, the CLI or a draft job). "
+            "Nothing was saved. Reload, then make your change again.",
+        )
+    if code in ("invalid_input", "invalid_patch"):
+        details = jerr.get("details")
+        errors: list[str] = []
+        if isinstance(details, list):
+            for d in details[:50]:
+                if isinstance(d, dict):
+                    loc = d.get("loc") or d.get("field") or ""
+                    msg = d.get("msg") or d.get("message")
+                    errors.append(redact(f"{loc}: {msg}" if loc else str(msg))[:500])
+                else:
+                    errors.append(redact(str(d))[:500])
+        return ApiError(
+            422,
+            "brief_invalid",
+            f"The engine refused the brief: {first}" if first else "The engine refused the brief.",
+            {"errors": errors},
+        )
+    if code == "unresolved_publication":
+        return ApiError(
+            409,
+            "unresolved_publication",
+            "An earlier engine write of this draft was interrupted and must be resolved in "
+            "the CLI first. Nothing was saved.",
+        )
+    if res.exit_code == 9:
+        return ApiError(
+            409,
+            "engine_conflict",
+            "Another engine run is using this project. Try again when it has finished.",
+        )
+    return ApiError(
+        502,
+        res.classification.code,
+        f"The engine reported an error: {first}" if first else res.classification.summary,
+    )
+
+
+@router.post("/projects/{project_id}/brief")
+async def edit_brief(project_id: str, body: BriefEdit, s: State) -> dict:
+    """Save (or, with ``dry_run``, validate) the project brief through ``ytagent input-edit``
+    (engine D-136). The engine checks ``expected_revision`` under the draft lock and writes
+    input.json; the UI never does. Nothing is regenerated: the person starts a draft job."""
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    if not await s.engine.brief_support():
+        raise ApiError(
+            502,
+            "engine_unsupported",
+            "This engine has no input-edit (engine D-136). Update youtube-agent to the "
+            "pinned ENGINE_REF.",
+        )
+    with s.jobs.exclusive(row.id):
+        try:
+            res = await s.engine.input_edit(
+                root, body.patch(), expect_revision=body.expected_revision, dry_run=body.dry_run
+            )
+        except commands.ArgumentError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from None
+        except Exception as exc:
+            pe = to_public(exc, operation="input-edit")
+            raise ApiError(pe.status, pe.code, pe.message) from None
+        finally:
+            if not body.dry_run:
+                s.engine.invalidate(row.id)
+                s.projects.touch(row.id)
+        if res.timed_out:
+            raise ApiError(
+                504,
+                "engine_timeout",
+                "The engine did not finish in time. Reload the brief to see whether it was "
+                "saved before editing again.",
+            )
+        if res.exit_code != 0:
+            raise _brief_failure(res)
+        try:
+            data = json.loads(res.stdout)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or data.get("ok") is not True:
+            raise ApiError(502, "engine_bad_json", "The engine returned an unrecognised result.")
+    changed = data.get("changed")
+    result = {
+        "dry_run": bool(data.get("dry_run")),
+        "changed": [str(c)[:40] for c in changed][:10] if isinstance(changed, list) else [],
+        "revision": data.get("revision") if engine_revision(data) else None,
+        "approval_stale": data.get("approval_stale") is True,
+        "draft_needs_regeneration": data.get("draft_needs_regeneration") is True,
+    }
+    return {"result": result, "brief": await _brief_view(s, row, root)}
 
 
 @router.get("/projects/{project_id}/draft-available")

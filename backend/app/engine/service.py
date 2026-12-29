@@ -52,6 +52,7 @@ CAPABILITIES = [
     "resume",
     "production-review",
     "project-delete",
+    "input-edit",
 ]
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
@@ -60,6 +61,9 @@ EDITING_COMMANDS = ("visuals-edit", "visuals-apply")
 REMOVE_COMMAND = "visuals-remove"
 # Deleting a project (engine D-135): moves its folder to the Trash; offered only when present.
 DELETE_COMMAND = "project-delete"
+# Editing the project brief (engine D-136); offered only when present.
+BRIEF_COMMAND = "input-edit"
+MAX_BRIEF_BYTES = 64 * 1024  # the engine's own limit for an input-edit patch
 # The engine's narration contract (D-125, M5 N1): the studio needs all three commands.
 NARRATION_COMMANDS = ("narration-state", "narration-settings", "voices")
 # Single-scene preview and voice clearance by command (D-126, M5 N2), offered only when present.
@@ -137,6 +141,24 @@ class EngineService:
         pinned engine, as ``subcommands`` documents."""
         have = await self.subcommands()
         return have is None or REMOVE_COMMAND in have
+
+    async def brief_support(self) -> bool:
+        """Whether this engine has ``input-edit`` (D-136). An unreadable list assumes the
+        pinned engine, as ``subcommands`` documents."""
+        have = await self.subcommands()
+        return have is None or BRIEF_COMMAND in have
+
+    async def input_edit(
+        self, root: Path, patch: dict[str, Any], *, expect_revision: str, dry_run: bool = False
+    ) -> EngineResult:
+        """``input-edit --json`` with the fields on stdin (engine D-136): the engine checks the
+        revision, validates and writes input.json under the draft lock."""
+        args = commands.input_edit_args(root, expect_revision=expect_revision, dry_run=dry_run)
+        data = json.dumps(patch, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(data) > MAX_BRIEF_BYTES:
+            raise commands.ArgumentError(f"the brief is larger than {MAX_BRIEF_BYTES} bytes")
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout, stdin=data)
 
     async def delete_support(self) -> bool:
         """Whether this engine has ``project-delete`` (D-135). An unreadable list assumes the
