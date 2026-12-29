@@ -27,6 +27,7 @@ from app.engine import commands
 from app.engine.errors import redact
 from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
 from app.errors import ApiError
+from app.jobs import ARCHIVED_MESSAGE
 from app.projects import ProjectRow
 from app.schemas import (
     AcquirePreviewRequest,
@@ -105,6 +106,8 @@ async def _view(s: AppState, row: ProjectRow, root, snap: dict) -> dict:
     out["narration"] = await asyncio.to_thread(V.scene_narrations, snap, root)
     out["network"] = {"enabled": s.settings.visuals_network, "search_provider": _provider(s)}
     supported, reason = await s.engine.editing_support()
+    if supported and s.projects.is_archived(row.id):
+        supported, reason = False, ARCHIVED_MESSAGE
     out["editing"] = {
         "supported": supported,
         "reason": reason,

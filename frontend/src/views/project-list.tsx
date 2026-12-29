@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderPlus, FolderSearch } from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { ProjectCard } from "@/components/project-card";
@@ -12,6 +13,7 @@ import { ApiError, api } from "@/lib/api";
 import { qk } from "@/lib/queries";
 
 export function ProjectGrid() {
+  const [shown, setShown] = useState<"active" | "archived">("active");
   const q = useQuery({
     queryKey: qk.projects,
     queryFn: api.projects,
@@ -37,8 +39,8 @@ export function ProjectGrid() {
       />
     );
   }
-  const projects = q.data ?? [];
-  if (projects.length === 0) {
+  const all = q.data ?? [];
+  if (all.length === 0) {
     return (
       <EmptyState
         icon={FolderPlus}
@@ -52,9 +54,37 @@ export function ProjectGrid() {
       />
     );
   }
+  const archived = all.filter((p) => p.archived_at);
+  const showing = archived.length > 0 ? shown : "active";
+  const projects = showing === "archived" ? archived : all.filter((p) => !p.archived_at);
   const unavailable = projects.filter((p) => !p.status.available).length;
   return (
     <div className="space-y-3">
+      {archived.length > 0 ? (
+        <div role="group" aria-label="Which projects to show" className="flex gap-2">
+          <Button
+            size="sm"
+            variant={showing === "active" ? "default" : "outline"}
+            aria-pressed={showing === "active"}
+            onClick={() => setShown("active")}
+          >
+            Active ({all.length - archived.length})
+          </Button>
+          <Button
+            size="sm"
+            variant={showing === "archived" ? "default" : "outline"}
+            aria-pressed={showing === "archived"}
+            onClick={() => setShown("archived")}
+          >
+            Archived ({archived.length})
+          </Button>
+        </div>
+      ) : null}
+      {projects.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Every project is archived. Open one from the Archived list and unarchive it to work on it again.
+        </p>
+      ) : null}
       {unavailable > 0 ? (
         <p className="text-sm text-warning">
           Engine status could not be loaded for {unavailable} project{unavailable === 1 ? "" : "s"}; showing known

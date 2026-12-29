@@ -1,4 +1,4 @@
-import { Clock, Languages, Loader2 } from "lucide-react";
+import { Archive, Clock, Languages, Loader2 } from "lucide-react";
 import Link from "next/link";
 
 import { StageStatusBadge } from "@/components/status-badge";
@@ -25,6 +25,12 @@ export function ProjectCard({ project }: { project: ProjectSummary }) {
           <span className="relative inline-flex shrink-0 items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800">
             <Loader2 aria-hidden className="size-3 motion-safe:animate-spin" />
             {active.status === "queued" ? "Job queued" : "Job running"}
+          </span>
+        ) : null}
+        {project.archived_at ? (
+          <span className="relative inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+            <Archive aria-hidden className="size-3" />
+            Archived
           </span>
         ) : null}
       </div>

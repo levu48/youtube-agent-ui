@@ -47,6 +47,7 @@ MAX_LOG_EVENTS = 5000
 MAX_LINE = 8000
 EVENT_PAGE = 1000
 _ACTIVE = ("queued", "running")
+ARCHIVED_MESSAGE = "This project is archived and read-only. Unarchive it first."
 
 
 SUCCESS_MESSAGES = {
@@ -365,6 +366,11 @@ class JobManager:
         now = utcnow()
         payload = json.dumps({"args": args, **meta})
         with self.db.tx() as c:
+            archived = c.execute(
+                "SELECT archived_at FROM projects WHERE id=?", (project_id,)
+            ).fetchone()
+            if archived and archived["archived_at"]:
+                raise ApiError(409, "project_archived", ARCHIVED_MESSAGE)
             active = c.execute(
                 "SELECT id FROM jobs WHERE project_id=? AND status IN ('queued','running')",
                 (project_id,),
@@ -394,7 +400,7 @@ class JobManager:
         return self.get(job_id)
 
     @contextmanager
-    def exclusive(self, project_id: str) -> Iterator[None]:
+    def exclusive(self, project_id: str, *, allow_archived: bool = False) -> Iterator[None]:
         """Hold a project for a short engine mutation: refused while a job is queued or
         running, and no job can be submitted until it is released. (The engine's own lock
         still guards against CLI runs outside the UI.)"""
@@ -410,6 +416,14 @@ class JobManager:
             )
         self._reserved.add(project_id)
         try:
+            # Checked again under the reservation: an archive that landed while this request
+            # was being received (an upload, a pre-check) must still stop the write.
+            if not allow_archived:
+                row = self.db.query_one(
+                    "SELECT archived_at FROM projects WHERE id=?", (project_id,)
+                )
+                if row and row["archived_at"]:
+                    raise ApiError(409, "project_archived", ARCHIVED_MESSAGE)
             yield
         finally:
             self._reserved.discard(project_id)

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { OllamaHealthBadge } from "@/components/health-badges";
+import { useProjectArchived } from "@/components/project-manage";
 import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -110,7 +111,8 @@ export function DraftPanel({
   });
 
   const ollamaReady = provider !== "ollama" || (!!info?.available && !!model);
-  const disabled = hasActiveJob || start.isPending || !ollamaReady;
+  const archived = useProjectArchived(projectId);
+  const disabled = archived || hasActiveJob || start.isPending || !ollamaReady;
   const err = start.error instanceof ApiError ? start.error : null;
 
   return (
@@ -199,7 +201,13 @@ export function DraftPanel({
 
         <Button size="lg" className="w-full" disabled={disabled} onClick={() => start.mutate()}>
           <Sparkles aria-hidden />
-          {start.isPending ? "Starting…" : hasActiveJob ? "A job is already active" : "Generate Draft"}
+          {start.isPending
+            ? "Starting…"
+            : archived
+              ? "Archived: read-only"
+              : hasActiveJob
+                ? "A job is already active"
+                : "Generate Draft"}
         </Button>
       </CardContent>
     </Card>

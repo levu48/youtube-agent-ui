@@ -55,6 +55,19 @@ class ProjectRegister(_Strict):
         return v
 
 
+class ProjectDelete(_Strict):
+    """Delete a project (engine D-135): the reviewer types the project's folder name."""
+
+    confirm_name: str = Field(min_length=1, max_length=100)
+
+
+class ProjectDeleted(BaseModel):
+    id: str
+    # Where the engine moved the folder (home-relative), or None when the folder was already
+    # gone and only the studio's records were removed.
+    trashed_to: str | None = None
+
+
 class DraftApprove(_Strict):
     """Explicit G1 approval request. ``review_token`` comes from the last ``GET /draft`` the
     reviewer saw; the approval is refused if the reviewed files changed since."""
@@ -157,6 +170,7 @@ class ProjectOut(BaseModel):
     location: str
     created_at: str
     updated_at: str
+    archived_at: str | None = None
     idea: str | None = None
     language: str | None = None
     duration_seconds: int | None = None

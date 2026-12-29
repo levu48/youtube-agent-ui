@@ -34,8 +34,13 @@ mkdirSync(voices, { recursive: true });
 writeFileSync(join(voices, "vi_VN-vais1000-medium.onnx"), "not a real onnx model, only its bytes are hashed\n");
 writeFileSync(join(voices, "vi_VN-vais1000-medium.onnx.json"), JSON.stringify({ language: { code: "vi_VN" } }));
 
+// Engine D-135: a deleted test project goes to this folder, never the user's Trash.
+const trash = join(tmp, "trash");
+mkdirSync(trash, { recursive: true });
+
 const backendEnv = {
   ...process.env,
+  YTAGENT_TRASH_DIR: trash,
   YTA_ENGINE_REPO: engineRepo,
   YTA_PROJECTS_ROOT: join(tmp, "projects"),
   YTA_DATA_DIR: join(tmp, "data"),

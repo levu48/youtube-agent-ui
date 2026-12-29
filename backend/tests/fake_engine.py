@@ -255,6 +255,40 @@ def _opts(argv: list[str]) -> dict[str, str]:
     return out
 
 
+def _project_delete(root: Path, o: dict, mode: str) -> int:
+    """As the engine: refuse unless the name is the folder's own and it is a project; move it
+    (one rename) into YTAGENT_TRASH_DIR, else a ``.fake-trash`` folder beside the projects."""
+    if o.get("confirm-name") != root.name:
+        return _json_error("invalid_input", 2, "--confirm-name is not the project's folder name")
+    if root.is_symlink() or not all(
+        (root / f).is_file() and not (root / f).is_symlink() for f in ("input.json", "state.json")
+    ):
+        return _json_error("not_a_project", 2, f"{root} is not a project directory")
+    trash = Path(os.environ.get("YTAGENT_TRASH_DIR") or root.parent / ".fake-trash")
+    if "YTAGENT_TRASH_DIR" not in os.environ:
+        trash.mkdir(exist_ok=True)  # the fake's own default; the engine never creates a Trash
+    if mode == "trash_unavailable" or trash.is_symlink() or not trash.is_dir():
+        return _json_error("trash_unavailable", 2, "the Trash is missing or on another volume")
+    if mode == "delete_busy":
+        return _json_error(
+            "busy",
+            9,
+            "another run holds the project (production run lock)",
+            details={"lock": "render/production/run.lock", "run": None},
+        )
+    dest = trash / root.name
+    if os.path.lexists(dest):
+        stamp = time.strftime("%Y-%m-%d %H.%M.%S")
+        dest, n = trash / f"{root.name} {stamp}", 1
+        while os.path.lexists(dest):
+            n += 1
+            dest = trash / f"{root.name} {stamp} {n}"
+    os.rename(root, dest)
+    payload = {"ok": True, "project_root": str(root), "name": root.name, "trashed_to": str(dest)}
+    print(json.dumps(payload))
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
     mode = os.environ.get("FAKE_MODE", "ok")
@@ -299,7 +333,10 @@ def main() -> int:
             "production-metrics",
             "resume",
             "production-review",
+            "project-delete",
         ]
+        if mode == "no_project_delete":  # an engine before D-135
+            cmds = [c for c in cmds if c != "project-delete"]
         if mode == "no_production":  # an engine before P1 (D-127)
             cmds = [c for c in cmds if not c.startswith("production-") and c != "resume"]
         if mode == "no_narration_n2":  # an engine before D-126
@@ -332,6 +369,8 @@ def main() -> int:
             mode = "slow"
     except (OSError, ValueError, KeyError):
         pass
+    if cmd == "project-delete":  # engine D-135: move the folder to the Trash
+        return _project_delete(root, o, mode)
     if cmd == "create":
         if (root / "input.json").exists():
             print(f"error: {root} is already a project", file=sys.stderr)

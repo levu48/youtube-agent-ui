@@ -9,6 +9,7 @@ import { DraftPanel } from "@/components/draft-panel";
 import { JobCard } from "@/components/job-card";
 import { NextActionPanel } from "@/components/next-action-panel";
 import { PageHeader } from "@/components/page-header";
+import { ProjectManageActions } from "@/components/project-manage";
 import { ProjectStageStepper } from "@/components/project-stage-stepper";
 import { RecentJobs } from "@/components/recent-jobs";
 import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
@@ -103,24 +104,29 @@ export function ProjectWorkspaceView() {
           ) : null
         }
       />
-      <dl className="-mt-3 mb-6 flex flex-wrap gap-x-6 gap-y-1 text-sm">
-        <div className="flex gap-1.5">
-          <dt className="text-muted-foreground">Language</dt>
-          <dd className="font-medium">{languageName(p.language)}</dd>
+      <div className="-mt-3 mb-6 flex flex-wrap items-start justify-between gap-3">
+        <dl className="flex min-w-0 flex-wrap gap-x-6 gap-y-1 text-sm">
+          <div className="flex gap-1.5">
+            <dt className="text-muted-foreground">Language</dt>
+            <dd className="font-medium">{languageName(p.language)}</dd>
+          </div>
+          <div className="flex gap-1.5">
+            <dt className="text-muted-foreground">Duration</dt>
+            <dd className="font-medium">{formatDuration(p.duration_seconds)}</dd>
+          </div>
+          <div className="flex gap-1.5">
+            <dt className="text-muted-foreground">Slug</dt>
+            <dd className="font-mono font-medium">{p.slug}</dd>
+          </div>
+          <div className="flex min-w-0 gap-1.5">
+            <dt className="shrink-0 text-muted-foreground">Location</dt>
+            <dd className="font-mono break-all">{p.location}</dd>
+          </div>
+        </dl>
+        <div className="flex flex-wrap gap-2">
+          <ProjectManageActions project={p} size="sm" />
         </div>
-        <div className="flex gap-1.5">
-          <dt className="text-muted-foreground">Duration</dt>
-          <dd className="font-medium">{formatDuration(p.duration_seconds)}</dd>
-        </div>
-        <div className="flex gap-1.5">
-          <dt className="text-muted-foreground">Slug</dt>
-          <dd className="font-mono font-medium">{p.slug}</dd>
-        </div>
-        <div className="flex min-w-0 gap-1.5">
-          <dt className="shrink-0 text-muted-foreground">Location</dt>
-          <dd className="font-mono break-all">{p.location}</dd>
-        </div>
-      </dl>
+      </div>
       {p.input_error ? (
         <ErrorState className="mb-6" title="Project input could not be read" message={p.input_error} />
       ) : null}

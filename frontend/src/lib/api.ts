@@ -85,6 +85,8 @@ export interface Project {
   location: string;
   created_at: string;
   updated_at: string;
+  /** Set while the project is archived: hidden from the active list and read-only (UI only). */
+  archived_at: string | null;
   idea: string | null;
   language: Language | null;
   duration_seconds: number | null;
@@ -883,6 +885,14 @@ export const api = {
     request<LocationPreview>(`/projects/location-preview?slug=${encodeURIComponent(slug)}`),
   discoverable: () => request<{ slug: string; location: string }[]>("/projects/discoverable"),
   register: (slug: string) => post<Project>("/projects/register", { slug }),
+  archiveProject: (id: string) => post<Project>(`/projects/${encodeURIComponent(id)}/archive`),
+  unarchiveProject: (id: string) => post<Project>(`/projects/${encodeURIComponent(id)}/unarchive`),
+  /** Engine D-135: the engine moves the folder to the Trash; `trashed_to` is null when the
+   * folder was already gone and only the studio's records were removed. */
+  deleteProject: (id: string, confirmName: string) =>
+    post<{ id: string; trashed_to: string | null }>(`/projects/${encodeURIComponent(id)}/delete`, {
+      confirm_name: confirmName,
+    }),
   createProject: (input: ProjectCreateInput) =>
     post<{ id: string; status: string; next_action: string }>("/projects", input),
   startDraft: (id: string, input: DraftJobInput) =>

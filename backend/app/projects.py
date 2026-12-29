@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import stat
@@ -28,6 +29,7 @@ class ProjectRow:
     display_name: str
     created_at: str
     updated_at: str
+    archived_at: str | None = None
 
     @property
     def root(self) -> Path:
@@ -114,6 +116,66 @@ class ProjectService:
                 (slug, slug, str(root), display_name, now, now),
             )
         return self.require(slug)
+
+    # ------------------------------------------------------------------ archive / forget
+
+    def archive(self, project_id: str) -> ProjectRow:
+        """Hide the project and make it read-only in the studio (UI only; engine untouched).
+        Refused while a job is queued or running, so nothing writes to an archived project."""
+        self.require(project_id)
+        with self.db.tx() as c:
+            active = c.execute(
+                "SELECT id FROM jobs WHERE project_id=? AND status IN ('queued','running')",
+                (project_id,),
+            ).fetchone()
+            if active:
+                raise ApiError(
+                    409,
+                    "job_conflict",
+                    "A job is queued or running for this project. Wait for it to finish "
+                    "or cancel it, then archive.",
+                    {"job_id": active["id"]},
+                )
+            c.execute(
+                "UPDATE projects SET archived_at = COALESCE(archived_at, ?) WHERE id = ?",
+                (utcnow(), project_id),
+            )
+        return self.require(project_id)
+
+    def unarchive(self, project_id: str) -> ProjectRow:
+        self.require(project_id)
+        with self.db.tx() as c:
+            c.execute("UPDATE projects SET archived_at = NULL WHERE id = ?", (project_id,))
+        return self.require(project_id)
+
+    def is_archived(self, project_id: str) -> bool:
+        row = self.db.query_one("SELECT archived_at FROM projects WHERE id = ?", (project_id,))
+        return bool(row and row["archived_at"])
+
+    def forget(self, project_id: str) -> None:
+        """Drop the studio's own records of a project (its row, jobs, job events and job logs).
+        Called only after the engine has moved the project folder away; never touches it."""
+        with self.db.tx() as c:
+            logs = [
+                r["log_path"]
+                for r in c.execute("SELECT log_path FROM jobs WHERE project_id=?", (project_id,))
+            ]
+            c.execute(
+                "DELETE FROM job_events WHERE job_id IN (SELECT id FROM jobs WHERE project_id=?)",
+                (project_id,),
+            )
+            c.execute("DELETE FROM jobs WHERE project_id=?", (project_id,))
+            c.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        logs_dir = self.settings.logs_dir.resolve()
+        for log in logs:
+            if not log:
+                continue
+            path = Path(log)
+            # Only the studio's own job logs, directly in its logs folder.
+            if path.parent.resolve() != logs_dir or path.is_symlink():
+                continue
+            with contextlib.suppress(OSError):
+                path.unlink()
 
     def touch(self, project_id: str) -> None:
         with self.db.tx() as c:

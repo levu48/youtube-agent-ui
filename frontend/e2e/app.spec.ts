@@ -1151,6 +1151,65 @@ test("unknown project and missing draft states", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Back to Project" }).first()).toBeVisible();
 });
 
+test("archive is read-only until unarchived; delete moves the folder to the Trash (engine D-135)", async ({ page }) => {
+  await page.goto("/projects/new");
+  await page.getByLabel(/Documentary topic/).fill("A project to archive and delete");
+  await page.getByLabel(/Project slug/).fill("archive-me");
+  await page.getByRole("button", { name: "Create Project" }).click();
+  await page.waitForURL(/archive-me$/);
+
+  await page.getByRole("button", { name: "Archive" }).click();
+  const confirm = page.getByRole("dialog", { name: "Archive archive-me?" });
+  await expect(confirm).toContainText("read-only");
+  await confirm.getByRole("button", { name: "Archive" }).click();
+  const banner = page.getByRole("status").filter({ hasText: "This project is archived." });
+  await expect(banner).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unarchive to continue" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Archived: read-only" })).toBeDisabled();
+  // The banner is on every page of the project, and the backend refuses any action.
+  await page.goto("/projects/archive-me/draft");
+  await expect(banner).toBeVisible();
+  const api = await backend(page);
+  const token = (await api.get("/session")).csrf_token as string;
+  const refused = await page.request.post("/api/v1/projects/archive-me/draft-jobs", {
+    data: { provider: "fixture", from_stage: "outline" },
+    headers: { "X-CSRF-Token": token, Origin: new URL(page.url()).origin },
+  });
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).error.code).toBe("project_archived");
+
+  // Hidden from the active list, shown under Archived.
+  await page.goto("/projects");
+  await expect(page.getByRole("link", { name: "A project to archive and delete" })).toBeHidden();
+  await page.getByRole("button", { name: /^Archived \(\d+\)$/ }).click();
+  await page.getByRole("link", { name: "A project to archive and delete" }).click();
+  await page.waitForURL(/archive-me$/);
+  await banner.getByRole("button", { name: "Unarchive" }).click();
+  await expect(banner).toBeHidden();
+  await expect(page.getByRole("button", { name: "Archive" })).toBeVisible();
+
+  const caps = (await api.get("/system/engine")).capabilities as string[];
+  await page.goto("/projects/archive-me");
+  const del = page.getByRole("button", { name: "Delete…" });
+  if (!caps.includes("project-delete")) {
+    // An engine before D-135 cannot delete: the studio never deletes files itself.
+    await expect(del).toBeDisabled();
+    return;
+  }
+  await del.click();
+  const dialog = page.getByRole("dialog", { name: "Delete archive-me?" });
+  await expect(dialog).toContainText("to the Trash");
+  const go = dialog.getByRole("button", { name: "Delete project" });
+  await expect(go).toBeDisabled();
+  await dialog.getByLabel(/to confirm/).fill("archive-me");
+  await axe(page);
+  await go.click();
+  await page.waitForURL(/\/projects$/);
+  await expect(page.getByText(/Deleted archive-me\. Its folder is in the Trash/)).toBeVisible();
+  await page.goto("/projects/archive-me");
+  await expect(page.getByText("Project not found")).toBeVisible();
+});
+
 test("cancel a running job: confirmation, then outcome confirmed by the backend", async ({ page }) => {
   test.skip(ENGINE !== "fake", "needs the fake engine's slow mode (real fixture drafts finish in ~0.2 s)");
   await page.goto("/projects/new");

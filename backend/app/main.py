@@ -14,6 +14,7 @@ from app.api.production_routes import router as production_router
 from app.api.research_routes import router as research_router
 from app.api.routes import router
 from app.api.visuals_routes import router as visuals_router
+from app.archive_guard import ArchiveGuardMiddleware
 from app.config import Settings
 from app.engine.runner import EngineCLI
 from app.errors import install_handlers
@@ -45,6 +46,8 @@ def create_app(settings: Settings | None = None, *, cli: EngineCLI | None = None
     )
     app.state.ctx = ctx
     install_handlers(app)
+    # Innermost: runs after the host, origin and CSRF checks below.
+    app.add_middleware(ArchiveGuardMiddleware)
     app.add_middleware(
         LocalGuardMiddleware,
         allowed_hosts=settings.allowed_hosts,
