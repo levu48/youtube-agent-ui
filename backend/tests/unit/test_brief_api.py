@@ -160,3 +160,21 @@ def test_no_brief_edit_while_a_job_runs(project, fake_cli):
     assert r.status_code == 409 and r.json()["error"]["code"] == "job_conflict"
     project.post(f"/api/v1/jobs/{job}/cancel")
     wait_for(lambda: _terminal(project, job))
+
+
+def test_the_brief_says_when_a_job_is_running(project, fake_cli):
+    fake_cli.env["FAKE_MODE"] = "slow"
+    job = _start(project)
+    fake_cli.env["FAKE_MODE"] = "ok"
+    view = project.get(f"{API}/brief").json()
+    assert view["supported"] is False and "job is running" in view["reason"]
+    project.post(f"/api/v1/jobs/{job}/cancel")
+    wait_for(lambda: _terminal(project, job))
+
+
+def test_after_a_brief_change_the_draft_is_stale_until_generated_again(project):
+    job = _start(project)
+    wait_for(lambda: _terminal(project, job))
+    _save(project, tone="Lively and personal")
+    editing = project.get(f"{API}/draft/editable").json()["editing"]
+    assert editing["can_edit"] is False  # as the engine: draft-check fails until regenerated

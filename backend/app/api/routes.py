@@ -771,9 +771,9 @@ BRIEF_LIMITS = {
 
 
 async def _brief_view(s: AppState, row: ProjectRow, root) -> dict:
-    """The brief as the engine reads it (input.json), and whether it can be edited now."""
-    meta, err = read_input(root)
-    meta = meta or {}
+    """The brief as the engine reads it (input.json), and whether it can be edited now. The
+    revision is read first: a brief newer than it can only cause a harmless conflict, never a
+    save over a change the person did not see."""
     revision = None
     changed_since = None
     try:
@@ -783,6 +783,9 @@ async def _brief_view(s: AppState, row: ProjectRow, root) -> dict:
         changed_since = flag if isinstance(flag, bool) else None
     except Exception:  # noqa: BLE001 - shown as "cannot edit now", never fabricated
         check = None
+    meta, err = read_input(root)
+    meta = meta or {}
+    active = s.jobs.active_for(row.id)
     supported, reason = True, None
     if s.projects.is_archived(row.id):
         supported, reason = False, ARCHIVED_MESSAGE
@@ -792,6 +795,8 @@ async def _brief_view(s: AppState, row: ProjectRow, root) -> dict:
             "This engine has no input-edit (engine D-136). Update youtube-agent to the "
             "pinned ENGINE_REF.",
         )
+    elif active:
+        supported, reason = False, "A job is running for this project. Wait for it to finish."
     elif err:
         supported, reason = False, f"input.json could not be read: {err}"
     elif revision is None:

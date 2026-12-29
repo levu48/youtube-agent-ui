@@ -144,6 +144,13 @@ def _draft_edit(root: Path, o: dict, mode: str) -> int:
         return _json_error("invalid_patch", 2, msg, details=problems)
     if mode == "edit_conflict":
         return _json_error("concurrency", 9, "another run holds the draft lock")
+    if (root / BRIEF_MARK).exists():  # as the engine: a draft older than its brief has errors
+        return _json_error(
+            "invalid_input",
+            2,
+            "cannot edit: the draft has errors (script.json was written with "
+            "a different input.json); regenerate it with `draft`",
+        )
     if mode == "edit_race":
         with open(root / "outline.json", "a", encoding="utf-8") as fh:
             fh.write("\n")
@@ -246,7 +253,14 @@ def _check(root: Path) -> dict:
     if os.environ.get("FAKE_REVISION") == "1":
         report["revision"] = _revision(root)
         if (root / "outline.json").exists():
-            report["input_changed_since_draft"] = (root / BRIEF_MARK).exists()
+            changed = (root / BRIEF_MARK).exists()
+            report["input_changed_since_draft"] = changed
+            if changed:  # as the engine: the draft is stale until generated again
+                report["ok"] = False
+                report.setdefault("errors", []).append(
+                    "script.json was written with a different input.json (idea, tone, audience "
+                    "or guidance changed; stale); regenerate it with `draft`"
+                )
     if os.environ.get("FAKE_MODE") == "approve_garbled":
         report["artifacts"] = []
     return report
@@ -291,6 +305,8 @@ def _input_edit(root: Path, o: dict, mode: str) -> int:
             problems.append({"loc": key, "msg": "unknown field"})
             continue
         typ, lo, hi, nullable = spec
+        if nullable and isinstance(value, str) and not value.strip():
+            patch[key] = value = None  # as DraftInput: blank text clears an optional field
         if value is None:
             if not nullable:
                 problems.append({"loc": key, "msg": "cannot be null"})
@@ -309,6 +325,8 @@ def _input_edit(root: Path, o: dict, mode: str) -> int:
     if o.get("expect-revision") != previous:
         return _json_error("revision_mismatch", 9, "the draft changed", current_revision=previous)
     current = json.loads((root / "input.json").read_text(encoding="utf-8"))
+    review = root / "review.json"
+    covered = review.exists() and _sha(root / "input.json") in review.read_text(encoding="utf-8")
     new = {**current, **patch}
     changed = [k for k in patch if current.get(k) != new.get(k)]
     dry = "dry-run" in o
@@ -319,7 +337,7 @@ def _input_edit(root: Path, o: dict, mode: str) -> int:
     print(json.dumps({
         "ok": True, "dry_run": dry, "changed": changed, "input": new,
         "previous_revision": previous, "revision": _revision(root),
-        "approval_stale": bool(changed) and (root / "review.json").exists(),
+        "approval_stale": bool(changed) and covered and not dry,
         "draft_needs_regeneration": bool(changed) and (root / "outline.json").exists(),
     }, ensure_ascii=False))  # fmt: skip
     return 0

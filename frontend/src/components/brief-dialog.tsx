@@ -32,7 +32,8 @@ function fromView(v: BriefView): Values {
     audience: b.audience ?? "",
     tone: b.tone ?? "",
     guidance: b.guidance ?? "",
-    minutes: b.duration_seconds ? String(b.duration_seconds / 60) : "",
+    // Shown to 0.1 minute; unchanged, the stored seconds are kept (briefChanges compares this).
+    minutes: b.duration_seconds ? String(Math.round(b.duration_seconds / 6) / 10) : "",
   };
 }
 
@@ -139,13 +140,11 @@ function BriefForm({ projectId, view, onDone }: { projectId: string; view: Brief
       toast.success(parts.join(" "), { duration: 12_000 });
       onDone();
     },
-    onError: (e) => {
-      if (e instanceof ApiError && e.code === "revision_conflict") {
-        void qc.invalidateQueries({ queryKey: qk.brief(projectId) });
-      }
-    },
   });
   const err = save.error instanceof ApiError ? save.error : null;
+  // A conflict keeps the person's values on screen; reloading (which replaces them with the
+  // current brief) is their explicit choice, so a save never lands on a brief they did not see.
+  const conflict = err?.code === "revision_conflict";
   const engineErrors = Array.isArray(err?.details?.errors) ? (err.details.errors as string[]) : [];
 
   const submit = (e: React.FormEvent) => {
@@ -210,7 +209,7 @@ function BriefForm({ projectId, view, onDone }: { projectId: string; view: Brief
       {field("idea", "Documentary topic / idea", "What the documentary is about. Sent to the model as data, not instructions.", true)}
       <div className="grid gap-4 md:grid-cols-2">
         {field("audience", "Audience", "Who the video is for. Leave empty for a general audience.")}
-        {field("tone", "Tone", "For example: balanced documentary.")}
+        {field("tone", "Tone", view.brief.tone ? "For example: balanced documentary." : "Not set: the engine uses “balanced documentary”.")}
       </div>
       {field("guidance", "Editorial guidance", "Anything the writer should follow. Leave empty for none.", true)}
       {field("minutes", "Target duration (minutes)", "Between 1 and 60 minutes.")}
@@ -221,6 +220,17 @@ function BriefForm({ projectId, view, onDone }: { projectId: string; view: Brief
       {err ? (
         <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
           <p>{err.message}</p>
+          {conflict ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onClick={() => void qc.invalidateQueries({ queryKey: qk.brief(projectId) })}
+            >
+              Reload the brief (replaces your changes)
+            </Button>
+          ) : null}
           {engineErrors.length ? (
             <ul className="mt-1 list-disc pl-5">
               {engineErrors.map((m) => (
@@ -236,7 +246,7 @@ function BriefForm({ projectId, view, onDone }: { projectId: string; view: Brief
             Cancel
           </Button>
         </DialogClose>
-        <Button type="submit" disabled={disabled || !dirty}>
+        <Button type="submit" disabled={disabled || !dirty || conflict}>
           {save.isPending ? "Saving…" : "Save brief"}
         </Button>
       </DialogFooter>

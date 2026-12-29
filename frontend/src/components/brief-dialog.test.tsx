@@ -148,3 +148,47 @@ describe("Edit brief… with an odd stored value", () => {
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({ expected_revision: REV, idea: "Hồ Chí Minh: Nationalist or Communist? today" });
   });
 });
+
+describe("Edit brief… conflicts and display", () => {
+  it("keeps the person's values and the message on a conflict; reloading is their choice", async () => {
+    let rev = REV;
+    const calls = mockFetch({
+      "GET /projects/p1/brief": () => ({ json: view({ revision: rev }) }),
+      "POST /projects/p1/brief": () => {
+        rev = "c".repeat(64); // the brief changed elsewhere
+        return { status: 409, json: { error: { code: "revision_conflict", message: "The project changed since you opened the brief.", details: {} } } };
+      },
+    });
+    const { client } = renderWithQuery(<EditBriefButton projectId="p1" />);
+    await userEvent.click(screen.getByRole("button", { name: /Edit brief/ }));
+    const dialog = await screen.findByRole("dialog");
+    const audience = await within(dialog).findByLabelText("Audience");
+    await userEvent.type(audience, " and students");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save brief" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The project changed");
+    await client.refetchQueries(); // a background refetch must not wipe the form either
+    expect(within(dialog).getByLabelText("Audience")).toHaveValue("General audience and students");
+    expect(within(dialog).getByRole("button", { name: "Save brief" })).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("button", { name: /Reload the brief/ }));
+    await waitFor(() => expect(within(dialog).getByLabelText("Audience")).toHaveValue("General audience"));
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  });
+
+  it("shows an odd duration rounded, and keeps the exact seconds unless edited", async () => {
+    const calls = mockFetch({
+      "GET /projects/p1/brief": () => ({ json: view({ brief: { ...view().brief, duration_seconds: 200 } }) }),
+      "POST /projects/p1/brief": () => ({
+        json: { result: { dry_run: false, changed: ["tone"], revision: REV, approval_stale: false, draft_needs_regeneration: false }, brief: view() },
+      }),
+    });
+    renderWithQuery(<EditBriefButton projectId="p1" />);
+    await userEvent.click(screen.getByRole("button", { name: /Edit brief/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByLabelText("Target duration (minutes)")).toHaveValue(3.3);
+    await userEvent.type(within(dialog).getByLabelText("Tone"), "!");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save brief" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ expected_revision: REV, tone: "Balanced documentary!" });
+  });
+});
