@@ -25,6 +25,9 @@ _ENV_PASSTHROUGH = (
     "TMPDIR",
     "UV_CACHE_DIR",
     "UV_PYTHON_INSTALL_DIR",
+    # Engine D-135: where `project-delete` moves a project (default: the user's Trash). Only
+    # test runs set it, so that a test never fills the real Trash.
+    "YTAGENT_TRASH_DIR",
 )
 MAX_CAPTURE = 2 * 1024 * 1024
 
