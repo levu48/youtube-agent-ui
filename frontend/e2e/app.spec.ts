@@ -1151,6 +1151,40 @@ test("unknown project and missing draft states", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Back to Project" }).first()).toBeVisible();
 });
 
+test("edit the brief (engine D-136): saved by the engine, the draft flagged until it is generated again", async ({ page }) => {
+  await page.goto("/projects/new");
+  await page.getByLabel(/Documentary topic/).fill("A brief to edit after drafting");
+  await page.getByLabel(/Project slug/).fill("brief-edit");
+  await page.getByRole("button", { name: "Create Project" }).click();
+  await page.waitForURL(/brief-edit$/);
+  const api = await backend(page);
+  await api.job("/projects/brief-edit/draft-jobs", { provider: "fixture", from_stage: "outline" });
+
+  await page.goto("/projects/brief-edit");
+  await page.getByRole("button", { name: "Edit brief…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit the brief" });
+  const topic = dialog.getByLabel("Documentary topic / idea");
+  await expect(topic).toHaveValue("A brief to edit after drafting");
+  await topic.fill("A sharper brief, written after the first draft");
+  await dialog.getByLabel("Editorial guidance").fill("Name every source on screen.");
+  await axe(page);
+  await dialog.getByRole("button", { name: "Save brief" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText(/Brief saved \(topic, guidance\)/)).toBeVisible();
+  const brief = await api.get("/projects/brief-edit/brief");
+  expect(brief.brief.idea).toBe("A sharper brief, written after the first draft");
+  expect(brief.brief.guidance).toBe("Name every source on screen.");
+
+  // Whether the draft predates the brief is the engine's to say (null: it does not report it).
+  const notice = page.getByText(/The brief changed after this draft was written/);
+  if (brief.input_changed_since_draft === null) return;
+  await expect(notice).toBeVisible();
+  await api.job("/projects/brief-edit/draft-jobs", { provider: "fixture", from_stage: "outline" });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Production stages" })).toBeVisible();
+  await expect(notice).toBeHidden();
+});
+
 test("archive is read-only until unarchived; delete moves the folder to the Trash (engine D-135)", async ({ page }) => {
   await page.goto("/projects/new");
   await page.getByLabel(/Documentary topic/).fill("A project to archive and delete");
