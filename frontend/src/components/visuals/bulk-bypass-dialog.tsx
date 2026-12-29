@@ -32,12 +32,18 @@ export function bypassOperations(targets: BulkTarget[], reviewer: string): Visua
  */
 export function BulkBypassDialog({ view, projectId, block, onClose }: { view: VisualsView; projectId: string; block: string | null; onClose: () => void }) {
   const [opened] = useState(() => {
-    const { targets } = bulkTargets(view);
+    // An image whose recorded clearance the engine refuses still needs one (it blocks G3).
+    const { targets } = bulkTargets(view, { redoRefused: true });
+    // The engine refuses the whole publication for an image whose file is known to be bad.
+    const why = (t: BulkTarget) => {
+      const bad = view.integrity[t.candidate.id];
+      return bad && bad !== "ok" ? "its image file is missing or changed, so the engine would refuse every bypass in this batch" : bypassRefusal(t.candidate);
+    };
     const refused = targets.flatMap((t) => {
-      const why = bypassRefusal(t.candidate);
-      return why ? [{ target: t, why }] : [];
+      const w = why(t);
+      return w ? [{ target: t, why: w }] : [];
     });
-    return { revision: view.revision, targets: targets.filter((t) => !bypassRefusal(t.candidate)), refused };
+    return { revision: view.revision, targets: targets.filter((t) => !why(t)), refused };
   });
   const edit = useVisualsEdit(projectId, opened.revision);
   const [reviewer, setReviewer] = useState("");
@@ -74,7 +80,7 @@ export function BulkBypassDialog({ view, projectId, block, onClose }: { view: Vi
           <DialogDescription>
             Counts the rights of the images below as cleared with your name only: no basis, justification, evidence or statement. Nobody
             reviews them: the engine&apos;s report and the credits say &ldquo;rights NOT reviewed: bypassed with one click&rdquo; with your
-            name. You can revoke each one later.
+            name. All are recorded together, or none if the engine refuses one. You can revoke each one later.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">
@@ -97,7 +103,9 @@ export function BulkBypassDialog({ view, projectId, block, onClose }: { view: Vi
             </fieldset>
           ) : (
             <p role="status" className="rounded-lg border bg-surface-muted/50 p-3">
-              No image can be bypassed: every image is already cleared, or needs a clearance with evidence (below).
+              {opened.refused.length
+                ? "No image can be bypassed: every other image that needs a clearance is listed below with why."
+                : "No image needs a clearance: every image the engine asks a clearance for has one it accepts."}
             </p>
           )}
           {chosen.length ? (
@@ -109,7 +117,7 @@ export function BulkBypassDialog({ view, projectId, block, onClose }: { view: Vi
           ) : null}
           {opened.refused.length ? (
             <div className="space-y-1">
-              <p className="font-medium">Not bypassable ({opened.refused.length}): clear these with &ldquo;Clear image rights…&rdquo;</p>
+              <p className="font-medium">Not bypassable ({opened.refused.length}), and what to do instead</p>
               <ul aria-label="Images that cannot be bypassed" className="max-h-32 list-disc overflow-auto pl-5 text-muted-foreground">
                 {opened.refused.map(({ target, why }) => (
                   <li key={target.candidate.id}>
@@ -130,7 +138,7 @@ export function BulkBypassDialog({ view, projectId, block, onClose }: { view: Vi
           <VisualsError error={edit.error} onReload={() => void edit.reload()} />
         </div>
         <DialogFooter>
-          {reason && reviewer.trim() ? (
+          {reason && (reviewer.trim() || block || changed) ? (
             <p role="status" className="mr-auto text-sm font-medium text-foreground">
               {reason}
             </p>

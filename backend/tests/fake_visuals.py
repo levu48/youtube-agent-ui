@@ -545,6 +545,17 @@ def _g3(plan, errors, rep_scenes, render_ready, unpublishable, scenes, facts) ->
                     "assets.json",
                 )
             )
+        elif a["rights_reason"] == "rights_basis_changed":  # D-134, in the engine's words
+            out.append(
+                _finding(
+                    "applied_image_problem",
+                    f"{where}: its rights clearance changed to a bypass or waiver after it was "
+                    "applied, so its credit no longer says how its rights were decided",
+                    "select the image again for its scenes if they no longer do, then "
+                    "ytagent visuals-apply and draft-approve",
+                    "assets.json",
+                )
+            )
         elif not a["rights_current"]:
             revoked = a["rights_reason"] == "clearance_revoked"
             out.append(
@@ -881,6 +892,7 @@ def _waiver_problems(c: dict, evidence: str, what: str = "a waiver") -> list[str
         out.append("an AI-generated image (made by the image provider, or imported as "
                    f"generated) cannot {verb}: cite the generator's terms you "
                    "reviewed (they always exist)")  # fmt: skip
+        return out  # the engine stops here
     elif what == "a waiver" and evidence and all((
             r.get("license_name"), r.get("license_url"), r.get("creator"),
             c.get("source_page_url"), r.get("credit_line"))):  # fmt: skip

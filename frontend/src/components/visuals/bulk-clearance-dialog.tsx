@@ -12,7 +12,7 @@ import { clearable, clearanceFor } from "@/components/visuals/candidate-gallery"
 import { VisualsError } from "@/components/visuals/visuals-error";
 import { useVisualsEdit } from "@/hooks/use-visuals-edit";
 import { candidateImageUrl, type VisualCandidate, type VisualsOperation, type VisualsView } from "@/lib/api";
-import { justificationOk, missingEvidence, waiverRefusal } from "@/lib/clearance";
+import { clearanceRefused, justificationOk, missingEvidence, waiverRefusal } from "@/lib/clearance";
 import { CLEARANCE_BASIS } from "@/lib/status";
 
 export { justificationOk };
@@ -47,7 +47,7 @@ const isHttps = (u: string | null | undefined) => {
 
 /** Every image the engine would let a reviewer clear (as the gallery's "Clear rights…"), in
  * scene order, bound to the bytes and evidence shown now. */
-export function bulkTargets(view: VisualsView): { targets: BulkTarget[]; skipped: { candidate: VisualCandidate; reason: string }[] } {
+export function bulkTargets(view: VisualsView, opts: { redoRefused?: boolean } = {}): { targets: BulkTarget[]; skipped: { candidate: VisualCandidate; reason: string }[] } {
   const used = new Set((view.selection?.scenes ?? []).flatMap((s) => s.shots.map((x) => x.candidate_id)));
   const targets: BulkTarget[] = [];
   const skipped: { candidate: VisualCandidate; reason: string }[] = [];
@@ -60,7 +60,7 @@ export function bulkTargets(view: VisualsView): { targets: BulkTarget[]; skipped
         continue;
       }
       const cl = clearanceFor(view, c.id);
-      if (cl && cl.candidate_sha256 === c.sha256 && cl.rights_fingerprint === c.rights_fingerprint) {
+      if (cl && cl.candidate_sha256 === c.sha256 && cl.rights_fingerprint === c.rights_fingerprint && !(opts.redoRefused && clearanceRefused(view, c.id))) {
         skipped.push({ candidate: c, reason: "already cleared" });
         continue;
       }

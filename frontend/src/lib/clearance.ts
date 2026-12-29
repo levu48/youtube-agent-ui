@@ -66,13 +66,25 @@ export function waiverStatus(view: VisualsView, id: string): "accepted" | "refus
  * refuses it where it refuses a waiver (an AI-generated image; a CC BY credit still missing),
  * but, unlike a waiver, also for an image whose details are complete. */
 export function bypassRefusal(c: VisualCandidate): string | null {
-  if (aiGenerated(c)) return "an AI-generated image cannot be bypassed: clear it with the generator's terms you reviewed";
+  if (aiGenerated(c)) return "an AI-generated image cannot be bypassed: clear it with “Clear image rights…”, citing the generator's terms you reviewed";
   const lic = (c.rights?.license_name ?? "").toUpperCase();
   if (lic.replace(/-/g, " ").split(/\s+/).includes("BY") || lic.startsWith("CC BY")) {
     const credit = [!c.rights?.credit_line && "an attribution", !c.rights?.creator && "a creator"].filter(Boolean);
-    if (credit.length) return `its licence (${c.rights?.license_name}) requires ${credit.join(" and ")} for its credit, which a bypass cannot replace`;
+    if (credit.length) {
+      const fix =
+        c.source_type === "import"
+          ? "import the same file again with them (Edit details…, where offered)"
+          : "import the file yourself with them";
+      return `its licence (${c.rights?.license_name}) requires ${credit.join(" and ")} for its credit, which a bypass cannot replace: ${fix}`;
+    }
   }
   return null;
+}
+
+/** Whether the engine's report refuses the clearance recorded for this image (its error for
+ * that clearance): the image then still needs one, whatever the record says. */
+export function clearanceRefused(view: VisualsView, id: string): boolean {
+  return (view.report?.errors ?? []).some((e) => typeof e === "string" && e.startsWith(`visual-selection.json: rights clearance for ${id}: `));
 }
 
 /** Whether the engine's report says a recorded bypass is accepted (its "rights NOT reviewed"

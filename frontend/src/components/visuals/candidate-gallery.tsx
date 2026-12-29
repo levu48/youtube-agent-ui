@@ -189,7 +189,8 @@ function Details({ c, view }: { c: VisualCandidate; view: VisualsView }) {
             {cleared.bypass ? "Bypassed with one click" : "Recorded"}
             {cleared.reviewer ? ` by ${cleared.reviewer}` : ""}
             {cleared.bypass ? `, with no reason, evidence or licence check. ${BYPASS_NOTE[bypassStatus(view, c.id)]}` : ""}
-            {cleared.basis ? ` (${CLEARANCE_BASIS[cleared.basis] ?? humanize(cleared.basis)})` : ""}.
+            {cleared.basis ? ` (${CLEARANCE_BASIS[cleared.basis] ?? humanize(cleared.basis)})` : ""}
+            {cleared.bypass ? "" : "."}
             {cleared.justification ? ` ${cleared.justification}` : ""}
             {cleared.evidence_waiver ? ` Evidence waived: ${cleared.evidence_waiver} ${WAIVER_NOTE[waiverStatus(view, c.id)]}` : ""}
             {local

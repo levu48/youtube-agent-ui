@@ -102,6 +102,28 @@ describe("Bypass image rights (engine D-134)", () => {
     expect(calls.find((c) => c.method === "POST")!.body).toEqual({ expected_revision: REV, operations: [op(USED), op(BARE)] });
   });
 
+  it("offers an image whose recorded clearance the engine refuses, and says how to fix a CC BY image", async () => {
+    const cl = { candidate_id: USED.id, decision: "cleared", reviewer: "Lan", decided_at: "2026-12-01T00:00:00Z", basis: "own_work",
+      justification: "j", evidence: "permissions/letter.pdf", candidate_sha256: USED.sha256!, rights_fingerprint: FP };
+    const { user } = setup(view({
+      selection: { scenes: [{ scene_id: "scene-001", shots: [{ candidate_id: USED.id }] }], rights_clearances: [cl] },
+      report: { render_ready: false, warnings: [], unpublishable: [], image_integrity: [], scenes: [],
+        errors: [`visual-selection.json: rights clearance for ${USED.id}: the evidence document changed`] },
+    } as Partial<View>));
+    await user.click(await screen.findByRole("button", { name: /Bypass image rights…/ }));
+    const d = await screen.findByRole("dialog", { name: "Bypass image rights?" });
+    expect(within(within(d).getByRole("list", { name: "Images to bypass" })).getByText(/Title s1-commons/)).toBeInTheDocument();
+    expect(within(d).getByText(/Title s2-ccby.*import the file yourself with them/)).toBeInTheDocument();
+  });
+
+  it("keeps an image with a known bad file out of the batch", async () => {
+    const { user } = setup(view({ integrity: { [USED.id]: "missing" } } as Partial<View>));
+    await user.click(await screen.findByRole("button", { name: /Bypass image rights…/ }));
+    const d = await screen.findByRole("dialog", { name: "Bypass image rights?" });
+    expect(within(d).getByText(/Title s1-commons.*image file is missing or changed/)).toBeInTheDocument();
+    expect(within(d).getByRole("radio", { name: /Every image that needs a clearance \(1\)/ })).toBeChecked();
+  });
+
   it("labels a bypassed clearance as not reviewed", async () => {
     const cl = { candidate_id: USED.id, decision: "cleared", reviewer: "Lan Nguyen", decided_at: "2026-12-28T00:00:00Z", basis: "", justification: "",
       evidence: "", candidate_sha256: USED.sha256!, rights_fingerprint: FP, bypass: true };

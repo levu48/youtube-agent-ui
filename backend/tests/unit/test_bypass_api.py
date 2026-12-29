@@ -154,6 +154,8 @@ def test_a_bypass_replacing_an_applied_waiver_asks_for_a_new_apply(client, plann
     assert _edit(client, revoke, _bypass_op(c)).status_code == 200
     [a] = [a for a in _view(client)["assets"] if c["id"] in a["candidate_ids"]]
     assert (a["rights_current"], a["rights_reason"]) == (False, "rights_basis_changed")
+    [f] = [f for f in _view(client)["gates"]["g3"]["findings"] if "bypass or waiver" in f["detail"]]
+    assert "visuals-apply" in f["next_action"]
     assert _apply(client).status_code == 200
     [a] = [a for a in _view(client)["assets"] if c["id"] in a["candidate_ids"]]
     assert a["rights_current"]

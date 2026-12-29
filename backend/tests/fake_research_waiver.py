@@ -26,6 +26,11 @@ ACKNOWLEDGEMENT = (
     "for its factual claims, which the tool did not check, and I understand that its credits "
     "and report will say that the research was waived."
 )
+BYPASS_MEANING = (  # the engine's RESEARCH_BYPASS_MEANING (D-134)
+    "A named reviewer bypassed the research with one click (D-134): no reason was given, no "
+    "statement was made, and no claim was checked against sources, by the tool or by a "
+    "recorded review."
+)
 DRAFT_BINDS = ("input.json", "outline.json", "script.json")
 RESEARCH_BINDS = (
     "research-plan.json",
@@ -147,9 +152,11 @@ def waive(root: Path, o: dict, argv: list[str]) -> int:
     bypass = "--bypass" in argv  # D-134: the reviewer's name only
     reason = _flat(o.get("reason"))
     if bypass:
-        if "reason" in o or "acknowledge" in o:
-            msg = "--bypass takes only --reviewer: no --reason or --acknowledge"
+        if _flat(o.get("reason")) or _flat(o.get("acknowledge")):  # blank is accepted
+            msg = ("--bypass takes only --reviewer: leave out --reason and --acknowledge (or "
+                   "record a reasoned waiver without --bypass)")  # fmt: skip
             return R._error("invalid_input", 2, msg)
+        reason = ""
     else:
         if (problem := _reason_problem(reason)) is not None:
             return R._error("invalid_input", 2, problem)
@@ -178,7 +185,7 @@ def waive(root: Path, o: dict, argv: list[str]) -> int:
         "revoked_at": None,
         "revoke_reason": None,
         "superseded_at": None,
-        "meaning": "G2 waived: the research was not verified.",
+        "meaning": BYPASS_MEANING if bypass else "G2 waived: the research was not verified.",
         **({"bypass": True} if bypass else {}),
     }
     R._write(root, WAIVER, rec)
