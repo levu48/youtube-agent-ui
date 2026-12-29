@@ -14,6 +14,14 @@ import { type Project, api } from "@/lib/api";
 import { qk, useEngine } from "@/lib/queries";
 
 /** Engine D-135: deleting needs the engine's `project-delete`. */
+export const ARCHIVED_REASON = "This project is archived and read-only. Unarchive it first.";
+
+/** Whether the project is archived (from the shared project query; false until loaded). */
+export function useProjectArchived(projectId: string): boolean {
+  const q = useQuery({ queryKey: qk.project(projectId), queryFn: () => api.project(projectId), enabled: !!projectId });
+  return Boolean(q.data?.archived_at);
+}
+
 export const DELETE_COMMAND = "project-delete";
 
 function useRefreshProjects() {
@@ -151,8 +159,9 @@ export function DeleteProjectButton({ project, size = "lg" }: { project: Project
         description={
           <>
             The engine moves the project folder <span className="font-mono break-all">{project.location}</span> to
-            the Trash, and the studio forgets the project and its job history. To get it back, restore the folder
-            from the Trash into the projects folder, then use “Add to studio”.
+            the Trash, and the studio forgets the project and its job history. To get it back, drag the folder
+            from the Trash into the projects folder (if the Trash added a date to its name, rename it back to{" "}
+            <span className="font-mono">{project.slug}</span>), then use “Add to studio”.
           </>
         }
         confirmLabel="Delete project"

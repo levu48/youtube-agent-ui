@@ -21,6 +21,7 @@ import {
 import { BuildDialog, type BuildKind } from "@/components/production/plan-dialog";
 import { PreviewPlayer } from "@/components/production/player";
 import { FinalReviewDialog, ReleaseSection } from "@/components/production/release";
+import { ARCHIVED_REASON, useProjectArchived } from "@/components/project-manage";
 import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { ApiError, api, isTerminal, type ProductionStudio, type ReviewResponse } from "@/lib/api";
@@ -73,7 +74,8 @@ export function ProductionView() {
   );
   const title = project.data?.display_name ?? projectId;
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
-  const block = v ? buildBlockReason(v, running) : null;
+  const archived = useProjectArchived(projectId);
+  const block = archived ? ARCHIVED_REASON : v ? buildBlockReason(v, running) : null;
 
   return (
     <>

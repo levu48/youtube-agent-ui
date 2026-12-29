@@ -188,3 +188,55 @@ def test_delete_runs_the_engine_with_the_confirmed_name(project, settings, tmp_r
     project.post(f"{API}/delete", json={"confirm_name": "hcm-demo"})
     argv = json.loads((_trash(tmp_root) / "hcm-demo" / "argv.json").read_text())
     assert argv[0] == "create"  # the project's own files moved intact
+
+
+def test_an_archive_landing_mid_request_still_stops_the_write(project, app):
+    """The guard checks when a request arrives; a write that takes the project's reservation
+    later (an upload received first, then imported) is checked again under it."""
+    from app.errors import ApiError
+
+    jobs = app.state.ctx.jobs
+    project.post(f"{API}/archive")
+    with pytest.raises(ApiError) as exc, jobs.exclusive("hcm-demo"):
+        pass
+    assert exc.value.code == "project_archived"
+    with jobs.exclusive("hcm-demo", allow_archived=True):  # archive and delete themselves
+        pass
+
+
+def test_a_visuals_import_archived_mid_upload_is_refused(project, app, monkeypatch):
+    from app.api import visuals_routes
+
+    async def no_precheck(s, row, root, expected):  # the revision is not under test here
+        return None
+
+    original = visuals_routes._import_now
+
+    async def archive_then_import(s, row, *a, **kw):
+        app.state.ctx.projects.archive(row.id)  # a concurrent POST /archive, mid-upload
+        return await original(s, row, *a, **kw)
+
+    monkeypatch.setattr(visuals_routes, "_precheck", no_precheck)
+    monkeypatch.setattr(visuals_routes, "_import_now", archive_then_import)
+    r = project.post(
+        f"{API}/visuals/import",
+        data={
+            "expected_revision": "a" * 64,
+            "scene_id": "scene-001",
+            "kind": "archival",
+            "provenance": "My own photograph of the place",
+        },  # fmt: skip
+        files={"file": ("x.png", b"\x89PNG\r\n\x1a\n" + b"0" * 32, "image/png")},
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "project_archived"
+
+
+def test_an_archived_draft_says_why_it_cannot_be_edited(project):
+    job_id = _start(project)
+    wait_for(lambda: _terminal(project, job_id))
+    project.post(f"{API}/archive")
+    editing = project.get(f"{API}/draft/editable").json()["editing"]
+    assert editing["can_edit"] is False
+    assert editing["reason_code"] == "project_archived"
+    assert "archived" in editing["reason"]

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ArchivedBanner, ProjectManageActions } from "@/components/project-manage";
 import type { EngineInfo, Project, ProjectSummary } from "@/lib/api";
 import { mockFetch, renderWithQuery } from "@/test/utils";
+import { NextActionPanel } from "@/components/next-action-panel";
 import { ProjectGrid } from "@/views/project-list";
 
 const push = vi.fn();
@@ -150,5 +151,21 @@ describe("Project list", () => {
     renderWithQuery(<ProjectGrid />);
     expect(await screen.findByText("Project one")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Archived/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("Read-only when archived", () => {
+  it("the next action says to unarchive instead of offering an action", async () => {
+    mockFetch({ "GET /projects/p1": () => ({ json: project({ archived_at: "2026-12-29T00:00:00Z" }) }) });
+    renderWithQuery(<NextActionPanel projectId="p1" status={undefined} activeJob={null} draftAvailable={false} />);
+    expect(await screen.findByRole("heading", { name: "Unarchive to continue" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Generate Draft/ })).not.toBeInTheDocument();
+  });
+
+  it("an active project keeps its next action", async () => {
+    const calls = mockFetch({ "GET /projects/p1": () => ({ json: project() }) });
+    renderWithQuery(<NextActionPanel projectId="p1" status={undefined} activeJob={null} draftAvailable={false} />);
+    await waitFor(() => expect(calls.some((c) => c.path === "/projects/p1")).toBe(true));
+    expect(screen.queryByRole("heading", { name: "Unarchive to continue" })).not.toBeInTheDocument();
   });
 });

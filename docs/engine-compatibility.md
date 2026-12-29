@@ -387,7 +387,7 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 
 ## Deleting a project (engine D-135), proposed on `feat/project-delete` (2026-12-29)
 
-**Not merged yet:** verified against the engine branch `feat/project-delete` at `12d966d` in a scratch clone. `ENGINE_REF` stays at `de317a6` until the engine PR is merged.
+**Not merged yet:** verified against the engine branch `feat/project-delete` at `9f3bbb4` in a scratch clone. `ENGINE_REF` stays at `de317a6` until the engine PR is merged.
 
 - **Command.** `ytagent project-delete --project-root P --confirm-name NAME --json`. It moves the project directory into the Trash with one `os.rename` (`~/.Trash`, or `YTAGENT_TRASH_DIR` when set), never deleting anything. Destination `<trash>/<name>`, or `<name> YYYY-MM-DD HH.MM.SS` (then ` 2`, ` 3`…) when taken.
 - **Success.** `{ok: true, project_root, name, trashed_to}`, exit 0.

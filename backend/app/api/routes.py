@@ -28,6 +28,7 @@ from app.engine import commands
 from app.engine.errors import redact
 from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
 from app.errors import ApiError
+from app.jobs import ARCHIVED_MESSAGE
 from app.ollama import model_installed, ollama_info
 from app.projects import ProjectRow, read_input
 from app.schemas import (
@@ -193,7 +194,7 @@ async def archive_project(project_id: str, s: State) -> ProjectOut:
     """Hide the project and make it read-only in the studio. UI only: the engine project is
     not touched, and the CLI can still use it."""
     row = s.projects.require(project_id)
-    with s.jobs.exclusive(row.id):
+    with s.jobs.exclusive(row.id, allow_archived=True):
         row = s.projects.archive(row.id)
     return ProjectOut(**_project_out(s, row))
 
@@ -222,7 +223,7 @@ async def delete_project(project_id: str, body: ProjectDelete, s: State) -> Proj
         raise ApiError(
             422, "confirm_mismatch", "Type the project's folder name exactly to delete it."
         )
-    with s.jobs.exclusive(row.id):
+    with s.jobs.exclusive(row.id, allow_archived=True):
         try:
             root = s.projects.confined_root(row)
         except ApiError as exc:
@@ -263,6 +264,11 @@ async def delete_project(project_id: str, body: ProjectDelete, s: State) -> Proj
             where = data.get("trashed_to")
             trashed_to = home_relative(where) if isinstance(where, str) and where else None
         s.projects.forget(row.id)
+        # A project created again under this slug starts with nothing cached.
+        s.engine.invalidate(row.id)
+        s.visuals.invalidate(row.id)
+        s.narration.invalidate(row.id)
+        s.production.invalidate(row.id)
     return ProjectDeleted(id=row.id, trashed_to=trashed_to)
 
 
@@ -626,6 +632,9 @@ async def _editing(s: AppState, row: ProjectRow, root, view: dict) -> dict:
         "paths": [],
         "limits": EDIT_LIMITS,
     }
+    if s.projects.is_archived(row.id):
+        out.update(reason=ARCHIVED_MESSAGE, reason_code="project_archived")
+        return out
     if check is None:
         out["reason"] = "The engine check could not be run."
         out["reason_code"] = "check_unavailable"

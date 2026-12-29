@@ -22,6 +22,7 @@ from app.engine import commands
 from app.engine.errors import redact
 from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
 from app.errors import ApiError
+from app.jobs import ARCHIVED_MESSAGE
 from app.projects import ProjectRow
 from app.research_schemas import (
     DocumentImportRequest,
@@ -140,7 +141,9 @@ async def research_view(s: AppState, row: ProjectRow, root) -> dict:
         "revision": report.get("revision") if report else None,
         "started": RS.research_started(root),
         **records,
-        "editing": _editing(report, records),
+        "editing": {"supported": False, "reason": ARCHIVED_MESSAGE}
+        if s.projects.is_archived(row.id)
+        else _editing(report, records),
         "stage": stage,
         "gates": {
             "g1": _gate(draft.detail if draft else None, "G1 editorial"),

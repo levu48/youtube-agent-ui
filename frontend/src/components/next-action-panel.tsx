@@ -1,6 +1,7 @@
 import { ArrowRight, Compass } from "lucide-react";
 import Link from "next/link";
 
+import { useProjectArchived } from "@/components/project-manage";
 import { Button } from "@/components/ui/button";
 import type { Job, StatusSummary } from "@/lib/api";
 import { nextAction } from "@/lib/status";
@@ -16,7 +17,16 @@ export function NextActionPanel({
   activeJob: Job | null | undefined;
   draftAvailable: boolean;
 }) {
-  const a = nextAction(status, activeJob);
+  const archived = useProjectArchived(projectId);
+  const a = archived
+    ? {
+        ...nextAction(status, activeJob),
+        kind: "archived",
+        title: "Unarchive to continue",
+        description: "This project is archived and read-only. Unarchive it to run or change anything.",
+        engineHint: null,
+      }
+    : nextAction(status, activeJob);
   return (
     <section
       aria-labelledby="next-action-title"

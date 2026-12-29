@@ -1164,6 +1164,8 @@ test("archive is read-only until unarchived; delete moves the folder to the Tras
   await confirm.getByRole("button", { name: "Archive" }).click();
   const banner = page.getByRole("status").filter({ hasText: "This project is archived." });
   await expect(banner).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unarchive to continue" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Archived: read-only" })).toBeDisabled();
   // The banner is on every page of the project, and the backend refuses any action.
   await page.goto("/projects/archive-me/draft");
   await expect(banner).toBeVisible();

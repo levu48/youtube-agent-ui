@@ -10,6 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 from app.errors import envelope
+from app.jobs import ARCHIVED_MESSAGE
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _PROJECT_PATH = re.compile(r"^/api/v1/projects/([^/]+)(?:/(.*))?$")
@@ -25,10 +26,7 @@ class ArchiveGuardMiddleware(BaseHTTPMiddleware):
                 ctx = getattr(request.app.state, "ctx", None)
                 if ctx is not None and ctx.projects.is_archived(m.group(1)):
                     return JSONResponse(
-                        envelope(
-                            "project_archived",
-                            "This project is archived and read-only. Unarchive it first.",
-                        ),
+                        envelope("project_archived", ARCHIVED_MESSAGE),
                         status_code=409,
                     )
         return await call_next(request)

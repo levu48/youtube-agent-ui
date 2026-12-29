@@ -25,6 +25,7 @@ import { PlanDialog } from "@/components/narration/plan-dialog";
 import { usePreview } from "@/components/narration/preview";
 import { SettingsForm } from "@/components/narration/settings-form";
 import { PageHeader } from "@/components/page-header";
+import { ARCHIVED_REASON, useProjectArchived } from "@/components/project-manage";
 import { StatusBadge } from "@/components/status-badge";
 import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -98,7 +99,8 @@ export function NarrationView() {
   );
   const title = project.data?.display_name ?? projectId;
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
-  const block = v ? blockReason(v, running) : null;
+  const archived = useProjectArchived(projectId);
+  const block = archived ? ARCHIVED_REASON : v ? blockReason(v, running) : null;
   const narrateBlock = block ?? (v ? narrateBlockReason(v) : null);
   const preview = usePreview(projectId, v);
   const previewOn = Boolean(v?.n2?.preview);
