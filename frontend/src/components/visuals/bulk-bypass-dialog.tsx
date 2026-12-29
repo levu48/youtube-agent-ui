@@ -8,6 +8,7 @@ import { LineField, REVIEWER_HINT } from "@/components/research/fields";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { bulkTargets, MAX_OPERATIONS, type BulkTarget } from "@/components/visuals/bulk-clearance-dialog";
+import { clearanceFor } from "@/components/visuals/candidate-gallery";
 import { VisualsError } from "@/components/visuals/visuals-error";
 import { useVisualsEdit } from "@/hooks/use-visuals-edit";
 import type { VisualsOperation, VisualsView } from "@/lib/api";
@@ -111,7 +112,10 @@ export function BulkBypassDialog({ view, projectId, block, onClose }: { view: Vi
           {chosen.length ? (
             <ul aria-label="Images to bypass" className="max-h-40 list-disc overflow-auto pl-5 text-muted-foreground">
               {chosen.map((t) => (
-                <li key={t.candidate.id}>{label(t)}</li>
+                <li key={t.candidate.id}>
+                  {label(t)}
+                  {clearanceFor(view, t.candidate.id) ? " (replaces its clearance, which the engine no longer accepts)" : ""}
+                </li>
               ))}
             </ul>
           ) : null}

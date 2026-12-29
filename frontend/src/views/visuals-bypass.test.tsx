@@ -108,11 +108,11 @@ describe("Bypass image rights (engine D-134)", () => {
     const { user } = setup(view({
       selection: { scenes: [{ scene_id: "scene-001", shots: [{ candidate_id: USED.id }] }], rights_clearances: [cl] },
       report: { render_ready: false, warnings: [], unpublishable: [], image_integrity: [], scenes: [],
-        errors: [`visual-selection.json: rights clearance for ${USED.id}: the evidence document changed`] },
+        errors: [`visual-selection.json: rights clearance for ${USED.id}: the evidence document changed since the clearance was recorded (evidence_sha256 does not match): review it and record a new clearance`] },
     } as Partial<View>));
     await user.click(await screen.findByRole("button", { name: /Bypass image rights…/ }));
     const d = await screen.findByRole("dialog", { name: "Bypass image rights?" });
-    expect(within(within(d).getByRole("list", { name: "Images to bypass" })).getByText(/Title s1-commons/)).toBeInTheDocument();
+    expect(within(within(d).getByRole("list", { name: "Images to bypass" })).getByText(/Title s1-commons.*replaces its clearance/)).toBeInTheDocument();
     expect(within(d).getByText(/Title s2-ccby.*import the file yourself with them/)).toBeInTheDocument();
   });
 

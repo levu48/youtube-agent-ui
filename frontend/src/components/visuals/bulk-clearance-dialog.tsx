@@ -121,7 +121,8 @@ export function BulkClearanceDialog({
   onClose: () => void;
 }) {
   const id = useId();
-  const [opened] = useState(() => ({ revision: view.revision, ...bulkTargets(view) }));
+  // A clearance the engine's report refuses still needs a new one (it blocks G3).
+  const [opened] = useState(() => ({ revision: view.revision, ...bulkTargets(view, { redoRefused: true }) }));
   const edit = useVisualsEdit(projectId, opened.revision);
   const plainAck = view.editing.acknowledgement ?? "";
   const waiverAck = view.editing.waiver_acknowledgement ?? "";
