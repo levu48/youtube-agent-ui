@@ -385,9 +385,9 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
-## Planning visuals again after the draft changed (engine D-138, `youtube-agent` PR #32)
+## Planning visuals again after the draft changed (engine D-138), merged as `b5daab5` (2026-12-30)
 
-**Engine:** D-138 (approved 2026-12-30), not yet merged; `ENGINE_REF` is pinned when it is.
+**Pinned engine:** `ENGINE_REF` is now `b5daab513a062541735ea6acc1b508852912ced4`, the squash merge of `youtube-agent` PR #32 (D-138; its five owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `321e3dc`, on which the engine's full suite passed locally (2303 passed, 14 deselected). Its GitHub CI did not run (account billing).
 
 - **Problem it fixes.** After a regenerated draft (D-137) the visual plan no longer matches the draft's scenes, and the engine refuses every `visuals-edit` (shots, clearances, bypasses) and search with "visual-plan.json scenes do not match storyboard.draft.json scene IDs and order". `visuals-plan` fixes the plan, but before D-138 `visual-selection.json` kept entries for scenes that no longer exist ("unknown scene"), a G3 blocker nothing supported could clear.
 - **Engine behaviour.** Every successful `visuals-plan` makes the selection list exactly the draft's scenes: entries for removed scenes are dropped (`selection_dropped`, `selection_dropped_with_shots`), new scenes get empty entries (`selection_added`), and every other choice, note and clearance is kept. `visuals-state --json` gains `selection_unknown_scenes`. All additive.
