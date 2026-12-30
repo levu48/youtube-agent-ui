@@ -117,7 +117,25 @@ export interface BriefView {
   limits: Record<"idea" | "audience" | "tone" | "guidance" | "duration_seconds", [number, number]>;
   /** The outline and script were written from an earlier brief (null: unknown or no draft). */
   input_changed_since_draft: boolean | null;
+  /** Engine D-139: input.json's visual style (anything unknown reads as "mixed"). */
+  visual_strategy?: VisualStrategy;
+  /** Engine D-139: the engine can prefer real photographs and change scene kinds. */
+  visual_kinds_supported?: boolean;
 }
+
+/** Engine D-139: how drafts choose scene image kinds. */
+export type VisualStrategy = "mixed" | "archival";
+export const VISUAL_STRATEGIES: { value: VisualStrategy; label: string; hint: string }[] = [
+  { value: "mixed", label: "Mixed (the model decides)", hint: "Each scene may be a photograph, document, chart or illustration." },
+  {
+    value: "archival",
+    label: "Prefer real photographs (archival)",
+    hint: "The model picks archival photographs or documents wherever it can; illustrations only when nothing real could exist.",
+  },
+];
+/** Engine D-139: the kinds a person may give a scene. None allows generated images. */
+export const EDITABLE_VISUAL_KINDS = ["archival", "document", "chart"] as const;
+export type EditableVisualKind = (typeof EDITABLE_VISUAL_KINDS)[number];
 
 export interface BriefEditInput {
   expected_revision: string;
@@ -152,6 +170,7 @@ export interface ProjectCreateInput {
   audience?: string | null;
   tone?: string | null;
   guidance?: string | null;
+  visual_strategy?: VisualStrategy;
 }
 
 export interface LocationPreview {
@@ -198,6 +217,8 @@ export interface DraftJobInput {
   provider: "ollama" | "fixture";
   model?: string | null;
   from_stage: "outline" | "script" | "storyboard";
+  /** Engine D-139: omitted uses the project's visual style. */
+  visual_strategy?: VisualStrategy;
 }
 
 export interface OutlineSection {
@@ -309,6 +330,16 @@ export interface DraftView {
    * the version the reviewer validated. Null when nothing is approved. */
   approval_confirmed?: boolean | null;
   active_job_id: string | null;
+  /** Engine D-139: each storyboard scene's image kind (null: no readable storyboard). */
+  scenes?: DraftScene[] | null;
+  visual_kinds_supported?: boolean;
+}
+
+export interface DraftScene {
+  id: string;
+  outline_section_id: string | null;
+  visual_kind: string | null;
+  description: string | null;
 }
 
 /** Field limits for edits; they mirror the engine's draft-edit patch (D-117). */
@@ -361,6 +392,8 @@ export interface ScriptSectionPatch {
 export interface DraftPatch {
   outline?: { title?: string; thesis_or_question?: string; sections?: OutlineSectionPatch[] };
   script?: { sections: ScriptSectionPatch[] };
+  /** Engine D-139: scene image kinds (allowed even after later-stage work). */
+  storyboard?: { scenes: { id: string; visual_kind: EditableVisualKind }[] };
 }
 
 export interface DraftEditInput extends DraftPatch {
@@ -381,6 +414,7 @@ export interface DraftEditResult {
       scenes_added: string[];
       scenes_removed: string[];
       briefs_need_review: string[];
+      kinds_changed?: string[];
     };
     check: { ok: boolean; errors: string[]; warnings: string[]; review_blockers: string[] };
     approval_status: string;

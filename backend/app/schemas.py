@@ -25,6 +25,8 @@ class ProjectCreate(_Strict):
     audience: str | None = Field(default=None, max_length=500)
     tone: str | None = Field(default=None, max_length=200)
     guidance: str | None = Field(default=None, max_length=4000)
+    # Engine D-139: how drafts choose scene image kinds (recorded in input.json).
+    visual_strategy: Literal["mixed", "archival"] | None = None
 
     @field_validator("slug")
     @classmethod
@@ -135,6 +137,8 @@ class DraftJobCreate(_Strict):
     provider: Literal["ollama", "fixture"] = "ollama"
     model: str | None = Field(default=None, max_length=128)
     from_stage: Literal["outline", "script", "storyboard"] = "outline"
+    # Engine D-139: None uses the project's input.json value.
+    visual_strategy: Literal["mixed", "archival"] | None = None
 
     @field_validator("model")
     @classmethod
@@ -507,6 +511,17 @@ class ScriptEdit(_Edit):
     sections: Annotated[list[ScriptSectionEdit], Field(min_length=1, max_length=100)]
 
 
+class SceneKindEdit(_Edit):
+    """Engine D-139: a scene's visual kind; only kinds that forbid generated images."""
+
+    id: str = Field(pattern=SCENE_ID)
+    visual_kind: Literal["archival", "document", "chart"]
+
+
+class StoryboardEdit(_Edit):
+    scenes: Annotated[list[SceneKindEdit], Field(min_length=1, max_length=500)]
+
+
 class DraftEditRequest(_Edit):
     """One atomic edit of the outline and/or script, based on ``expected_revision`` (the
     engine's draft revision the editor loaded). ``dry_run`` validates without writing."""
@@ -515,11 +530,16 @@ class DraftEditRequest(_Edit):
     dry_run: bool = False
     outline: OutlineEdit | None = None
     script: ScriptEdit | None = None
+    storyboard: StoryboardEdit | None = None  # engine D-139: scene visual kinds
 
     @model_validator(mode="after")
     def _something(self) -> DraftEditRequest:
-        if self.outline is None and self.script is None:
-            raise ValueError("nothing to save: give outline and/or script changes")
+        if self.outline is None and self.script is None and self.storyboard is None:
+            raise ValueError("nothing to save: give outline, script and/or storyboard changes")
+        if self.storyboard is not None:
+            ids = [x.id for x in self.storyboard.scenes]
+            if len(set(ids)) != len(ids):
+                raise ValueError("a scene is listed twice")
         return self
 
     def patch(self) -> dict[str, Any]:

@@ -15,6 +15,7 @@ import { DraftContent } from "@/components/draft/draft-content";
 import { DraftValidationPanel } from "@/components/draft/draft-validation-panel";
 import { FixturePanel } from "@/components/draft/fixture-panel";
 import { SafeMarkdown } from "@/components/draft/safe-markdown";
+import { SceneKindsPanel } from "@/components/draft/scene-kinds-panel";
 import { OutlineDocumentEditor, OutlineSectionEditor, ScriptSectionEditor } from "@/components/draft/section-editor";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
@@ -552,6 +553,7 @@ export function DraftView() {
                       unsaved={dirty}
                     />
                   ) : null}
+                  {d.available ? <SceneKindsPanel projectId={projectId} draft={d} unsaved={dirty} /> : null}
                   {d.available ? <FixturePanel projectId={projectId} lang={project.data?.language ?? undefined} unsaved={dirty} /> : null}
                 </div>
               ) : null}

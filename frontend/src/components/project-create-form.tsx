@@ -12,9 +12,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, VISUAL_STRATEGIES, type VisualStrategy } from "@/lib/api";
 import { slugify } from "@/lib/format";
-import { qk, useConfig } from "@/lib/queries";
+import { qk, useConfig, useEngine } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import {
   SERVER_FIELD,
@@ -107,6 +107,10 @@ export function ProjectCreateForm() {
     tone: "",
     guidance: "",
   });
+  // Engine D-139: recorded in input.json; offered only when the engine has --visual-strategy.
+  const [visualStrategy, setVisualStrategy] = useState<VisualStrategy>("mixed");
+  const engine = useEngine();
+  const strategySupported = engine.data?.capabilities.includes("visual-strategy") === true;
   const [slugTouched, setSlugTouched] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitted, setSubmitted] = useState(false);
@@ -148,6 +152,7 @@ export function ProjectCreateForm() {
         audience: values.audience.trim() || null,
         tone: values.tone.trim() || null,
         guidance: values.guidance.trim() || null,
+        ...(strategySupported && visualStrategy !== "mixed" ? { visual_strategy: visualStrategy } : {}),
       }),
     onSuccess: (r) => {
       toast.success("Project created");
@@ -345,6 +350,31 @@ export function ProjectCreateForm() {
           className={inputCls("guidance")}
         />
       </Field>
+
+      {strategySupported ? (
+        <div className="space-y-1.5">
+          <Label htmlFor={`${uid}-visual-strategy`} className="text-sm font-medium">
+            Visual style
+          </Label>
+          <select
+            id={`${uid}-visual-strategy`}
+            className="h-10 w-full rounded-lg border border-input bg-surface px-3 text-sm focus-visible:outline-2 focus-visible:outline-focus"
+            value={visualStrategy}
+            onChange={(e) => setVisualStrategy(e.target.value as VisualStrategy)}
+            aria-describedby={`${uid}-visual-strategy-help`}
+          >
+            {VISUAL_STRATEGIES.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <p id={`${uid}-visual-strategy-help`} className="text-xs text-muted-foreground">
+            {VISUAL_STRATEGIES.find((s) => s.value === visualStrategy)?.hint} Each draft uses it to choose scene
+            image kinds; you can still change a scene&apos;s kind later.
+          </p>
+        </div>
+      ) : null}
 
       <div className="space-y-1.5 rounded-lg border bg-surface-muted p-4" aria-live="polite">
         <p className="text-sm font-medium">Project location</p>
