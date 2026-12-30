@@ -385,9 +385,9 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
-## Scene image kinds and the visual style (engine D-139), approved (2026-12-30)
+## Scene image kinds and the visual style (engine D-139), merged as `fabe129` (2026-12-30)
 
-**Pinned engine:** not yet. Built against the engine branch `feat/visual-kinds` (from `b5daab5`); `ENGINE_REF` moves to its squash merge once the engine PR is merged.
+**Pinned engine:** `ENGINE_REF` is now `fabe129835722e507f90ce8ca69a536f369c804b`, the squash merge of `youtube-agent` PR #33 (D-139; its six owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `7856b99`, on which the engine's full suite passed locally (2324 passed, 14 deselected). Its GitHub CI did not run (account billing).
 
 - **Problem it fixes.** The model picks each scene's image kind (`archival`, `document`, `chart`, `illustration`, `generic`) from the narration alone; the brief's guidance never reaches that step. A person could not ask for real photographs, nor change a kind the model got wrong, so the visual plan kept refusing sources that did not fit the kind.
 - **Engine behaviour.**
