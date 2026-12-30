@@ -2112,3 +2112,106 @@ def test_visual_kinds_with_real_engine(real_client, settings):
         f"{api}/draft/edit", json={"expected_revision": rev, "storyboard": {"scenes": [gen]}}
     )
     assert r.status_code == 422
+
+
+def test_slides_with_real_engine(settings):
+    """Engine D-140: the model's slide (fixture provider, offline) as a job, a person's edit
+    placed for the whole scene through ``visuals-edit``, and slides placed at the beginning
+    and end; the engine draws every slide and records a person's text as reviewed."""
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root_real / "hcm-demo"
+    with Client(create_app(settings)) as c:
+        assert c.post("/api/v1/projects", json=PROJECT).status_code == 201
+        job_id = c.post(f"{api}/draft-jobs", json={"provider": "fixture"}).json()["job_id"]
+        wait_for(
+            lambda: c.get(f"/api/v1/jobs/{job_id}").json()["status"] == "succeeded", timeout=60
+        )
+        draft = c.get(f"{api}/draft").json()
+        r = c.post(
+            f"{api}/draft/approve",
+            json={"reviewer": "Nguyễn Văn A", "confirm": True,
+                  "review_token": draft["review_token"]},
+        )  # fmt: skip
+        assert r.status_code == 200, r.text
+
+        def job(resp) -> dict:
+            assert resp.status_code == 202, resp.text
+            jid = resp.json()["job_id"]
+            return wait_for(
+                lambda: (
+                    (j := c.get(f"/api/v1/jobs/{jid}").json())["status"] in ("succeeded", "failed")
+                    and j
+                ),
+                timeout=120,
+            )
+
+        view = c.get(f"{api}/visuals").json()
+        assert view["editing"]["slides"] is True
+        assert "visuals-slide" in c.get("/api/v1/system/engine").json()["capabilities"]
+        done = job(c.post(f"{api}/visuals/plan", json={"expected_revision": view["revision"]}))
+        assert done["status"] == "succeeded", done
+        view = c.get(f"{api}/visuals").json()
+        scene = view["plan"]["scenes"][0]["scene_id"]
+        body = {"expected_revision": view["revision"], "scene_id": scene, "provider": "fixture"}
+        done = job(c.post(f"{api}/visuals/slides", json=body))
+        assert done["status"] == "succeeded", done
+        view = c.get(f"{api}/visuals").json()
+        llm = next(x for x in view["candidates"][scene] if x["source_type"] == "slide")
+        assert llm["kind"] == "slide" and llm["placeholder"] is True
+        assert llm["slide"]["origin"] == "llm" and llm["slide"]["bullets"]
+        img = c.get(f"{api}/visuals/candidates/{llm['id']}/image", params={"sha256": llm["sha256"]})
+        assert img.status_code == 200 and img.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+        def edit(*ops: dict):
+            rev = c.get(f"{api}/visuals").json()["revision"]
+            return c.post(
+                f"{api}/visuals/edit", json={"expected_revision": rev, "operations": list(ops)}
+            )
+
+        r = edit(
+            {
+                "op": "slide.review",
+                "candidate_id": llm["id"],
+                "expected_candidate_sha256": llm["sha256"],
+                "reviewer": "Lan Nguyen",
+            }
+        )
+        assert r.status_code == 422, r.text
+        assert r.json()["error"]["details"]["errors"][0]["code"] == "placeholder"
+        md = "# Hồ Chí Minh năm 1911\n- Rời bến Nhà Rồng\n- Đi qua nhiều nước\n"
+        r = edit({"op": "slide.set", "scene_id": scene, "markdown": md, "reviewer": "Lan Nguyen",
+                  "based_on": llm["id"], "place": "whole"})  # fmt: skip
+        assert r.status_code == 200, r.text
+        new_id = r.json()["result"]["slides"][0]["candidate_id"]
+        v = r.json()["visuals"]
+        mine = next(x for x in v["candidates"][scene] if x["id"] == new_id)
+        assert mine["slide"]["origin"] == "human" and mine["slide"]["author"] == "Lan Nguyen"
+        assert mine["slide"]["heading"] == "Hồ Chí Minh năm 1911"
+        shots = next(x["shots"] for x in v["selection"]["scenes"] if x["scene_id"] == scene)
+        assert [x["candidate_id"] for x in shots] == [new_id]
+        assert not any(new_id in u for u in v["report"]["unpublishable"])
+        # Another slide at the end replaces the slide shown there; alone, it takes the whole
+        # scene, and a duration for a slide alone is refused.
+        end = "# Kết thúc\n- Hết phần một\n"
+        r = edit(
+            {"op": "slide.set", "scene_id": scene, "markdown": end, "reviewer": "Lan Nguyen",
+             "place": "end"}
+        )  # fmt: skip
+        assert r.status_code == 200, r.text
+        end_id = r.json()["result"]["slides"][0]["candidate_id"]
+        v = r.json()["visuals"]
+        shots = next(x["shots"] for x in v["selection"]["scenes"] if x["scene_id"] == scene)
+        assert [x["candidate_id"] for x in shots] == [end_id], shots
+        assert "duration_seconds" not in shots[0] or shots[0]["duration_seconds"] is None
+        r = edit({"op": "slide.place", "candidate_id": new_id, "place": "beginning",
+                  "duration_seconds": 6})  # fmt: skip
+        assert r.status_code == 422, r.text
+        assert r.json()["error"]["details"]["errors"][0]["code"] == "slide_placement"
+        # No clearance applies to a slide.
+        r = edit({"op": "clearance.bypass", "candidate_id": new_id,
+                  "expected_candidate_sha256": mine["sha256"],
+                  "expected_rights_fingerprint": mine["rights_fingerprint"],
+                  "reviewer": "Lan Nguyen"})  # fmt: skip
+        assert r.status_code == 422, r.text
+        assert r.json()["error"]["details"]["errors"][0]["code"] == "not_applicable"
+        assert (root / "visual-selection.json").is_file()

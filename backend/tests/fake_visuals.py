@@ -232,6 +232,7 @@ def state(root: Path) -> dict:
             "selection_shots": would, "applied_shots": applied_scenes.get(sc["id"]),
         })  # fmt: skip
         valid, blockers = 0, []
+        errors += [f"{sc['id']}: {m}" for m in _slide_problems(choices, by_id)]
         for ch in choices:
             c = by_id.get(ch["candidate_id"])
             if c is None:
@@ -255,10 +256,11 @@ def state(root: Path) -> dict:
                             "check)")  # fmt: skip
                 if bypassed not in warnings:
                     warnings.append(bypassed)
-            if not _verified(c, clear):
-                why = f"{c['id']}: rights {c['rights']['status']}"
-                blockers.append(why)
-                unpublishable.append(f"{c['id']} ({sc['id']}): rights {c['rights']['status']}")
+            if not _verified(c, clear, root):
+                llm_slide = c.get("source_type") == "slide" and not c.get("placeholder")
+                status = SLIDE_NOT_REVIEWED if llm_slide else f"rights {c['rights']['status']}"
+                blockers.append(f"{c['id']}: {status}")
+                unpublishable.append(f"{c['id']} ({sc['id']}): {status}")
         via = (
             "selection"
             if choices and valid == len(choices)
@@ -395,7 +397,7 @@ def _clearance_errors(root: Path, by_id: dict, clear: dict) -> list[str]:
 
 def _missing(c: dict) -> list[str]:
     """The engine's ``evidence_complete``: what a human attestation still lacks."""
-    if c.get("source_type") == "generated":
+    if c.get("source_type") in ("generated", "slide"):
         return []
     r = c["rights"]
     return [w for w, have in (("licence name", r.get("license_name")),
@@ -406,6 +408,8 @@ def _missing(c: dict) -> list[str]:
 
 
 def _basis(c: dict, clear: dict) -> str:
+    if c.get("source_type") == "slide":
+        return "self_authored"  # D-140
     if c["id"] not in clear:
         return "licence_metadata"
     if clear[c["id"]].get("bypass") is True:
@@ -414,9 +418,13 @@ def _basis(c: dict, clear: dict) -> str:
     return "human_attestation_waived" if waived else "human_attestation"
 
 
-def _verified(c: dict, clear: dict) -> bool:
+def _verified(c: dict, clear: dict, root: Path | None = None) -> bool:
     if c.get("placeholder") or c["rights"]["status"] in ("rejected", "not_applicable"):
         return False
+    if c.get("source_type") == "slide":  # D-140: a model's text counts once a person reviewed it
+        return (c.get("slide") or {}).get("origin") == "human" or (
+            root is not None and _slide_reviewed(root, c)
+        )
     # As the engine's _rights_decision: an attestation without complete details counts only
     # under a waiver (D-132).
     if c["rights"]["status"] == "accepted" and not _missing(c):
@@ -441,7 +449,7 @@ def _rights_reason(root: Path, rec: dict, bound: list[str], by_id: dict, clear: 
         return "not_verified"
     if not bound or any(b not in by_id for b in bound):
         return "candidate_missing"
-    bad = [by_id[b] for b in bound if not _verified(by_id[b], clear)]
+    bad = [by_id[b] for b in bound if not _verified(by_id[b], clear, root)]
     if not bad:
         # D-134: a clearance labelled as less reviewed than the applied credit needs an apply.
         rank = {"human_bypass": 0, "human_attestation_waived": 1}
@@ -960,6 +968,169 @@ def _waiver_problems(c: dict, evidence: str, what: str = "a waiver") -> list[str
     return out
 
 
+# --------------------------------------------------------------------------- slides (D-140)
+
+SLIDE_LIMITS = {"heading": 80, "bullet": 90, "bullets": 6}
+SLIDE_SECONDS = (2.0, 30.0)
+SLIDE_DEFAULT_SECONDS = 5.0
+SLIDE_NOT_REVIEWED = (
+    "the slide text was written by the model and no person has reviewed it: review it "
+    "(slide.review) or edit it (slide.set)"
+)
+_SLIDE_BAD = re.compile(r"\]\(|!\[|https?://|www\.|<\s*/?\s*[A-Za-z!?]", re.IGNORECASE)
+
+
+def _parse_slide(md: str) -> tuple[str, list[str]]:
+    """The engine's Markdown subset: one ``# Heading`` and 1-6 ``- bullet`` lines."""
+    lines = [ln.strip() for ln in str(md).splitlines() if ln.strip()]
+    if not lines or not lines[0].startswith("# ") or lines[0].startswith("##"):
+        raise ValueError("the slide must start with one '# Heading' line")
+    heading = " ".join(lines[0][2:].split())
+    bullets = []
+    for ln in lines[1:]:
+        if not ln.startswith(("- ", "* ")):
+            raise ValueError(f"only '- bullet' lines may follow the heading: {ln[:40]!r}")
+        bullets.append(" ".join(ln[2:].split()))
+    if not heading or len(heading) > SLIDE_LIMITS["heading"]:
+        raise ValueError(f"the heading must be 1-{SLIDE_LIMITS['heading']} characters")
+    if not 1 <= len(bullets) <= SLIDE_LIMITS["bullets"]:
+        raise ValueError(f"a slide has 1-{SLIDE_LIMITS['bullets']} bullets")
+    if any(not b or len(b) > SLIDE_LIMITS["bullet"] for b in bullets):
+        raise ValueError(f"each bullet must be 1-{SLIDE_LIMITS['bullet']} characters")
+    if _SLIDE_BAD.search(md):
+        raise ValueError("links, images and HTML are not allowed on a slide")
+    return heading, bullets
+
+
+def _slide_md(heading: str, bullets: list[str]) -> str:
+    return "\n".join([f"# {heading}", *(f"- {b}" for b in bullets)]) + "\n"
+
+
+def _slide(root: Path | None, scene_id: str, heading: str, bullets: list[str], *, origin: str,
+           placeholder: bool = False, author: str | None = None, provider: str | None = None,
+           model: str | None = None, based_on: str | None = None) -> dict:  # fmt: skip
+    """A drawn slide's catalogue record. The fake 'draws' a solid PNG whose colour comes from
+    the text, so the same text is the same bytes and the same candidate ID, as in the engine.
+    ``root`` None: a dry run (nothing stored)."""
+    md = _slide_md(heading, bullets)
+    h = hashlib.sha256(md.encode()).digest()
+    data = png(64, 36, (h[0], h[1], h[2]))
+    sha = _sha_bytes(data)
+    rel = f"render/visuals/candidates/{sha}.png"
+    if root is not None:
+        _store(root, data)
+    reasons = []
+    if origin == "llm":
+        reasons.append("written by the model from the narration: read it, then review or edit "
+                       "it (a person's review is needed before release)")  # fmt: skip
+    if placeholder:
+        reasons.append("fixture text: test placeholder, never publishable; edit it")
+    rights = (
+        {"status": "not_applicable", "reasons": ["fixture slide text: a test placeholder, "
+                                                 "never publishable"]}
+        if placeholder
+        else {"status": "accepted", "license_name": "Own text slide", "creator": "This project",
+              "credit_line": None, "reasons": []}
+    )  # fmt: skip
+    return {
+        "id": f"{scene_id}-slide-{sha[:10]}", "scene_id": scene_id, "source_type": "slide",
+        "provider": "slide", "kind": "slide", "title": heading[:200], "status": "available",
+        "selectable": True, "placeholder": placeholder, "synthetic": False, "local_path": rel,
+        "sha256": sha, "original_sha256": sha, "width": 64, "height": 36, "format": "png",
+        "source_page_url": None, "rights": rights, "disclosure_label": None,
+        "review_reasons": reasons, "warnings": [],
+        "slide": {"markdown": md, "heading": heading, "bullets": bullets, "origin": origin,
+                  "renderer": "basic", "author": author, "provider": provider, "model": model,
+                  "based_on": based_on,
+                  "font": {"name": "Fake Sans", "file": "fake.ttf", "sha256": "0" * 64,
+                           "licence": "test"}},
+    }  # fmt: skip
+
+
+def _slide_reviewed(root: Path, c: dict) -> bool:
+    sel = _read(root, SELECTION, {}) or {}
+    return any(
+        r.get("candidate_id") == c["id"] and r.get("candidate_sha256") == c["sha256"]
+        for r in sel.get("slide_reviews") or []
+    )
+
+
+def _slide_problems(shots: list[dict], by_id: dict) -> list[str]:
+    """The engine's placement rules (policy.slide_shot_problems)."""
+    out = []
+    is_slide = [by_id.get(sh.get("candidate_id"), {}).get("source_type") == "slide"
+                for sh in shots]  # fmt: skip
+    if not any(is_slide):
+        return out
+    lo, hi = SLIDE_SECONDS
+    for n, (sh, sl) in enumerate(zip(shots, is_slide, strict=True)):
+        if not sl:
+            continue
+        if sh.get("motion", "static") != "static" or sh.get("fit", "contain") != "contain":
+            out.append(f"{sh['candidate_id']}: a slide is static and never cropped (contain)")
+        d = sh.get("duration_seconds")
+        if len(shots) == 1:
+            if d is not None:
+                out.append(f"{sh['candidate_id']}: a slide shown alone has no duration")
+        else:
+            if n not in (0, len(shots) - 1):
+                out.append(f"{sh['candidate_id']}: a slide goes first or last in its scene")
+            if d is None or not lo <= d <= hi:
+                out.append(f"{sh['candidate_id']}: a slide next to other images is shown "
+                           f"for {lo:g}-{hi:g} seconds")  # fmt: skip
+    if len(shots) > 1 and all(sh.get("duration_seconds") is not None for sh in shots):
+        out.append("with a slide, at least one image has no duration (it fills the rest)")
+    return out
+
+
+def _slide_draft(root: Path, o: dict) -> int:
+    """``visuals-slide`` (engine D-140): the model's first draft of a scene's slide."""
+    if "expect-revision" not in o:
+        return _error("invalid_input", 2, "visuals-slide needs --expect-revision")
+    if (refused := _guard(root, o)) is not None:
+        return refused
+    if not (root / "review.json").is_file():
+        return _error("g1_not_current", 12, "the draft is not approved (G1)")
+    scene = next((x for x in _scenes(root) if x["id"] == o.get("scene")), None)
+    if scene is None:
+        return _error("invalid_input", 2, f"unknown scene {o.get('scene')!r}")
+    if o.get("renderer", "basic") != "basic":
+        return _error("invalid_input", 2, f"unknown slide renderer {o.get('renderer')!r}")
+    provider = o.get("provider", "ollama")
+    words = " ".join(str(scene.get("narration") or scene["id"]).split())
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", words) if p.strip()] or [words]
+    heading = (parts[0][:77] + "…") if len(parts[0]) > 80 else parts[0]
+    bullets = [(p[:87] + "…") if len(p) > 90 else p for p in (parts[1:4] or parts[:1])]
+    print(f"drafting the slide for {scene['id']}", file=sys.stderr, flush=True)
+    model = o.get("model") if provider == "ollama" else "fixture"
+    c = _slide(root, scene["id"], heading, bullets, origin="llm",
+               placeholder=provider == "fixture", provider=provider, model=model)  # fmt: skip
+    cands = (_read(root, CANDIDATES, {}) or {}).get("candidates") or []
+    if all(x["id"] != c["id"] for x in cands):
+        _publish(root, [*cands, c])
+    out = {"ok": True, "candidate_id": c["id"], "scene_id": scene["id"],
+           "markdown": c["slide"]["markdown"], "heading": heading, "bullets": bullets,
+           "origin": "llm", "provider": provider, "model": model, "placeholder": c["placeholder"],
+           "renderer": "basic", "local_path": c["local_path"], "sha256": c["sha256"],
+           "revision": revision(root)}  # fmt: skip
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _place(shots: list[dict], cid: str, place: str, seconds: float | None) -> list[dict]:
+    """A slide at the beginning or end (replacing a slide already there) or alone."""
+    rest = [sh for sh in shots if sh["candidate_id"] != cid]
+    if place == "beginning" and rest and "-slide-" in rest[0]["candidate_id"]:
+        rest = rest[1:]
+    if place == "end" and rest and "-slide-" in rest[-1]["candidate_id"]:
+        rest = rest[:-1]
+    if place == "whole" or not rest:
+        return [{"candidate_id": cid, "motion": "static", "fit": "contain"}]
+    secs = seconds if seconds is not None else SLIDE_DEFAULT_SECONDS
+    slide = {"candidate_id": cid, "motion": "static", "fit": "contain", "duration_seconds": secs}
+    return [slide, *rest] if place == "beginning" else [*rest, slide]
+
+
 def _edit(root: Path, o: dict, mode: str) -> int:
     raw = sys.stdin.buffer.read(1024 * 1024 + 1)
     with open(root / "visuals-edit-stdin.json", "wb") as fh:
@@ -1014,8 +1185,97 @@ def _edit(root: Path, o: dict, mode: str) -> int:
         return x
 
     integrity_bad = []
+    dry_ = "dry-run" in o
+    slides_out, new_cands = [], []
     for i, op in enumerate(ops):
         kind = op.get("op")
+        if kind == "slide.set":
+            if op.get("scene_id") not in scene_ids:
+                fail(i, op, "unknown_scene", f"unknown scene {op.get('scene_id')!r}")
+                continue
+            if op.get("renderer", "basic") != "basic":
+                fail(i, op, "unknown_renderer", f"unknown slide renderer {op.get('renderer')!r}")
+                continue
+            if not str(op.get("reviewer") or "").strip():
+                fail(i, op, "invalid_reviewer", "name the person who wrote the slide")
+                continue
+            try:
+                heading, bullets = _parse_slide(op.get("markdown", ""))
+            except ValueError as exc:
+                fail(i, op, "slide_invalid", str(exc))
+                continue
+            base = op.get("based_on")
+            if base is not None:
+                b = by_id.get(base)
+                if b is None:
+                    fail(i, op, "unknown_candidate", f"unknown candidate {base!r}")
+                    continue
+                if b.get("source_type") != "slide":
+                    fail(i, op, "not_a_slide", f"{base} is not a slide")
+                    continue
+                if b["scene_id"] != op["scene_id"]:
+                    fail(i, op, "wrong_scene", f"{base} is a slide of {b['scene_id']}")
+                    continue
+            c = _slide(None if dry_ else root, op["scene_id"], heading, bullets, origin="human",
+                       author=op["reviewer"].strip(), based_on=base)  # fmt: skip
+            if c["id"] not in by_id:
+                by_id[c["id"]] = c
+                cands.append(c)
+                new_cands.append(c["id"])
+            entry = scene_entry(op["scene_id"])
+            if op.get("place"):
+                entry["shots"] = _place(entry["shots"], c["id"], op["place"],
+                                        op.get("duration_seconds"))  # fmt: skip
+            elif base is not None:
+                entry["shots"] = [{**sh, "candidate_id": c["id"]}
+                                  if sh["candidate_id"] == base else sh
+                                  for sh in entry["shots"]]  # fmt: skip
+            slides_out.append({"op_index": i, "candidate_id": c["id"],
+                               "scene_id": op["scene_id"], "sha256": c["sha256"]})  # fmt: skip
+            touched.add(SELECTION)
+            continue
+        if kind in ("slide.place", "slide.review"):
+            c = by_id.get(op.get("candidate_id"))
+            if c is None:
+                fail(i, op, "unknown_candidate", f"unknown candidate {op.get('candidate_id')!r}")
+                continue
+            if c.get("source_type") != "slide":
+                fail(i, op, "not_a_slide", f"{c['id']} is not a slide")
+                continue
+            if kind == "slide.place":
+                entry = scene_entry(c["scene_id"])
+                placed = _place(entry["shots"], c["id"], op["place"], op.get("duration_seconds"))
+                if op.get("duration_seconds") is not None and len(placed) == 1:
+                    fail(i, op, "slide_placement",
+                         f"{c['scene_id']} has no other image: the slide is shown for the "
+                         "whole scene; omit duration_seconds or choose the other images "
+                         "first")  # fmt: skip
+                    continue
+                entry["shots"] = placed
+                touched.add(SELECTION)
+                continue
+            if c["slide"]["origin"] != "llm":
+                fail(i, op, "review_not_needed", f"{c['id']} is a person's text: no review needed")
+                continue
+            if c.get("placeholder"):
+                fail(i, op, "placeholder", f"{c['id']} is fixture text: edit it instead")
+                continue
+            if op.get("expected_candidate_sha256") != c["sha256"]:
+                fail(i, op, "target_changed", f"the slide {c['id']} changed since you read it")
+                continue
+            reviews = [r for r in sel.get("slide_reviews") or [] if r["candidate_id"] != c["id"]]
+            sel["slide_reviews"] = [*reviews, {"candidate_id": c["id"],
+                                               "candidate_sha256": c["sha256"],
+                                               "reviewer": op["reviewer"].strip(),
+                                               "reviewed_at": "2026-12-30T12:00:00Z"}]  # fmt: skip
+            touched.add(SELECTION)
+            continue
+        if kind in ("clearance.set", "clearance.bypass"):
+            c = by_id.get(op.get("candidate_id"))
+            if c is not None and c.get("source_type") == "slide":
+                fail(i, op, "not_applicable", f"{c['id']} is the project's own text slide: "
+                     "no rights clearance applies")  # fmt: skip
+                continue
         if kind in ("shots.set", "shots.clear"):
             if op.get("scene_id") not in scene_ids:
                 fail(i, op, "unknown_scene", f"unknown scene {op.get('scene_id')!r}")
@@ -1039,6 +1299,16 @@ def _edit(root: Path, o: dict, mode: str) -> int:
                     integrity_bad.append(c["id"])
                 shots.append({k: v for k, v in sh.items() if v is not None})
             else:
+                for n, sh in enumerate(shots):  # the engine fills in a slide's defaults
+                    if by_id[sh["candidate_id"]].get("source_type") == "slide":
+                        sh.setdefault("motion", "static")
+                        sh.setdefault("fit", "contain")
+                        if len(shots) > 1 and n in (0, len(shots) - 1):
+                            sh.setdefault("duration_seconds", SLIDE_DEFAULT_SECONDS)
+                bad_ = _slide_problems(shots, by_id)
+                if bad_:
+                    fail(i, op, "slide_placement", bad_[0])
+                    continue
                 scene_entry(op["scene_id"])["shots"] = shots
                 touched.add(SELECTION)
         elif kind == "clearance.set":
@@ -1194,6 +1464,10 @@ def _edit(root: Path, o: dict, mode: str) -> int:
         hist_out.append({"op_index": i, "id": entry["id"], "action": action, "candidate_id": cid})
     previous = revision(root)
     dry = "dry-run" in o
+    if new_cands:
+        changed = sorted(set(changed) | {SELECTION, CANDIDATES, PROVENANCE, MANIFEST})
+    if not dry and new_cands:
+        _publish(root, cands)
     if not dry and changed:
         _write(root, SELECTION, sel)
         if PLAN in touched:
@@ -1208,7 +1482,7 @@ def _edit(root: Path, o: dict, mode: str) -> int:
            "status": ("would_publish" if dry else "published") if changed else "already_current",
            "dry_run": dry, "previous_revision": previous,
            "revision": previous if dry or not changed else revision(root),
-           "changed_files": changed, "history": hist_out,
+           "changed_files": changed, "history": hist_out, "slides": slides_out,
            "check": {k: st["report"][k]
                      for k in ("render_ready", "errors", "unpublishable")}}  # fmt: skip
     print(json.dumps(out, indent=2))
@@ -1285,7 +1559,7 @@ def _apply(root: Path, o: dict, mode: str) -> int:
                     restored.append(aid)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes((root / c["local_path"]).read_bytes())
-            ok = _verified(c, clear)
+            ok = _verified(c, clear, root)
             rec = {"id": aid, "kind": c.get("kind"), "local_path": rel,
                    "source_url": c.get("source_page_url"), "creator": c["rights"].get("creator"),
                    "license_name": c["rights"].get("license_name"),
@@ -1430,5 +1704,7 @@ def main(cmd: str, root: Path, o: dict, argv: list[str]) -> int:
         return _apply(root, o, mode)
     if cmd == "visuals-remove":
         return _remove(root, o)
+    if cmd == "visuals-slide":  # engine D-140
+        return _slide_draft(root, o)
     print(f"error: unknown command {cmd}", file=sys.stderr)
     return 2

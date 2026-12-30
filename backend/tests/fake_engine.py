@@ -450,6 +450,7 @@ def main() -> int:
             "visuals-edit",
             "visuals-apply",
             "visuals-remove",
+            "visuals-slide",
             "narration-state",
             "narration-settings",
             "narrate",
@@ -474,6 +475,8 @@ def main() -> int:
             cmds = [c for c in cmds if c not in ("narrate-preview", "voice-clearance")]
         if mode == "no_narration":  # an engine before D-125
             cmds = [c for c in cmds if c not in ("narration-state", "narration-settings", "voices")]
+        if mode == "no_slides":  # an engine before D-140
+            cmds = [c for c in cmds if c != "visuals-slide"]
         if mode == "no_visuals_remove":  # an engine before D-130
             cmds = [c for c in cmds if c != "visuals-remove"]
         if mode == "no_visuals_edit":  # an engine before D-123

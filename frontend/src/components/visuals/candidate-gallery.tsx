@@ -16,7 +16,8 @@ export function clearanceFor(view: VisualsView, id: string): RightsClearance | n
 
 /** A candidate a human may clear: the engine's `manual_review`, never test or mock images. */
 export function clearable(c: VisualCandidate): boolean {
-  return c.rights?.status === "manual_review" && !c.placeholder && Boolean(c.sha256);
+  // Engine D-140: a text slide's rights are the author's own (never cleared or bypassed).
+  return c.rights?.status === "manual_review" && !c.placeholder && Boolean(c.sha256) && c.source_type !== "slide";
 }
 
 /** Whether the engine kept this import's original, so its details can be changed. */
@@ -71,6 +72,7 @@ function Labels({ c }: { c: VisualCandidate }) {
         </span>
       ) : null}
       {c.source_type === "import" ? <span className="rounded border px-1.5 text-xs">Imported by you</span> : null}
+      {c.source_type === "slide" ? <span className="rounded border px-1.5 text-xs">Text slide (edit and place it under Slide)</span> : null}
       {!c.selectable ? <span className="rounded border px-1.5 text-xs">Not selectable ({humanize(c.status)})</span> : null}
     </div>
   );
@@ -305,7 +307,8 @@ export function CandidateGallery({
 
 function EditActions({ c, view, editing }: { c: VisualCandidate; view: VisualsView; editing: GalleryEditing }) {
   const pos = editing.chosen.indexOf(c.id);
-  const usable = c.selectable && c.status === "available" && Boolean(c.sha256) && view.catalog_trusted;
+  // A text slide is placed from the scene's Slide section (beginning, end or whole scene).
+  const usable = c.selectable && c.status === "available" && Boolean(c.sha256) && view.catalog_trusted && c.source_type !== "slide";
   const cleared = clearanceFor(view, c.id);
   const off = Boolean(editing.block);
   return (

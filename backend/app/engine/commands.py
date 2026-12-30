@@ -62,6 +62,7 @@ class EngineOp(StrEnum):
     VISUALS_EDIT = "visuals-edit"
     VISUALS_APPLY = "visuals-apply"
     VISUALS_REMOVE = "visuals-remove"  # engine D-130
+    VISUALS_SLIDE = "visuals-slide"  # engine D-140
     NARRATION_STATE = "narration-state"
     NARRATION_SETTINGS = "narration-settings"
     NARRATE = "narrate"
@@ -560,8 +561,9 @@ def research_waive_revoke_args(
 # Scene IDs are the draft's (``scene-001`` from drafting; any non-empty ID in a hand-edited
 # storyboard): accepted when they are a safe single token.
 SCENE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
-# Engine candidate IDs: ``<scene>-cm|gen|imp-<10 hex>`` (search, generated, imported).
-CANDIDATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}-(?:cm|gen|imp)-[0-9a-f]{10}$")
+# Engine candidate IDs: ``<scene>-cm|gen|imp|slide-<10 hex>`` (search, generated, imported,
+# and text slides, engine D-140).
+CANDIDATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}-(?:cm|gen|imp|slide)-[0-9a-f]{10}$")
 ASSET_ID_RE = re.compile(r"^img-[0-9a-f]{16}$")
 VISUALS_SEARCH_PROVIDERS = ("wikimedia", "fixture")
 IMPORT_KINDS = ("archival", "document", "chart", "generated")
@@ -685,6 +687,42 @@ def visuals_edit_args(root: Path, *, expect_revision: str, dry_run: bool = False
     if dry_run:
         argv.append("--dry-run")
     return argv
+
+
+# Engine D-140: the built-in slide renderer. The UI only ever passes this name.
+SLIDE_RENDERERS = ("basic",)
+
+
+def visuals_slide_args(
+    root: Path,
+    *,
+    scene_id: str,
+    provider: str,
+    model: str | None,
+    expect_revision: str,
+    renderer: str = "basic",
+) -> list[str]:
+    """The model's first draft of a scene's text slide (engine D-140): a heading and bullets
+    from the scene's narration, drawn by the engine and added as a candidate. Nothing is
+    selected; a person reviews or edits it through ``visuals-edit``."""
+    if not isinstance(scene_id, str) or not SCENE_ID_RE.fullmatch(scene_id):
+        raise ArgumentError("not a scene id")
+    if provider not in PROVIDERS:
+        raise ArgumentError("provider must be ollama or fixture")
+    if renderer not in SLIDE_RENDERERS:
+        raise ArgumentError("unknown slide renderer")
+    argv = [
+        EngineOp.VISUALS_SLIDE.value,
+        _root(root),
+        f"--scene={scene_id}",
+        f"--provider={provider}",
+    ]
+    if provider == "ollama":
+        if not model:
+            raise ArgumentError("model is required for the ollama provider")
+        argv.append(f"--model={check_model(model)}")
+    argv.append(f"--renderer={renderer}")
+    return [*argv, _revision(expect_revision), "--json"]
 
 
 def visuals_remove_args(root: Path, *, expect_revision: str, candidate_id: str) -> list[str]:

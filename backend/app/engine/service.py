@@ -40,6 +40,7 @@ CAPABILITIES = [
     "visuals-edit",
     "visuals-apply",
     "visuals-remove",
+    "visuals-slide",
     "narration-state",
     "narration-settings",
     "narrate",
@@ -59,6 +60,8 @@ CAPABILITIES = [
 EDITING_COMMANDS = ("visuals-edit", "visuals-apply")
 # Removing an unused import (engine D-130), offered only when the engine has it.
 REMOVE_COMMAND = "visuals-remove"
+# Text slides (engine D-140), offered only when present.
+SLIDE_COMMAND = "visuals-slide"
 # Deleting a project (engine D-135): moves its folder to the Trash; offered only when present.
 DELETE_COMMAND = "project-delete"
 # Editing the project brief (engine D-136); offered only when present.
@@ -144,6 +147,12 @@ class EngineService:
         pinned engine, as ``subcommands`` documents."""
         have = await self.subcommands()
         return have is None or REMOVE_COMMAND in have
+
+    async def slide_support(self) -> bool:
+        """Whether this engine has ``visuals-slide`` (D-140). An unreadable list assumes the
+        pinned engine, as ``subcommands`` documents."""
+        have = await self.subcommands()
+        return have is None or SLIDE_COMMAND in have
 
     async def visual_kinds_support(self) -> bool:
         """Whether this engine has D-139: ``draft --visual-strategy``, ``create

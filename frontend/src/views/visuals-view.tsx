@@ -20,6 +20,7 @@ import { BulkBypassDialog } from "@/components/visuals/bulk-bypass-dialog";
 import { BulkClearanceDialog } from "@/components/visuals/bulk-clearance-dialog";
 import { EditDetailsDialog, type DetailsTarget } from "@/components/visuals/edit-details-dialog";
 import { RemoveDialog, type RemoveTarget } from "@/components/visuals/remove-dialog";
+import { SlidePanel } from "@/components/visuals/slide-panel";
 import { ClearanceDialog, RevokeDialog, clearanceTarget, type ClearanceTarget } from "@/components/visuals/clearance-dialog";
 import { GatesPanel, NOT_CERTIFIED } from "@/components/visuals/gates-panel";
 import { ImportDialog } from "@/components/visuals/import-dialog";
@@ -191,6 +192,7 @@ export function VisualsView() {
                     block={block}
                     editBlock={editBlock}
                     onImport={(s) => setImportScene(s)}
+                    onStarted={started}
                     onImageError={onImageError}
                     onClear={(c) => setClearing(clearanceTarget(c, v))}
                     onRevoke={(c) => setRevoking(c)}
@@ -365,6 +367,7 @@ function ScenesTab({
   block,
   editBlock,
   onImport,
+  onStarted,
   onImageError,
   onClear,
   onRevoke,
@@ -378,6 +381,7 @@ function ScenesTab({
   block: string | null;
   editBlock: string | null;
   onImport: (sceneId: string) => void;
+  onStarted: (jobId: string) => void;
   onImageError: (url: string) => void;
   onClear: (c: VisualCandidate) => void;
   onRevoke: (c: VisualCandidate) => void;
@@ -397,6 +401,7 @@ function ScenesTab({
           block={block}
           editBlock={editBlock}
           onImport={onImport}
+          onStarted={onStarted}
           onImageError={onImageError}
           onClear={onClear}
           onRevoke={onRevoke}
@@ -417,6 +422,7 @@ function SceneCard({
   block,
   editBlock,
   onImport,
+  onStarted,
   onImageError,
   onClear,
   onRevoke,
@@ -431,6 +437,7 @@ function SceneCard({
   block: string | null;
   editBlock: string | null;
   onImport: (sceneId: string) => void;
+  onStarted: (jobId: string) => void;
   onImageError: (url: string) => void;
   onClear: (c: VisualCandidate) => void;
   onRevoke: (c: VisualCandidate) => void;
@@ -510,6 +517,18 @@ function SceneCard({
       <Button size="sm" variant="outline" onClick={() => onImport(s.scene_id)} disabled={Boolean(block)}>
         <FileUp aria-hidden /> Import an image for {s.scene_id}…
       </Button>
+      {view.editing?.slides ? (
+        <SlidePanel
+          view={view}
+          projectId={projectId}
+          sceneId={s.scene_id}
+          lang={lang}
+          block={block}
+          editBlock={editBlock}
+          onStarted={onStarted}
+          onImageError={onImageError}
+        />
+      ) : null}
     </li>
   );
 }
