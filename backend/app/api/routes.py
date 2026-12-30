@@ -159,7 +159,10 @@ async def create_project(body: ProjectCreate, s: State) -> ProjectCreated:
         audience=body.audience,
         tone=body.tone,
         guidance=body.guidance,
+        visual_strategy=body.visual_strategy,
     )
+    if body.visual_strategy is not None:
+        await _require_visual_kinds(s)
     try:
         row = await s.projects.create(spec, body.slug)
     except commands.ArgumentError as exc:
@@ -379,6 +382,8 @@ async def _draft_view(s: AppState, row: ProjectRow, root) -> dict:
     out.update(_approval_view(s, row, review, record))
     active = s.jobs.active_for(row.id)
     out["active_job_id"] = active.id if active else None
+    # Engine D-139: scene image kinds can be changed with draft-edit.
+    out["visual_kinds_supported"] = await s.engine.visual_kinds_support()
     return out
 
 
@@ -710,6 +715,17 @@ def _public_report(data: dict) -> dict:
     return {k: data.get(k) for k in keep}
 
 
+VISUAL_KINDS_UNSUPPORTED = (
+    "This engine predates visual kinds and styles (engine D-139): it cannot change a scene's "
+    "image kind or prefer real photographs. Update youtube-agent to the pinned ENGINE_REF."
+)
+
+
+async def _require_visual_kinds(s: AppState) -> None:
+    if not await s.engine.visual_kinds_support():
+        raise ApiError(502, "engine_unsupported", VISUAL_KINDS_UNSUPPORTED)
+
+
 @router.post("/projects/{project_id}/draft/edit")
 async def edit_draft(project_id: str, body: DraftEditRequest, s: State) -> dict:
     """Save (or, with ``dry_run``, validate) one edit of the outline and/or script through
@@ -719,6 +735,8 @@ async def edit_draft(project_id: str, body: DraftEditRequest, s: State) -> dict:
     overwritten."""
     row = s.projects.require(project_id)
     root = s.projects.confined_root(row)
+    if body.storyboard is not None:
+        await _require_visual_kinds(s)
     with s.jobs.exclusive(row.id):
         try:
             res = await s.engine.draft_edit(
@@ -817,6 +835,14 @@ async def _brief_view(s: AppState, row: ProjectRow, root) -> dict:
         "limits": BRIEF_LIMITS,
         # Engine D-136: the outline/script were written from an earlier brief (None: unknown).
         "input_changed_since_draft": changed_since,
+        # Engine D-139: input.json's visual strategy (read-only here; drafts may override it)
+        # as the engine reads it: anything but the two values means "mixed".
+        "visual_strategy": (
+            meta.get("visual_strategy")
+            if meta.get("visual_strategy") in commands.VISUAL_STRATEGIES
+            else "mixed"
+        ),
+        "visual_kinds_supported": await s.engine.visual_kinds_support(),
     }
 
 
@@ -964,14 +990,25 @@ async def create_draft_job(project_id: str, body: DraftJobCreate, s: State) -> J
                 f"The model {model!r} is not installed. Run `ollama pull {model}`.",
                 {"model": model},
             )
+    if body.visual_strategy is not None:
+        await _require_visual_kinds(s)
     args = commands.draft_args(
-        root, provider=body.provider, model=model, from_stage=body.from_stage
+        root,
+        provider=body.provider,
+        model=model,
+        from_stage=body.from_stage,
+        visual_strategy=body.visual_strategy,
     )
     job = s.jobs.submit(
         project_id,
         "draft",
         args,
-        {"provider": body.provider, "model": model, "from_stage": body.from_stage},
+        {
+            "provider": body.provider,
+            "model": model,
+            "from_stage": body.from_stage,
+            "visual_strategy": body.visual_strategy,
+        },
     )
     s.projects.touch(project_id)
     return JobCreated(job_id=job.id, project_id=project_id, status=job.status)

@@ -385,6 +385,29 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
+## Scene image kinds and the visual style (engine D-139), merged as `fabe129` (2026-12-30)
+
+**Pinned engine:** `ENGINE_REF` is now `fabe129835722e507f90ce8ca69a536f369c804b`, the squash merge of `youtube-agent` PR #33 (D-139; its six owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `7856b99`, on which the engine's full suite passed locally (2324 passed, 14 deselected). Its GitHub CI did not run (account billing).
+
+- **Problem it fixes.** The model picks each scene's image kind (`archival`, `document`, `chart`, `illustration`, `generic`) from the narration alone; the brief's guidance never reaches that step. A person could not ask for real photographs, nor change a kind the model got wrong, so the visual plan kept refusing sources that did not fit the kind.
+- **Engine behaviour.**
+  - `draft-edit` accepts `{"storyboard": {"scenes": [{"id", "visual_kind"}]}}` with `visual_kind` one of `archival`, `document`, `chart` (none allows generated images). A kind-only patch is allowed even with later-stage files; a patch that also changes the outline or script is refused as before.
+  - The kind change rewrites the scene's `authenticity_note` and drops the rule-made "illustration of a named subject" flag. It makes the G1 approval out of date, and the visual plan must be made again.
+  - The JSON report's `storyboard` gains `kinds_changed`. An unknown scene is `invalid_patch` with `details[].loc` `storyboard.scenes.N.id`.
+  - `create --visual-strategy {mixed,archival}` records `visual_strategy` in `input.json`. `draft --visual-strategy` overrides it for one run. Without the flag, `draft` uses `input.json` (unknown values read as `mixed`).
+  - `archival` adds a preference for real photographs and documents to the scene-kind prompt; `mixed` leaves the prompt byte-identical, so the cache still hits.
+  - `input-edit` still refuses `visual_strategy`: changing `input.json` would make the script stale (D-55).
+- **Detection.** `ytagent draft --help` lists `--visual-strategy` (cached with the subcommand list). If it is missing, the API refuses these requests with `502 engine_unsupported` and the controls are hidden. The capability shows as `visual-strategy` in `GET /system/engine`.
+- **API.**
+  - `POST /projects` and `POST /projects/{id}/draft-jobs` accept `visual_strategy` (`mixed` | `archival`).
+  - `POST /projects/{id}/draft/edit` accepts `storyboard.scenes[]`.
+  - `GET /projects/{id}/brief` adds `visual_strategy` and `visual_kinds_supported`.
+  - The draft view adds `scenes` (`id`, `outline_section_id`, `visual_kind`, `description`) read from `storyboard.draft.json`, plus `visual_kinds_supported`.
+- **UI.**
+  - New Project and Generate Draft have a **Visual style** select. A draft run sends the style only when it differs from the project's.
+  - The draft's Validation tab has **Scene image kinds**: a kind per scene, saved in one engine edit at the loaded revision. Illustration and generic are shown as the current value but cannot be chosen. The panel is disabled while text edits are unsaved or a job runs.
+- **Fake engine.** `draft --help` lists the flag (not in mode `no_visual_kinds`). `create` records `visual_strategy`. `draft-edit` applies kind patches as above.
+
 ## Planning visuals again after the draft changed (engine D-138), merged as `b5daab5` (2026-12-30)
 
 **Pinned engine:** `ENGINE_REF` is now `b5daab513a062541735ea6acc1b508852912ced4`, the squash merge of `youtube-agent` PR #32 (D-138; its five owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `321e3dc`, on which the engine's full suite passed locally (2303 passed, 14 deselected). Its GitHub CI did not run (account billing).

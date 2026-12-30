@@ -125,6 +125,21 @@ class CreateSpec:
     audience: str | None = None
     tone: str | None = None
     guidance: str | None = None
+    visual_strategy: str | None = None  # engine D-139; None: the engine's default (mixed)
+
+
+# Engine D-139: how the model chooses scene image kinds.
+VISUAL_STRATEGIES = ("mixed", "archival")
+# Engine D-139: the kinds a person may give a scene (none of them allows generated images).
+VISUAL_KINDS = ("archival", "document", "chart")
+
+
+def _visual_strategy(value: str | None) -> list[str]:
+    if value is None:
+        return []
+    if value not in VISUAL_STRATEGIES:
+        raise ArgumentError("visual strategy must be mixed or archival")
+    return [f"--visual-strategy={value}"]
 
 
 def version_args() -> list[str]:
@@ -157,11 +172,25 @@ def create_args(root: Path, spec: CreateSpec) -> list[str]:
         v = clean_text(name, getattr(spec, name))
         if v is not None:
             argv.append(f"{flag}={v}")
+    argv += _visual_strategy(spec.visual_strategy)
     argv.append("--draft-provider=none")
     return argv
 
 
-def draft_args(root: Path, *, provider: str, model: str | None, from_stage: str) -> list[str]:
+def draft_help_args() -> list[str]:
+    """``ytagent draft --help``: its options (read-only; nothing is run). Used to tell whether
+    the engine has ``--visual-strategy`` (D-139)."""
+    return [EngineOp.DRAFT.value, "--help"]
+
+
+def draft_args(
+    root: Path,
+    *,
+    provider: str,
+    model: str | None,
+    from_stage: str,
+    visual_strategy: str | None = None,
+) -> list[str]:
     if provider not in PROVIDERS:
         raise ArgumentError("provider must be ollama or fixture")
     if from_stage not in FROM_STAGES:
@@ -172,7 +201,7 @@ def draft_args(root: Path, *, provider: str, model: str | None, from_stage: str)
             raise ArgumentError("model is required for the ollama provider")
         argv.append(f"--model={check_model(model)}")
     argv.append(f"--from-stage={from_stage}")
-    return argv
+    return argv + _visual_strategy(visual_strategy)
 
 
 def production_status_args(root: Path) -> list[str]:
@@ -1080,6 +1109,8 @@ def assert_allowlisted(argv: list[str]) -> None:
         flag, _, value = a.partition("=")
         if flag in FORBIDDEN_FLAGS:
             raise ArgumentError(f"{flag} is not allowed in this UI")
+        if flag == "--visual-strategy" and value not in VISUAL_STRATEGIES:
+            raise ArgumentError("--visual-strategy must be mixed or archival")
         if flag in FIXED_VALUES and value != FIXED_VALUES[flag]:
             raise ArgumentError(f"{flag} must be {FIXED_VALUES[flag]} in this UI")
         allowed = FLAG_ALLOWLISTS.get(argv[0])

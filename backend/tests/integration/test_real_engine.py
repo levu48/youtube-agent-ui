@@ -2052,3 +2052,63 @@ def test_edit_brief_with_real_engine(real_client, settings):
     edited = (root / "script.json").read_bytes()
     assert draft("script")["status"] == "failed"
     assert (root / "script.json").read_bytes() == edited
+
+
+def test_visual_kinds_with_real_engine(real_client, settings):
+    """Engine D-139: the visual style is recorded at creation and given to a draft run, and a
+    scene's image kind is changed through ``draft-edit`` (allowed after later work)."""
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root / "hcm-demo"
+    body = {**PROJECT, "visual_strategy": "archival"}
+    assert real_client.post("/api/v1/projects", json=body).status_code == 201
+    data = json.loads((root / "input.json").read_text(encoding="utf-8"))
+    assert data["visual_strategy"] == "archival"
+    view = real_client.get(f"{api}/brief").json()
+    assert view["visual_strategy"] == "archival" and view["visual_kinds_supported"] is True
+    assert "visual-strategy" in real_client.get("/api/v1/system/engine").json()["capabilities"]
+
+    for stage, strategy in (("outline", None), ("storyboard", "mixed")):
+        job = real_client.post(
+            f"{api}/draft-jobs",
+            json={"provider": "fixture", "from_stage": stage, "visual_strategy": strategy},
+        ).json()["job_id"]
+        done = wait_for(
+            lambda job=job: (
+                (j := real_client.get(f"/api/v1/jobs/{job}").json())["status"]
+                in ("succeeded", "failed")
+                and j
+            ),
+            timeout=120,
+        )
+        assert done["status"] == "succeeded", done
+
+    d = real_client.get(f"{api}/draft/editable").json()
+    assert d["visual_kinds_supported"] is True and d["scenes"], d.get("scenes")
+    first = d["scenes"][0]
+    kind = "document" if first["visual_kind"] == "archival" else "archival"
+    others = {s["id"]: s["visual_kind"] for s in d["scenes"][1:]}
+    outline = (root / "outline.json").read_bytes()
+    r = real_client.post(
+        f"{api}/draft/edit",
+        json={
+            "expected_revision": d["editing"]["revision"],
+            "storyboard": {"scenes": [{"id": first["id"], "visual_kind": kind}]},
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["result"]["storyboard"]["kinds_changed"] == [first["id"]]
+    after = {s["id"]: s["visual_kind"] for s in r.json()["draft"]["scenes"]}
+    assert after == {**others, first["id"]: kind}
+    assert (root / "outline.json").read_bytes() == outline
+    # An unknown scene and a kind that allows generated images are refused.
+    rev = r.json()["draft"]["editing"]["revision"]
+    bad = {"id": "scene-999", "visual_kind": "chart"}
+    r = real_client.post(
+        f"{api}/draft/edit", json={"expected_revision": rev, "storyboard": {"scenes": [bad]}}
+    )
+    assert r.status_code == 422, r.text
+    gen = {"id": first["id"], "visual_kind": "illustration"}
+    r = real_client.post(
+        f"{api}/draft/edit", json={"expected_revision": rev, "storyboard": {"scenes": [gen]}}
+    )
+    assert r.status_code == 422

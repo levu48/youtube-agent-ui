@@ -33,6 +33,8 @@ Base URL `http://127.0.0.1:8000/api/v1`. This is a **target contract**, not a cl
 ```
 Validate slug `^[a-z0-9][a-z0-9-]{0,62}$`, idea nonblank and bounded, language en/vi, duration 60–3600; bound all free-text fields. Return 201 on success, 409 on existing project, 422 on invalid input, 503 if engine unavailable. Engine command uses `create --draft-provider none` (verify exact syntax).
 
+Optional `visual_strategy` (`mixed` | `archival`, engine D-139) is passed as `--visual-strategy` and recorded in `input.json`. `archival` means prefer real photographs and documents for scene images. When the engine lacks the option (`ytagent draft --help`), the request is `502 engine_unsupported`.
+
 Response:
 ```json
 {"id":"hcm-demo","status":"created","next_action":"generate_draft"}
@@ -43,7 +45,7 @@ Response:
 ```json
 {"provider":"ollama","model":"qwen3:8b","from_stage":"outline"}
 ```
-Allow `fixture` provider for offline tests; production UI defaults to `ollama`. Whitelist stages `outline`, `script`, `storyboard`. No force or replace options in M1. Response `202`:
+Optional `visual_strategy` (`mixed` | `archival`, engine D-139) overrides the project's style for this run (`--visual-strategy`). When omitted, the engine reads `input.json`. `502 engine_unsupported` on an engine without it. Allow `fixture` provider for offline tests; production UI defaults to `ollama`. Whitelist stages `outline`, `script`, `storyboard`. No force or replace options in M1. Response `202`:
 ```json
 {"job_id":"<uuid>","project_id":"hcm-demo","status":"queued"}
 ```
@@ -98,7 +100,7 @@ The endpoints above are implemented. The OpenAPI document generated from the Pyd
 | GET | `/projects/location-preview?slug=` | Server-derived location for a validated slug, and whether it is free. |
 | GET | `/projects/discoverable` | Unregistered engine projects directly under the projects root. |
 | POST | `/projects/register` | `{ "slug" }`: register one discovered project. |
-| GET | `/projects/{id}/brief` | The brief the draft is written from (engine `input.json`): `{brief {idea, language, duration_seconds, audience, tone, guidance}, input_error, revision, supported, reason, limits, input_changed_since_draft}`. `revision` is the draft revision from `draft-check` (it covers `input.json`). `supported` is false, with the reason, when the project is archived, a job is queued or running, the engine has no `input-edit`, or input.json or the engine check cannot be read. The revision is read before input.json, so a brief newer than its revision can only cause a `409 revision_conflict`, never a save over a change the person did not see; on a conflict the dialog keeps the person's values and offers to reload. `input_changed_since_draft` is the engine's `draft-check` field (D-136): the script was written from an earlier brief; `null` when unknown or there is no draft. |
+| GET | `/projects/{id}/brief` | The brief the draft is written from (engine `input.json`): `{brief {idea, language, duration_seconds, audience, tone, guidance}, input_error, revision, supported, reason, limits, input_changed_since_draft}`. `revision` is the draft revision from `draft-check` (it covers `input.json`). `supported` is false, with the reason, when the project is archived, a job is queued or running, the engine has no `input-edit`, or input.json or the engine check cannot be read. The revision is read before input.json, so a brief newer than its revision can only cause a `409 revision_conflict`, never a save over a change the person did not see; on a conflict the dialog keeps the person's values and offers to reload. `input_changed_since_draft` is the engine's `draft-check` field (D-136): the script was written from an earlier brief; `null` when unknown or there is no draft. Engine D-139 adds `visual_strategy` (`input.json`'s, with unknown values read as `mixed`; not editable here) and `visual_kinds_supported`. |
 | POST | `/projects/{id}/brief` | `{expected_revision, dry_run?, idea?, audience?, tone?, guidance?, duration_seconds?}`: only the fields sent change; `null` or empty clears `audience`/`guidance`; the language cannot change (unknown fields, `language` included, are 422). Runs `input-edit --project-root=… --expect-revision=… --json [--dry-run]` (engine D-136) with the fields on stdin in input.json names (`editorial_guidance`, `target_duration_seconds`), never on the command line and never with `--replace-edits`. Held with the project's reservation (no job meanwhile; refused while one runs). Returns `{result {dry_run, changed, revision, approval_stale, draft_needs_regeneration}, brief}`. Errors: `422` field validation before the engine; engine `invalid_input` → `422 brief_invalid` with `details.errors` (`"field: message"`, redacted); `revision_mismatch` → `409 revision_conflict`; exit 9 otherwise → `409 engine_conflict` (the engine waits up to 60 s for its draft lock, as long as the UI's read timeout, so a long CLI run can also end as `504 engine_timeout`); `502 engine_unsupported` without `input-edit`. Nothing is regenerated: the person starts a draft job. |
 | POST | `/projects/{id}/archive` | Archive (UI only): the project gets `archived_at`, is listed under the Archived filter and is read-only until unarchived. Refused with `409 job_conflict` while a job is queued or running. Archiving again keeps the first time. Returns the project. |
 | POST | `/projects/{id}/unarchive` | Clears `archived_at`. Returns the project. |
@@ -183,7 +185,7 @@ While a draft-approve call is in progress, `POST /projects/{id}/draft-jobs` retu
 
 Editing needs an engine with `draft-edit` (D-117, the pinned `ENGINE_REF` `573ebdd` or later). The UI never writes a draft file. Each save is one `ytagent draft-edit` run: the patch goes on the engine's stdin, and the engine checks the revision, validates, regenerates the Markdown views and storyboard scenes, and publishes atomically.
 
-**`GET /projects/{id}/draft/editable`** returns everything `GET /projects/{id}/draft` returns, plus `editing`. The draft page loads this, and its **Validate Draft** action calls it again.
+**`GET /projects/{id}/draft/editable`** returns everything `GET /projects/{id}/draft` returns, plus `editing`. Since engine D-139 both views also carry `scenes`: `[{id, outline_section_id, visual_kind, description}]` from `storyboard.draft.json`, or `null` when it cannot be read. They also carry `visual_kinds_supported`. The draft page loads this, and its **Validate Draft** action calls it again.
 
 ```json
 "editing": {
@@ -212,6 +214,7 @@ Editing needs an engine with `draft-edit` (D-117, the pinned `ENGINE_REF` `573eb
   "script":  { "sections": [ { "outline_section_id": "sec-02", "heading": "…", "narration": "…", "summary": "", "editorial_notes": [] } ] }
 }
 ```
+- Engine D-139: `"storyboard": {"scenes": [{"id": "scene-003", "visual_kind": "archival"}]}` changes scene image kinds. `visual_kind` is `archival`, `document` or `chart`; 1–500 scenes; no scene twice. A storyboard-only patch is allowed even when later-stage files exist. The result's `storyboard.kinds_changed` lists the scenes that changed. An unknown scene is `422 invalid_edit` with `details.errors[].loc` `storyboard.scenes.N.id`. `502 engine_unsupported` on an engine without D-139.
 - Send only changed fields: omit a field to keep it. `null`, unknown fields, wrong types, bad section IDs and over-limit values get 422, and the engine is not run. The serialised patch is limited to 1 MiB, the engine's own limit.
 - One request instead of the proposed separate `PUT …/outline` and `PUT …/script`: an edit that touches both is published as one engine generation, under one revision check.
 - The project is held during the call. A draft job cannot start (`409 project_busy`), and an active job refuses the edit (`409 job_conflict`).

@@ -68,12 +68,23 @@ DOWNSTREAM = ("research-plan.json", "research.json", "visuals.json", "storyboard
 OUTLINE_KEYS = {"title", "thesis_or_question", "sections"}
 O_SECTION_KEYS = {"id", "heading", "purpose", "key_points", "claims_to_investigate"}
 S_SECTION_KEYS = {"outline_section_id", "heading", "narration", "summary", "editorial_notes"}
+VISUAL_KINDS = ("archival", "document", "chart")  # engine D-139
+KIND_NOTE = "A real {kind}: credit and verify its source."
 
 
 def _patch_problems(patch: object, outline: dict, script: dict) -> list[dict]:
-    if not isinstance(patch, dict) or not patch or set(patch) - {"outline", "script"}:
+    if not isinstance(patch, dict) or not patch or set(patch) - {"outline", "script", "storyboard"}:
         return [{"loc": "<root>", "msg": "invalid patch"}]
     out: list[dict] = []
+    sb = patch.get("storyboard")
+    if sb is not None:  # engine D-139: scene kinds
+        scenes = sb.get("scenes") if isinstance(sb, dict) else None
+        if not isinstance(scenes, list) or not scenes or set(sb) - {"scenes"}:
+            out.append({"loc": "storyboard", "msg": "invalid storyboard patch"})
+        else:
+            for n, x in enumerate(scenes):
+                if set(x) != {"id", "visual_kind"} or x["visual_kind"] not in VISUAL_KINDS:
+                    out.append({"loc": f"storyboard.scenes.{n}", "msg": "invalid scene patch"})
     o, sc = patch.get("outline"), patch.get("script")
     if o is not None:
         if not isinstance(o, dict) or set(o) - OUTLINE_KEYS or not o:
@@ -158,7 +169,9 @@ def _draft_edit(root: Path, o: dict, mode: str) -> int:
     if o.get("expect-revision") != previous:
         msg = f"draft revision mismatch: the current revision is {previous}; nothing was written"
         return _json_error("revision_mismatch", 9, msg, current_revision=previous)
-    downstream = [n for n in DOWNSTREAM if (root / n).exists()]
+    kinds = (patch.get("storyboard") or {}).get("scenes") or []
+    kinds_only = set(patch) == {"storyboard"}  # engine D-139: allowed with later work present
+    downstream = [] if kinds_only else [n for n in DOWNSTREAM if (root / n).exists()]
     if downstream:
         msg = "cannot edit the draft in place: later-stage work depends on it (" + (
             "; ".join(downstream) + ")."
@@ -179,6 +192,25 @@ def _draft_edit(root: Path, o: dict, mode: str) -> int:
         s_by_id[x["outline_section_id"]].update(
             {k: v for k, v in x.items() if k != "outline_section_id"}
         )
+    board = json.loads((root / "storyboard.draft.json").read_text(encoding="utf-8"))
+    by_scene = {x["id"]: x for x in board["scenes"]}
+    unknown = [
+        {"loc": f"storyboard.scenes.{n}.id", "msg": f"no scene {x['id']!r}"}
+        for n, x in enumerate(kinds)
+        if x["id"] not in by_scene
+    ]
+    if unknown:
+        msg = "the patch refers to unknown scenes:\n" + "\n".join(
+            f"  - {u['loc']}: {u['msg']}" for u in unknown
+        )
+        return _json_error("invalid_patch", 2, msg, details=unknown)
+    kinds_changed = []
+    for x in kinds:
+        brief = by_scene[x["id"]]["visual_brief"]
+        if brief["suggested_kind"] != x["visual_kind"]:
+            brief["suggested_kind"] = x["visual_kind"]
+            brief["authenticity_note"] = KIND_NOTE.format(kind=x["visual_kind"])
+            kinds_changed.append(x["id"])
     o_md, s_md = _views(outline, script)
     out_bytes = {
         "outline.json": json.dumps(outline, ensure_ascii=False, indent=2).encode(),
@@ -186,6 +218,9 @@ def _draft_edit(root: Path, o: dict, mode: str) -> int:
         "outline.md": o_md.encode(),
         "script.md": s_md.encode(),
     }
+    if kinds_changed:
+        board_bytes = json.dumps(board, ensure_ascii=False, indent=2).encode()
+        out_bytes["storyboard.draft.json"] = board_bytes
     changed = sorted(
         n for n, b in out_bytes.items() if hashlib.sha256(b).hexdigest() != before.get(n)
     )
@@ -206,12 +241,13 @@ def _draft_edit(root: Path, o: dict, mode: str) -> int:
         "revision": _revision(root),
         "changed_files": changed,
         "files": {n: _sha(root / n) for n in REVIEWED},
-        "human_edited": [n for n in changed if n.endswith(".json")] if not dry else [],
+        "human_edited": [] if dry else [n for n in changed if n in ("outline.json", "script.json")],
         "storyboard": {
             "resplit_sections": [],
             "scenes_added": [],
             "scenes_removed": [],
             "briefs_need_review": [],
+            "kinds_changed": kinds_changed,
         },
         "check": {k: check[k] for k in ("ok", "errors", "warnings", "review_blockers")},
         "approval_status": check["approval_status"],
@@ -383,6 +419,10 @@ def main() -> int:
     if argv == ["--version"]:
         print("ytagent 0.1.0+fake")
         return 0
+    if argv == ["draft", "--help"]:  # the draft options (engine D-139: --visual-strategy)
+        strategy = "" if mode == "no_visual_kinds" else " [--visual-strategy {mixed,archival}]"
+        print(f"usage: ytagent draft [-h] --project-root PROJECT_ROOT{strategy}")
+        return 0
     if argv == ["--help"]:  # the subcommand list, as argparse prints it
         cmds = [
             "create",
@@ -481,6 +521,7 @@ def main() -> int:
                     "audience": o.get("audience"),
                     "tone": o.get("tone"),
                     "editorial_guidance": o.get("guidance"),
+                    **({"visual_strategy": o["visual-strategy"]} if "visual-strategy" in o else {}),
                 }
             ),
             encoding="utf-8",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -11,7 +11,14 @@ import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
-import { ApiError, api, type DraftJobInput, type OllamaInfo } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  VISUAL_STRATEGIES,
+  type DraftJobInput,
+  type OllamaInfo,
+  type VisualStrategy,
+} from "@/lib/api";
 import { qk, useConfig, useOllama } from "@/lib/queries";
 
 const STAGES: { value: DraftJobInput["from_stage"]; label: string }[] = [
@@ -86,6 +93,12 @@ export function DraftPanel({
   const [provider, setProvider] = useState<DraftJobInput["provider"]>("ollama");
   const [chosenModel, setModel] = useState<string>("");
   const [fromStage, setFromStage] = useState<DraftJobInput["from_stage"]>("outline");
+  // Engine D-139: the project's visual style (input.json) unless the person picks another for this run.
+  const brief = useQuery({ queryKey: qk.brief(projectId), queryFn: () => api.brief(projectId) });
+  const projectStrategy: VisualStrategy = brief.data?.visual_strategy ?? "mixed";
+  const [chosenStrategy, setStrategy] = useState<VisualStrategy | null>(null);
+  const strategy = chosenStrategy ?? projectStrategy;
+  const strategySupported = brief.data?.visual_kinds_supported === true;
 
   const info = ollama.data;
   const defaultModel =
@@ -100,6 +113,8 @@ export function DraftPanel({
         provider,
         model: provider === "ollama" ? model : null,
         from_stage: fromStage,
+        // Sent only when it differs from the project's style, which the engine reads itself.
+        ...(strategySupported && strategy !== projectStrategy ? { visual_strategy: strategy } : {}),
       }),
     onSuccess: (r) => {
       toast.success("Draft job queued");
@@ -189,6 +204,31 @@ export function DraftPanel({
             Unchanged parts are reused from the engine cache. The engine refuses to overwrite files you edited.
           </p>
         </div>
+
+        {strategySupported ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="draft-visual-strategy">Visual style</Label>
+            <select
+              id="draft-visual-strategy"
+              className={selectClass}
+              value={strategy}
+              onChange={(e) => setStrategy(e.target.value as VisualStrategy)}
+              disabled={start.isPending}
+              aria-describedby="draft-visual-strategy-help"
+            >
+              {VISUAL_STRATEGIES.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                  {s.value === projectStrategy ? " (project default)" : ""}
+                </option>
+              ))}
+            </select>
+            <p id="draft-visual-strategy-help" className="text-xs text-muted-foreground">
+              {VISUAL_STRATEGIES.find((s) => s.value === strategy)?.hint} It decides each scene&apos;s image kind;
+              to change only the kinds, start from the storyboard.
+            </p>
+          </div>
+        ) : null}
 
         {err ? (
           <ErrorState

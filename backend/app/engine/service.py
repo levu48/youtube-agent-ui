@@ -89,6 +89,7 @@ class EngineService:
         self._status_cache: dict[str, tuple[float, StatusSummary]] = {}
         self._sem = asyncio.Semaphore(4)
         self._subcommands: tuple[float, frozenset[str] | None] | None = None
+        self._visual_kinds: tuple[float, bool | None] | None = None
 
     async def info(self) -> EngineInfo:
         repo = home_relative(self.cli.cwd)
@@ -105,6 +106,8 @@ class EngineService:
         version = res.stdout.strip().removeprefix("ytagent").strip() or res.stdout.strip()
         have = await self.subcommands()
         caps = CAPABILITIES if have is None else [c for c in CAPABILITIES if c in have]
+        if await self.visual_kinds_support():  # engine D-139: an option, not a subcommand
+            caps = [*caps, "visual-strategy"]
         return EngineInfo(available=True, version=version, repo=repo, capabilities=caps)
 
     async def subcommands(self) -> frozenset[str] | None:
@@ -141,6 +144,23 @@ class EngineService:
         pinned engine, as ``subcommands`` documents."""
         have = await self.subcommands()
         return have is None or REMOVE_COMMAND in have
+
+    async def visual_kinds_support(self) -> bool:
+        """Whether this engine has D-139: ``draft --visual-strategy``, ``create
+        --visual-strategy`` and ``draft-edit`` scene kinds. Read from ``ytagent draft --help``
+        (cached like ``subcommands``); unreadable help assumes the pinned engine."""
+        now = time.monotonic()
+        if self._visual_kinds and now - self._visual_kinds[0] < _SUBCOMMANDS_TTL:
+            found = self._visual_kinds[1]
+        else:
+            found = None
+            try:
+                res = await self.cli.run(commands.draft_help_args(), timeout=self.read_timeout)
+                found = "--visual-strategy" in res.stdout if res.ok else None
+            except EngineUnavailable:
+                found = None
+            self._visual_kinds = (now, found)
+        return found is None or found
 
     async def brief_support(self) -> bool:
         """Whether this engine has ``input-edit`` (D-136). An unreadable list assumes the

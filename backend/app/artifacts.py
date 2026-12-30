@@ -72,6 +72,21 @@ class Script(_Lenient):
     sections: list[ScriptSection] = Field(default_factory=list)
 
 
+class VisualBrief(_Lenient):
+    description: str | None = None
+    suggested_kind: str | None = None
+
+
+class StoryboardScene(_Lenient):
+    id: str = ""
+    outline_section_id: str | None = None
+    visual_brief: VisualBrief = Field(default_factory=VisualBrief)
+
+
+class Storyboard(_Lenient):
+    scenes: list[StoryboardScene] = Field(default_factory=list)
+
+
 def read_text(root: Path, name: str) -> tuple[str | None, str | None, str]:
     """Return ``(text, error, state)`` where state is ``ok | missing | malformed``."""
     if "/" in name or name.startswith("."):
@@ -108,6 +123,7 @@ def _read_model(root: Path, name: str, model: type[BaseModel]) -> tuple[Any, str
 def read_draft(root: Path) -> dict[str, Any]:
     outline, o_err, o_state = _read_model(root, "outline.json", Outline)
     script, s_err, s_state = _read_model(root, "script.json", Script)
+    board, _, _ = _read_model(root, "storyboard.draft.json", Storyboard)
     outline_md, _, _ = read_text(root, "outline.md")
     script_md, _, _ = read_text(root, "script.md")
     return {
@@ -124,6 +140,20 @@ def read_draft(root: Path) -> dict[str, Any]:
             "data": script.model_dump() if script else None,
             "markdown": script_md,
         },
+        # Engine D-139: each storyboard scene's image kind (None: no readable storyboard).
+        "scenes": (
+            [
+                {
+                    "id": x.id,
+                    "outline_section_id": x.outline_section_id,
+                    "visual_kind": x.visual_brief.suggested_kind,
+                    "description": x.visual_brief.description,
+                }
+                for x in board.scenes
+            ]
+            if board
+            else None
+        ),
     }
 
 
