@@ -385,9 +385,9 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
-## Text slides (engine D-140), proposed
+## Text slides (engine D-140), merged as `fa52685` (2026-12-30)
 
-**Not pinned yet.** Built and checked against `youtube-agent` PR #34 (branch `feat/slides`, commit `ccee196`; its eight owner decisions approved as proposed on 2026-12-30). `ENGINE_REF` stays at `fabe129` (D-139) until that PR merges; it is pinned to the merge commit then. Until it is pinned, the pinned engine has no `visuals-slide`, so the studio hides the Slide section and refuses the slide job with `502 engine_unsupported`.
+**Pinned engine:** `ENGINE_REF` is now `fa52685a480029cd0362f7d0aedc937a1498b268`, the squash merge of `youtube-agent` PR #34 (D-140; its eight owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `ccee196`, on which the engine's full suite passed locally (2361 passed, 14 deselected). Its GitHub CI did not run (account billing). The studio hides the Slide section, and refuses the slide job with `502 engine_unsupported`, on an engine without `visuals-slide`.
 
 - **Engine behaviour.**
   - `ytagent visuals-slide --project-root P --scene S [--provider ollama|fixture] [--model M] [--ollama-url U] [--renderer basic] --expect-revision R --json` asks the model for one slide and stores it as a candidate. JSON: `{ok, candidate_id, scene_id, markdown, heading, bullets, origin: "llm", provider, model, placeholder, renderer, local_path, sha256, revision}`. It selects nothing. A fixture slide is a placeholder: never publishable and not reviewable.
@@ -406,6 +406,18 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **UI.** Each scene card has a **Slide** section: Write with the model (Ollama or the offline fixture; a job with live logs), a heading and 1–6 bullet fields with character counts, the slide image by hash, the origin badge, Save (`slide.set` based on the current slide), a placement choice with seconds on screen, Place the slide (`slide.place`) and **I reviewed this slide's text** (`slide.review`). The gallery labels slides and offers no Clear rights, Bypass or Use as a shot for them.
 - **Fake engine.** `visuals-slide` and the three operations mirror the engine above, including the placement rules (not in mode `no_slides`).
 - **Verified at `ccee196`.** `test_slides_with_real_engine` passed against a clone: a fixture slide job (placeholder, PNG served by hash), a refused review of the placeholder, `slide.set` based on it for the whole scene (author, Vietnamese heading, publishable), an end slide replacing the lone slide, the refused duration on a lone slide (`slide_placement`), and the refused bypass (`not_applicable`).
+
+## Leftover rights clearances and regenerated drafts (studio only, 2026-12-30)
+
+- **Leftover clearances.**
+  - After a new search or a new plan, `visual-selection.json` can keep rights clearances for candidates the catalogue no longer has. `visuals-check` reports each as "rights clearance for … unknown candidate". That is an error, so the visuals cannot be checked or applied.
+  - The studio offered Revoke only on a candidate's card, so these could not be removed.
+  - The Visuals page now lists them and removes them in one `visuals-edit` of `clearance.revoke` operations, with a reviewer and a reason, at the loaded revision. The engine's revoke needs only the clearance, not the candidate.
+  - Checked on a copy of a real project at `fabe129`: the errors disappear, and `visuals-apply` then publishes.
+- **"Draft regenerated: apply again".**
+  - After a regenerated draft (D-137), a scene has no shots in the draft while `applied.json` still lists its old ones. The engine reports `draft_edited` for this as well as for hand-written shots.
+  - When the draft has no shots and applied ones exist, the studio now shows "Draft regenerated: apply again" instead of "Images edited by hand in the draft".
+  - `visuals-apply` publishes such a scene without `--replace-shots`: it refuses only when the draft has shots of its own. Checked on the same copy.
 
 ## Scene image kinds and the visual style (engine D-139), merged as `fabe129` (2026-12-30)
 
