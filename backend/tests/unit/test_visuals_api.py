@@ -955,3 +955,42 @@ def test_import_holds_the_project(client, planned, fake_cli):
     )
     client.post(f"/api/v1/jobs/{job_id}/cancel")
     wait_for(lambda: client.get(f"/api/v1/jobs/{job_id}").json()["status"] == "cancelled")
+
+
+# ---------------------------------------------------------------------- D-138: plan again
+
+
+def test_a_stale_plan_is_reported_and_planning_again_reconciles_the_selection(
+    client, settings, planned
+):
+    """After the draft changes (here: its last scene is gone), the view reports the plan as
+    stale and the selection's leftover scene; edits are refused by the engine; planning
+    again (the same endpoint) rewrites the plan and drops the leftover entry (engine D-138)."""
+    root = _root(settings)
+    board = json.loads((root / "storyboard.draft.json").read_text())
+    ids = [s["id"] for s in board["scenes"]]
+    (root / "visual-selection.json").write_text(json.dumps({
+        "schema_version": "m4-visual-selection-0.1",
+        "scenes": [{"scene_id": i, "shots": [], "note": ""} for i in ids],
+        "rights_clearances": [],
+    }))  # fmt: skip
+    board["scenes"] = board["scenes"][:-1]
+    (root / "storyboard.draft.json").write_text(json.dumps(board))
+    v = _view(client)
+    assert v["report"]["plan_fresh"] is False
+    assert v["selection_unknown_scenes"] == [ids[-1]]
+    edit = client.post(f"{API}/visuals/edit", json={
+        "expected_revision": v["revision"],
+        "operations": [{"op": "shots.clear", "scene_id": ids[0]}],
+    })  # fmt: skip
+    assert edit.status_code in (409, 422), edit.text
+    assert "do not match" in edit.text
+    job = _job(
+        client, client.post(f"{API}/visuals/plan", json={"expected_revision": v["revision"]})
+    )
+    assert job["status"] == "succeeded"
+    v = _view(client)
+    assert v["report"]["plan_fresh"] is True
+    assert v["selection_unknown_scenes"] == []
+    assert [s["scene_id"] for s in v["plan"]["scenes"]] == ids[:-1]
+    assert [s["scene_id"] for s in v["selection"]["scenes"]] == ids[:-1]
