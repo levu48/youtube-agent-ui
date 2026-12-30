@@ -57,6 +57,7 @@ SUCCESS_MESSAGES = {
     "research-add-url": "Source added",
     "visuals-plan": "Visual plan written",
     "visuals-acquire": "Image search finished",
+    "visuals-slide": "Slide drafted: review or edit its text",
     "narrate": "Narration finished",
     "production-build": "Preview build finished",
     "production-candidate": "Release candidate built",

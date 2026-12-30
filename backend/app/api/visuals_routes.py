@@ -28,6 +28,7 @@ from app.engine.errors import redact
 from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
 from app.errors import ApiError
 from app.jobs import ARCHIVED_MESSAGE
+from app.ollama import model_installed, ollama_info
 from app.projects import ProjectRow
 from app.schemas import (
     AcquirePreviewRequest,
@@ -46,6 +47,12 @@ from app.visuals_schemas import (
     FITS,
     MAX_SHOTS,
     MOTIONS,
+    SLIDE_DEFAULT_SECONDS,
+    SLIDE_MAX_BULLET,
+    SLIDE_MAX_BULLETS,
+    SLIDE_MAX_HEADING,
+    SLIDE_SECONDS,
+    SlideJobRequest,
     VisualsApplyRequest,
     VisualsEditRequest,
 )
@@ -71,6 +78,14 @@ EDITING = {
     "motions": list(MOTIONS),
     "fits": list(FITS),
     "max_shots": MAX_SHOTS,
+    # Engine D-140: the slide text's Markdown subset and a slide's time at either end.
+    "slide_limits": {
+        "heading": SLIDE_MAX_HEADING,
+        "bullet": SLIDE_MAX_BULLET,
+        "bullets": SLIDE_MAX_BULLETS,
+        "seconds": list(SLIDE_SECONDS),
+        "default_seconds": SLIDE_DEFAULT_SECONDS,
+    },
 }
 
 
@@ -112,6 +127,8 @@ async def _view(s: AppState, row: ProjectRow, root, snap: dict) -> dict:
         "supported": supported,
         "reason": reason,
         "remove": supported and await s.engine.remove_support(),
+        # Engine D-140: text slides (``visuals-slide`` and the ``slide.*`` edits).
+        "slides": supported and await s.engine.slide_support(),
         **EDITING,
     }
     out["active_job_id"] = active.id if active else None
@@ -476,6 +493,63 @@ async def visuals_plan_job(project_id: str, body: VisualsPlanRequest, s: State) 
     await _precheck(s, row, root, body.expected_revision)
     args = commands.visuals_plan_args(root, expect_revision=body.expected_revision)
     job = s.jobs.submit(project_id, "visuals-plan", args, {})
+    s.visuals.invalidate(row.id)
+    s.projects.touch(project_id)
+    return JobCreated(job_id=job.id, project_id=project_id, status=job.status)
+
+
+SLIDES_UNSUPPORTED = (
+    "This engine has no text slides (engine D-140 `visuals-slide`). Update youtube-agent to "
+    "the pinned ENGINE_REF."
+)
+
+
+@router.post("/projects/{project_id}/visuals/slides", response_model=JobCreated, status_code=202)
+async def visuals_slide_job(project_id: str, body: SlideJobRequest, s: State) -> JobCreated:
+    """``visuals-slide`` as a job (engine D-140): the model drafts a heading and bullets from
+    one scene's narration; the engine draws the slide and adds it as a candidate. Nothing is
+    selected. Local Ollama, or the offline fixture where it is allowed; no other network."""
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    if not await s.engine.slide_support():
+        raise ApiError(502, "engine_unsupported", SLIDES_UNSUPPORTED)
+    model = None
+    if body.provider == "fixture":
+        if not s.settings.allow_fixture_provider:
+            raise ApiError(
+                422,
+                "provider_disabled",
+                "The fixture provider is for offline tests and is disabled here.",
+            )
+    else:
+        model = body.model or s.settings.default_model
+        info = await ollama_info(s.settings.ollama_base_url, s.settings.default_model)
+        if not info.available:
+            raise ApiError(503, "ollama_unavailable", info.reason or "Ollama is unavailable.")
+        if not model_installed(info, model):
+            raise ApiError(
+                422,
+                "model_not_installed",
+                f"The model {model!r} is not installed. Run `ollama pull {model}`.",
+                {"model": model},
+            )
+    await _precheck(s, row, root, body.expected_revision)
+    try:
+        args = commands.visuals_slide_args(
+            root,
+            scene_id=body.scene_id,
+            provider=body.provider,
+            model=model,
+            expect_revision=body.expected_revision,
+        )
+    except commands.ArgumentError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from None
+    job = s.jobs.submit(
+        project_id,
+        "visuals-slide",
+        args,
+        {"scene_id": body.scene_id, "provider": body.provider, "model": model},
+    )
     s.visuals.invalidate(row.id)
     s.projects.touch(project_id)
     return JobCreated(job_id=job.id, project_id=project_id, status=job.status)
@@ -980,6 +1054,17 @@ async def visuals_edit(project_id: str, body: VisualsEditRequest, s: State) -> d
         for h in data.get("history") or []
         if isinstance(h, dict)
     ][: MAX_SHOTS * 10]
+    # Engine D-140: the slides an edit drew (candidate ID and the image's hash).
+    slides = [
+        {
+            "op_index": x.get("op_index"),
+            "candidate_id": str(x.get("candidate_id", ""))[:120],
+            "scene_id": str(x.get("scene_id", ""))[:80],
+            "sha256": _rev(x.get("sha256")),
+        }
+        for x in data.get("slides") or []
+        if isinstance(x, dict)
+    ][: MAX_SHOTS * 10]
     result = {
         "status": data.get("status"),
         "dry_run": bool(data.get("dry_run")),
@@ -987,6 +1072,7 @@ async def visuals_edit(project_id: str, body: VisualsEditRequest, s: State) -> d
         "revision": _rev(data.get("revision")),
         "changed_files": _strs(data.get("changed_files"), 20),
         "history": history,
+        "slides": slides,
         "check": data.get("check") if isinstance(data.get("check"), dict) else None,
     }
     out: dict[str, Any] = {"result": result}

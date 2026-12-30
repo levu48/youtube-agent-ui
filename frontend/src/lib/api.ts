@@ -1044,6 +1044,8 @@ export const api = {
     body: { expected_revision: string; url: string; fetch: "queue" | "live"; network?: boolean; allow_hosts?: string[] },
   ) => post<JobStarted>(`/projects/${encodeURIComponent(id)}/research/sources`, body),
   visuals: (id: string) => request<VisualsView>(`/projects/${encodeURIComponent(id)}/visuals`),
+  visualsSlide: (id: string, body: { expected_revision: string; scene_id: string; provider: "ollama" | "fixture"; model?: string | null }) =>
+    post<JobStarted>(`/projects/${encodeURIComponent(id)}/visuals/slides`, body),
   visualsPlan: (id: string, expected_revision: string) =>
     post<JobStarted>(`/projects/${encodeURIComponent(id)}/visuals/plan`, { expected_revision }),
   acquirePreview: (id: string, body: AcquireParams & { expected_revision: string }) =>
@@ -1484,6 +1486,8 @@ export interface VisualCandidate {
   rights_fingerprint?: string;
   /** An import's original bytes, which the engine keeps and can import again. */
   original_sha256?: string | null;
+  /** Engine D-140: a text slide's text and origin (source type and kind "slide"). */
+  slide?: SlideInfo;
 }
 
 export interface VisualPlanScene {
@@ -1635,7 +1639,43 @@ export interface VisualsEditing {
   max_shots?: number;
   /** Whether the engine has `visuals-remove` (D-130). */
   remove?: boolean;
+  /** Whether the engine has text slides (`visuals-slide` and `slide.*` edits, D-140). */
+  slides?: boolean;
+  /** Engine D-140: the slide text's limits and a slide's time at either end of a scene. */
+  slide_limits?: SlideLimits;
 }
+
+export interface SlideLimits {
+  heading: number;
+  bullet: number;
+  bullets: number;
+  seconds: [number, number];
+  default_seconds: number;
+}
+
+/** Engine D-140: a text slide's text and who wrote it (on slide candidates only). */
+export interface SlideInfo {
+  markdown: string;
+  heading: string;
+  bullets: string[];
+  /** "llm": the model's text, which needs a person's review; "human": a person's text. */
+  origin: "llm" | "human";
+  renderer: string;
+  author: string | null;
+  provider: string | null;
+  model: string | null;
+  based_on: string | null;
+  font?: Record<string, string>;
+}
+
+export interface SlideReview {
+  candidate_id: string;
+  candidate_sha256: string;
+  reviewer: string;
+  reviewed_at: string;
+}
+
+export type SlidePlacement = "beginning" | "end" | "whole";
 
 /** Why the engine refused to remove an image (`candidate_in_use`, engine D-130). */
 export interface ImageUse {
@@ -1684,6 +1724,8 @@ export interface RightsClearance {
 export interface VisualSelection {
   scenes: { scene_id: string; shots: ShotChoice[]; note?: string }[];
   rights_clearances?: RightsClearance[];
+  /** Engine D-140: people's reviews of model-written slide text. */
+  slide_reviews?: SlideReview[];
 }
 
 export interface ClearanceHistoryEntry {
@@ -1727,7 +1769,19 @@ export type VisualsOperation =
       reviewer: string;
     }
   | { op: "clearance.revoke"; candidate_id: string; reviewer: string; reason: string }
-  | { op: "plan.update"; scene_id: string; search_query?: string; search_enabled?: boolean; generation_enabled?: boolean; notes?: string };
+  | { op: "plan.update"; scene_id: string; search_query?: string; search_enabled?: boolean; generation_enabled?: boolean; notes?: string }
+  | {
+      /** Engine D-140: a person's slide text; writing it counts as the review. */
+      op: "slide.set";
+      scene_id: string;
+      markdown: string;
+      reviewer: string;
+      based_on?: string;
+      place?: SlidePlacement;
+      duration_seconds?: number;
+    }
+  | { op: "slide.place"; candidate_id: string; place: SlidePlacement; duration_seconds?: number }
+  | { op: "slide.review"; candidate_id: string; expected_candidate_sha256: string; reviewer: string };
 
 export interface VisualsEditResult {
   status: "published" | "already_current" | "would_publish";
@@ -1736,6 +1790,8 @@ export interface VisualsEditResult {
   revision: string | null;
   changed_files: string[];
   history: { op_index: number; id: string; action: string; candidate_id: string }[];
+  /** Engine D-140: the slides this edit drew. */
+  slides?: { op_index: number; candidate_id: string; scene_id: string; sha256: string | null }[];
   check: Record<string, unknown> | null;
 }
 

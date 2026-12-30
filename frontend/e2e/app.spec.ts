@@ -1138,6 +1138,38 @@ test("visuals: plan, a search bound to the engine preview, the gallery, an impor
   await axe(page);
 });
 
+test("text slides (engine D-140): write with the fixture, edit, save for the whole scene", async ({ page }) => {
+  test.setTimeout(180_000);
+  const slug = "slides-demo";
+  const p = `/projects/${slug}`;
+  const api = await backend(page);
+  await api.post("/projects", { slug, idea: "Bến cảng Sài Gòn đầu thế kỷ 20", language: "vi", duration_seconds: 120 });
+  await api.job(`${p}/draft-jobs`, { provider: "fixture" });
+  const { review_token } = await api.get(`${p}/draft`);
+  await api.post(`${p}/draft/approve`, { reviewer: "Nguyễn Văn A", confirm: true, review_token });
+  await api.job(`${p}/visuals/plan`, { expected_revision: (await api.get(`${p}/visuals`)).revision });
+
+  await page.goto(`${p}/visuals`);
+  const slide = page.locator("section").filter({ has: page.getByRole("heading", { level: 4, name: "Slide" }) }).first();
+  await expect(slide).toBeVisible({ timeout: 30_000 });
+  await slide.getByLabel(/Offline fixture/).check();
+  await slide.getByRole("button", { name: /Write with the model/ }).click();
+  await expect(page.getByText("Slide drafted: review or edit its text").first()).toBeVisible({ timeout: 60_000 });
+  await expect(slide.getByText(/Test text from the offline fixture: never publishable/)).toBeVisible({ timeout: 30_000 });
+  const preview = slide.getByRole("img", { name: /^Slide for scene-001/ });
+  await expect.poll(() => preview.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+
+  await slide.getByRole("textbox", { name: "Heading" }).fill("Bến cảng năm 1911");
+  await slide.getByRole("textbox", { name: "Bullet 1" }).fill("Tàu Amiral Latouche-Tréville");
+  await slide.getByLabel("Whole scene (the only image)").check();
+  await slide.getByLabel("Your name").fill("Nguyễn Văn A");
+  await slide.getByRole("button", { name: /Save the slide/ }).click();
+  await expect(slide.getByText("Your text (Nguyễn Văn A)")).toBeVisible({ timeout: 30_000 });
+  await expect(slide.getByText("In the saved shots: whole scene (the only image)")).toBeVisible();
+  await expect(slide.getByLabel("Heading")).toHaveValue("Bến cảng năm 1911");
+  await axe(page);
+});
+
 test("unknown project and missing draft states", async ({ page }) => {
   await page.goto("/projects/does-not-exist");
   await expect(page.getByText("Project not found")).toBeVisible();

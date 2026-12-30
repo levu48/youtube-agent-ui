@@ -385,6 +385,28 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
+## Text slides (engine D-140), merged as `fa52685` (2026-12-30)
+
+**Pinned engine:** `ENGINE_REF` is now `fa52685a480029cd0362f7d0aedc937a1498b268`, the squash merge of `youtube-agent` PR #34 (D-140; its eight owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `ccee196`, on which the engine's full suite passed locally (2361 passed, 14 deselected). Its GitHub CI did not run (account billing). The studio hides the Slide section, and refuses the slide job with `502 engine_unsupported`, on an engine without `visuals-slide`.
+
+- **Engine behaviour.**
+  - `ytagent visuals-slide --project-root P --scene S [--provider ollama|fixture] [--model M] [--ollama-url U] [--renderer basic] --expect-revision R --json` asks the model for one slide and stores it as a candidate. JSON: `{ok, candidate_id, scene_id, markdown, heading, bullets, origin: "llm", provider, model, placeholder, renderer, local_path, sha256, revision}`. It selects nothing. A fixture slide is a placeholder: never publishable and not reviewable.
+  - The text is a Markdown subset: one `# heading` (at most 80 characters) and 1–6 `- bullet` lines (at most 90 each); at most 4000 bytes; no links, images or HTML.
+  - Candidates: `source_type` and `kind` are `slide`; IDs are `<scene>-slide-<sha256[:10]>`; rights `accepted` ("Own text slide"); `candidate.slide {markdown, heading, bullets, origin (llm | human), renderer, author, provider, model, based_on, font}`.
+  - `visuals-edit` operations:
+    - `slide.set {scene_id, markdown, reviewer, renderer?, based_on?, place?, duration_seconds?}` stores a person's slide (`origin: human`, author = reviewer) and, with `place`, places it;
+    - `slide.place {candidate_id, place: beginning | end | whole, duration_seconds?}` (2–30 s, default 5; `whole` makes the slide the scene's only shot and takes no duration);
+    - `slide.review {candidate_id, expected_candidate_sha256, reviewer}` records a person's review of model text in `visual-selection.json` `slide_reviews`.
+    - The result gains `slides: [{op_index, candidate_id, scene_id, sha256}]`.
+  - Placement: a slide is only the first or last shot, or the only one. Placing a slide at an end that already has one replaces it. When no other image remains, the slide is the whole scene and a duration is refused (`slide_placement`, "…omit duration_seconds or choose the other images first").
+  - Refusals (as `invalid_patch` item codes): `slide_invalid`, `unknown_renderer`, `invalid_reviewer`, `wrong_scene`, `not_a_slide`, `slide_placement`, `too_many_shots`, `review_not_needed`, `placeholder`, `target_changed`; `clearance.set` / `clearance.bypass` on a slide is `not_applicable`.
+  - An unreviewed model slide used as a shot is listed in `report.unpublishable` ("no person has reviewed it"). Applied slides have `rights_basis` `self_authored`.
+- **Detection.** `ytagent --help` lists `visuals-slide` (cached with the subcommand list). The capability shows as `visuals-slide` in `GET /system/engine`. When the list cannot be read, the studio assumes the pinned engine.
+- **API.** `POST /projects/{id}/visuals/slides` (job `visuals-slide`); the slide operations in `POST /projects/{id}/visuals/edit`; the view's `editing.slides` and `editing.slide_limits`; `candidate.slide`, `selection.slide_reviews` and the edit result's `slides` are passed through. See `api-contract.md`.
+- **UI.** Each scene card has a **Slide** section: Write with the model (Ollama or the offline fixture; a job with live logs), a heading and 1–6 bullet fields with character counts, the slide image by hash, the origin badge, Save (`slide.set` based on the current slide), a placement choice with seconds on screen, Place the slide (`slide.place`) and **I reviewed this slide's text** (`slide.review`). The gallery labels slides and offers no Clear rights, Bypass or Use as a shot for them.
+- **Fake engine.** `visuals-slide` and the three operations mirror the engine above, including the placement rules (not in mode `no_slides`).
+- **Verified at `ccee196`.** `test_slides_with_real_engine` passed against a clone: a fixture slide job (placeholder, PNG served by hash), a refused review of the placeholder, `slide.set` based on it for the whole scene (author, Vietnamese heading, publishable), an end slide replacing the lone slide, the refused duration on a lone slide (`slide_placement`), and the refused bypass (`not_applicable`).
+
 ## Leftover rights clearances and regenerated drafts (studio only, 2026-12-30)
 
 - **Leftover clearances.**

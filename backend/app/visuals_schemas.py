@@ -142,10 +142,73 @@ class PlanUpdate(_Op):
     notes: Annotated[str, Field(max_length=2000)] | None = None
 
 
+# Engine D-140 (visuals/slides.py): the Markdown subset's limits and slide placement.
+SLIDE_MAX_MARKDOWN = 4000
+SLIDE_MAX_HEADING = 80
+SLIDE_MAX_BULLET = 90
+SLIDE_MAX_BULLETS = 6
+SLIDE_SECONDS = (2.0, 30.0)
+SLIDE_DEFAULT_SECONDS = 5.0
+SlidePlacement = Literal["beginning", "end", "whole"]
+SlideSeconds = Annotated[float, Field(ge=SLIDE_SECONDS[0], le=SLIDE_SECONDS[1])]
+
+
+class SlideSet(_Op):
+    """A person's slide text (engine D-140): new, or an edit of ``based_on``. The engine draws
+    it and adds it as a candidate; writing or editing the text counts as its review."""
+
+    op: Literal["slide.set"]
+    scene_id: SceneId
+    markdown: Annotated[str, Field(min_length=1, max_length=SLIDE_MAX_MARKDOWN)]
+    reviewer: Reviewer
+    renderer: Literal["basic"] = "basic"
+    based_on: CandidateId | None = None
+    place: SlidePlacement | None = None
+    duration_seconds: SlideSeconds | None = None
+
+
+class SlidePlace(_Op):
+    """Show a slide at the beginning or end of its scene, or as its only image (D-140)."""
+
+    op: Literal["slide.place"]
+    candidate_id: CandidateId
+    place: SlidePlacement
+    duration_seconds: SlideSeconds | None = None
+
+
+class SlideReview(_Op):
+    """A named person read a model-written slide and accepts its text (D-140), bound to the
+    image bytes shown."""
+
+    op: Literal["slide.review"]
+    candidate_id: CandidateId
+    expected_candidate_sha256: Sha
+    reviewer: Reviewer
+
+
 Operation = Annotated[
-    ShotsSet | ShotsClear | ClearanceSet | ClearanceBypass | ClearanceRevoke | PlanUpdate,
+    ShotsSet
+    | ShotsClear
+    | ClearanceSet
+    | ClearanceBypass
+    | ClearanceRevoke
+    | PlanUpdate
+    | SlideSet
+    | SlidePlace
+    | SlideReview,
     Field(discriminator="op"),
 ]
+
+
+class SlideJobRequest(BaseModel):
+    """The model's first draft of a scene's slide (engine D-140 ``visuals-slide``), as a job."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: str = Field(pattern=HEX64)
+    scene_id: SceneId
+    provider: Literal["ollama", "fixture"] = "ollama"
+    model: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
 
 class VisualsEditRequest(BaseModel):

@@ -364,6 +364,23 @@ Implemented in UI-B against engine `26c608f` (V2a D-123, V2b D-124). With an eng
 - `human_edit_conflict` → `409 human_edit_conflict` with `details.conflicts` (shots the engine did not write; never replaced);
 - `concurrency` → `409 engine_conflict` (the project changed during the command; reload and retry).
 
+## Text slides (engine D-140, proposed; not in the pinned engine yet)
+
+With an engine whose `ytagent --help` lacks `visuals-slide`, the job is refused with `502 engine_unsupported` before anything runs and the view's `editing.slides` is `false`.
+
+| Method and path | Engine command | Body | Response |
+|---|---|---|---|
+| `POST /projects/{id}/visuals/slides` | `visuals-slide --project-root P --scene=S --provider=ollama\|fixture [--model=M] --renderer=basic --expect-revision=R --json` | `expected_revision`, `scene_id`, `provider` (`ollama` default, or `fixture` when the backend allows it), `model?` (1–128; Ollama only, the configured default model when omitted) | `202 {job_id}` (job type `visuals-slide`; success message "Slide drafted: review or edit its text"). Before any engine run: `422` for unknown fields or values, `422 provider_disabled`, `503 ollama_unavailable`, `422 model_not_installed`, `409 recovery_required` / `revision_conflict`, `409 job_conflict` |
+
+**Operations** added to `POST /projects/{id}/visuals/edit` (strict like the others):
+- `slide.set {scene_id, markdown, reviewer, renderer?: "basic", based_on?, place?: beginning | end | whole, duration_seconds?: 2–30}`; `markdown` at most 4000 characters;
+- `slide.place {candidate_id, place, duration_seconds?}`;
+- `slide.review {candidate_id, expected_candidate_sha256, reviewer}`.
+
+The edit result gains `slides: [{op_index, candidate_id, scene_id, sha256}]`. Engine refusals come as `422 invalid_edit` with the engine's item codes (`slide_invalid`, `slide_placement`, `placeholder`, `review_not_needed`, `target_changed`, `not_applicable`, …).
+
+**View additions.** `editing.slides` (boolean) and `editing.slide_limits {heading: 80, bullet: 90, bullets: 6, seconds: [2, 30], default_seconds: 5}`; candidates of `source_type: "slide"` carry `slide {markdown, heading, bullets, origin, renderer, author, provider, model, based_on, font}`; `selection.slide_reviews [{candidate_id, candidate_sha256, reviewer, reviewed_at}]`. Slide candidate IDs match `<scene>-slide-<10 hex>`, so the image endpoint serves them like any candidate.
+
 ## Milestone 5, UI-A: the narration studio (implemented)
 
 Against engine `32b4979` (N1, D-125); unchanged at `9adbd1d` (N2, D-126), whose preview and clearance commands UI-B adds. With an engine whose `ytagent --help` lacks `narration-state`, `narration-settings` or `voices`, every narration endpoint is refused with `502 engine_unsupported`.

@@ -25,6 +25,7 @@ const CANCEL_COPY: Record<string, { title: string; confirm: string; after: strin
   "research-add-url": { title: "Stop adding this source?", confirm: "Stop adding", after: "you can add the URL again later" },
   "visuals-plan": { title: "Stop planning visuals?", confirm: "Stop planning", after: "you can plan the visuals again later" },
   "visuals-acquire": { title: "Stop this image search?", confirm: "Stop search", after: "scenes already searched stay recorded; you can search again later" },
+  "visuals-slide": { title: "Stop writing this slide?", confirm: "Stop writing", after: "nothing is saved; you can write the slide again later" },
   narrate: { title: "Stop this narration?", confirm: "Stop narrating", after: "nothing is published; scenes already synthesised are kept and reused next time" },
   "production-build": {
     title: "Stop this preview build?",
@@ -52,6 +53,7 @@ const JOB_TITLES: Record<string, string> = {
   "research-add-url": "Research job",
   "visuals-plan": "Visuals job",
   "visuals-acquire": "Visuals job",
+  "visuals-slide": "Slide job",
   narrate: "Narration job",
   "production-build": "Preview build job",
   "production-candidate": "Release candidate build job",
