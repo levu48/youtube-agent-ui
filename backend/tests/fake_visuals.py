@@ -215,6 +215,11 @@ def state(root: Path) -> dict:
     applied_scenes = (applied or {}).get("scenes") or {}
     scenes, facts, rep_scenes, unpublishable, warnings = [], {}, [], [], []
     errors = _clearance_errors(root, by_id, clear)
+    if _read(root, PLAN, None) is not None and not _plan_fresh(root):
+        errors.append(PLAN_STALE)
+    errors += [
+        f"visual-selection.json: unknown scene {i!r}" for i in _unknown_selection_scenes(root)
+    ]
     for sc in _scenes(root):
         shots = sc.get("shots") or []
         choices = sel_scenes.get(sc["id"]) or []
@@ -297,6 +302,7 @@ def state(root: Path) -> dict:
         "plan": plan,
         "candidates": by_scene,
         "selection": selection,
+        "selection_unknown_scenes": _unknown_selection_scenes(root),
         "clearance_history": history,
         "clearance_history_problems": history_problems,
         "applied": applied,
@@ -307,6 +313,7 @@ def state(root: Path) -> dict:
             "schema_version": "m4-visual-report-0.1",
             "command": "visuals-state",
             "render_ready": render_ready,
+            "plan_fresh": _plan_fresh(root),
             "totals": {"scenes": len(scenes), "candidates": len(cands)},
             "errors": errors,
             "warnings": warnings,
@@ -599,6 +606,23 @@ def _guard(root: Path, o: dict) -> int | None:
     return None
 
 
+PLAN_STALE = "visual-plan.json scenes do not match storyboard.draft.json scene IDs and order"
+
+
+def _plan_fresh(root: Path) -> bool:
+    """As the engine judges it (here by scene IDs and order only)."""
+    plan = _read(root, PLAN, None)
+    return bool(plan) and [s["scene_id"] for s in plan["scenes"]] == [
+        s["id"] for s in _scenes(root)
+    ]
+
+
+def _unknown_selection_scenes(root: Path) -> list[str]:
+    sel = _read(root, SELECTION, None) or {}
+    ids = {s["id"] for s in _scenes(root)}
+    return [e["scene_id"] for e in sel.get("scenes") or [] if e.get("scene_id") not in ids]
+
+
 def _plan(root: Path, o: dict) -> int:
     if (refused := _guard(root, o)) is not None:
         return refused
@@ -627,15 +651,36 @@ def _plan(root: Path, o: dict) -> int:
             for n, s in enumerate(scenes)
         ],
     }
-    if not (root / PLAN).exists():
+    status = "already_current" if _plan_fresh(root) else "written"
+    if status == "written":
         _write(root, PLAN, plan)
+    # D-138: the selection lists exactly the draft's scenes afterwards
+    dropped, dropped_shots, added = [], [], []
+    sel = _read(root, SELECTION, None)
+    ids = [s["id"] for s in scenes]
+    if sel is not None and [e["scene_id"] for e in sel["scenes"]] != ids:
+        have = {e["scene_id"]: e for e in sel["scenes"]}
+        if len(have) == len(sel["scenes"]):
+            dropped = [e["scene_id"] for e in sel["scenes"] if e["scene_id"] not in ids]
+            dropped_shots = [e["scene_id"] for e in sel["scenes"]
+                             if e["scene_id"] not in ids and e.get("shots")]  # fmt: skip
+            added = [i for i in ids if i not in have]
+            if dropped or added:
+                sel["scenes"] = [have.get(i) or {"scene_id": i, "shots": [], "note": ""}
+                                 for i in ids]  # fmt: skip
+                _write(root, SELECTION, sel)
+                if dropped:
+                    print(f"  visual-selection.json: removed scenes the draft no longer has: "
+                          f"{', '.join(dropped)}", file=sys.stderr, flush=True)  # fmt: skip
     by_kind: dict[str, int] = {}
     for s in plan["scenes"]:
         by_kind[s["desired_kind"]] = by_kind.get(s["desired_kind"], 0) + 1
     print("planned visuals", file=sys.stderr, flush=True)
     manual = [s["scene_id"] for s in plan["scenes"] if s["requires_manual_asset"]]
-    out = {"ok": True, "status": "written", "scenes": len(scenes), "by_kind": by_kind,
-           "requires_manual": manual, "revision": revision(root)}  # fmt: skip
+    out = {"ok": True, "status": status, "scenes": len(scenes), "by_kind": by_kind,
+           "requires_manual": manual, "revision": revision(root),
+           "selection_dropped": dropped, "selection_dropped_with_shots": dropped_shots,
+           "selection_added": added}  # fmt: skip
     print(json.dumps(out, indent=2))
     return 0
 
@@ -945,6 +990,8 @@ def _edit(root: Path, o: dict, mode: str) -> int:
             f"{HISTORY} is not intact: {problems[0]}; every edit is refused until it is restored",
             details=[{"loc": HISTORY, "msg": problems[0], "code": "history_tampered"}],
         )  # fmt: skip
+    if _read(root, PLAN, None) is not None and not _plan_fresh(root):
+        return _error("invalid_input", 2, f"- {PLAN_STALE}")
     cands = (_read(root, CANDIDATES, {}) or {}).get("candidates") or []
     by_id = {c["id"]: c for c in cands}
     sel = _read(root, SELECTION, None) or {"schema_version": "m4-visual-selection-0.1",

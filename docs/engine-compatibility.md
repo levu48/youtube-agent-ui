@@ -385,6 +385,15 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
+## Planning visuals again after the draft changed (engine D-138), merged as `b5daab5` (2026-12-30)
+
+**Pinned engine:** `ENGINE_REF` is now `b5daab513a062541735ea6acc1b508852912ced4`, the squash merge of `youtube-agent` PR #32 (D-138; its five owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `321e3dc`, on which the engine's full suite passed locally (2303 passed, 14 deselected). Its GitHub CI did not run (account billing).
+
+- **Problem it fixes.** After a regenerated draft (D-137) the visual plan no longer matches the draft's scenes, and the engine refuses every `visuals-edit` (shots, clearances, bypasses) and search with "visual-plan.json scenes do not match storyboard.draft.json scene IDs and order". `visuals-plan` fixes the plan, but before D-138 `visual-selection.json` kept entries for scenes that no longer exist ("unknown scene"), a G3 blocker nothing supported could clear.
+- **Engine behaviour.** Every successful `visuals-plan` makes the selection list exactly the draft's scenes: entries for removed scenes are dropped (`selection_dropped`, `selection_dropped_with_shots`), new scenes get empty entries (`selection_added`), and every other choice, note and clearance is kept. `visuals-state --json` gains `selection_unknown_scenes`. All additive.
+- **UI.** The visuals page shows a notice when the engine reports `report.plan_fresh: false` or a non-empty `selection_unknown_scenes`, with **Plan visuals again** (the existing `POST /projects/{id}/visuals/plan` job, at the loaded revision; never `--replace-plan`). With a stale plan, Search, Import, Clear image rights and Bypass image rights are disabled with that reason, instead of failing in the engine. Without a current G1 the notice links to the draft. On an engine before D-138, planning again still fixes the plan but leaves the leftover selection entries.
+- **Fake engine.** `visuals-plan` rewrites a stale plan and reconciles the selection as D-138 does; `visuals-state` reports `plan_fresh` and `selection_unknown_scenes`; `visuals-edit` is refused while the plan is stale.
+
 ## Regenerating after applied images or claim links (engine D-137), merged as `67fbd78` (2026-12-29)
 
 **Pinned engine:** `ENGINE_REF` is now `67fbd78c5eaa15f1e21e001ef0a1288e923335a0`, the squash merge of `youtube-agent` PR #31 (D-137; its five owner decisions approved as proposed on 2026-12-29). Its tree is identical to the PR's commit `f97f2bd`, on which the engine's full suite passed locally (2298 passed, 14 deselected). Its GitHub CI did not run (account billing).

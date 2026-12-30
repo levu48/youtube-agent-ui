@@ -23,6 +23,7 @@ import { RemoveDialog, type RemoveTarget } from "@/components/visuals/remove-dia
 import { ClearanceDialog, RevokeDialog, clearanceTarget, type ClearanceTarget } from "@/components/visuals/clearance-dialog";
 import { GatesPanel, NOT_CERTIFIED } from "@/components/visuals/gates-panel";
 import { ImportDialog } from "@/components/visuals/import-dialog";
+import { PlanOutdatedBanner, planEditBlock } from "@/components/visuals/plan-outdated-banner";
 import { RecoveryBanner, blockReason } from "@/components/visuals/recovery-banner";
 import { PlanEditor, ShotEditor } from "@/components/visuals/scene-editor";
 import { useSceneDrafts, type SceneDrafts } from "@/hooks/use-scene-drafts";
@@ -93,7 +94,7 @@ export function VisualsView() {
   const title = project.data?.display_name ?? projectId;
   const projectHref = `/projects/${encodeURIComponent(projectId)}`;
   const block = v ? blockReason(v) : null;
-  const editBlock = block ?? (v && !v.editing.supported ? v.editing.reason : null);
+  const editBlock = block ?? (v && !v.editing.supported ? v.editing.reason : null) ?? (v ? planEditBlock(v) : null);
   // "Validate visuals": the engine's evaluation, read again; apply is bound to its revision.
   // Only a successful, fresh read validates: a failed refetch keeps the old data in the cache,
   // and that old snapshot never authorises apply.
@@ -146,6 +147,14 @@ export function VisualsView() {
         <div className="space-y-5">
           <RecoveryBanner view={v} />
           {activeJob ? <JobCard jobId={activeJob} title="Visuals job" /> : null}
+          <PlanOutdatedBanner
+            view={v}
+            g1Current={G1_CURRENT.has(v.gates.g1.status)}
+            draftHref={`${projectHref}/draft`}
+            disabledReason={block}
+            pending={plan.isPending}
+            onPlan={() => plan.mutate()}
+          />
           <GatesPanel view={v} projectHref={projectHref} />
           {!v.plan ? (
             <EmptyState
@@ -272,23 +281,26 @@ function Toolbar({
 }) {
   const off = !view.network.enabled;
   const name = view.network.search_provider === "fixture" ? "test images" : "Wikimedia Commons";
+  // The engine refuses searches, imports and edits until a stale plan is made again.
+  const stale = planEditBlock(view);
+  const actBlock = block ?? stale;
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Button onClick={onSearch} disabled={off || Boolean(block)} aria-describedby="vnet-note">
+        <Button onClick={onSearch} disabled={off || Boolean(actBlock)} aria-describedby="vnet-note">
           <Globe aria-hidden /> Search {name}…
         </Button>
-        <Button variant="outline" onClick={onImport} disabled={Boolean(block)}>
+        <Button variant="outline" onClick={onImport} disabled={Boolean(actBlock)}>
           <FileUp aria-hidden /> Import image…
         </Button>
-        <Button variant="outline" onClick={onBulkClear} disabled={Boolean(editBlock) || !view.catalog_trusted}>
+        <Button variant="outline" onClick={onBulkClear} disabled={Boolean(editBlock) || !view.catalog_trusted} title={editBlock ?? undefined}>
           <ShieldCheck aria-hidden /> Clear image rights…
         </Button>
-        <Button variant="outline" onClick={onBypass} disabled={Boolean(editBlock) || !view.catalog_trusted}>
+        <Button variant="outline" onClick={onBypass} disabled={Boolean(editBlock) || !view.catalog_trusted} title={editBlock ?? undefined}>
           <Zap aria-hidden /> Bypass image rights…
         </Button>
         <p id="vnet-note" className="text-xs text-muted-foreground">
-          {block ??
+          {actBlock ??
             (off
               ? "Network visuals actions are turned off on this computer (YTA_VISUALS_NETWORK=false). Imports still work."
               : "Nothing is contacted until you confirm the exact search and hosts.")}

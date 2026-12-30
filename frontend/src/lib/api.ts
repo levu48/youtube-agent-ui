@@ -1493,6 +1493,8 @@ export interface AssetFacts {
 
 export interface VisualsReport {
   render_ready: boolean;
+  /** False when visual-plan.json was made for another version of the draft. */
+  plan_fresh?: boolean;
   errors: unknown[];
   warnings: unknown[];
   scenes: { scene_id: string; disposition: string; messages: string[] }[];
@@ -1514,6 +1516,8 @@ export interface VisualsView {
   plan: { scenes: VisualPlanScene[] } | null;
   candidates: Record<string, VisualCandidate[]>;
   selection: VisualSelection | null;
+  /** Engine D-138: selection entries for scenes the draft no longer has (absent before D-138). */
+  selection_unknown_scenes?: string[];
   clearance_history: ClearanceHistory | null;
   clearance_history_problems?: string[];
   applied: Record<string, unknown> | null;
