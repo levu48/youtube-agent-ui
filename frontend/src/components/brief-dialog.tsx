@@ -264,6 +264,8 @@ export function BriefChangedNotice({ projectId }: { projectId: string }) {
       generated again, the engine treats it as out of date: it cannot be edited or approved. Generate the draft again
       from the Outline stage to use the new brief. If you edited the outline by hand, generate from the Script stage
       instead to keep it. The engine never overwrites hand edits: a hand-edited script cannot be regenerated here.
+      Images and research links applied to scenes are not carried over to the new draft (the image files are kept):
+      apply them again afterwards.
     </p>
   );
 }
