@@ -23,13 +23,14 @@ import { RemoveDialog, type RemoveTarget } from "@/components/visuals/remove-dia
 import { ClearanceDialog, RevokeDialog, clearanceTarget, type ClearanceTarget } from "@/components/visuals/clearance-dialog";
 import { GatesPanel, NOT_CERTIFIED } from "@/components/visuals/gates-panel";
 import { ImportDialog } from "@/components/visuals/import-dialog";
+import { LeftoverClearancesBanner } from "@/components/visuals/leftover-clearances";
 import { PlanOutdatedBanner, planEditBlock } from "@/components/visuals/plan-outdated-banner";
 import { RecoveryBanner, blockReason } from "@/components/visuals/recovery-banner";
 import { PlanEditor, ShotEditor } from "@/components/visuals/scene-editor";
 import { useSceneDrafts, type SceneDrafts } from "@/hooks/use-scene-drafts";
 import { ApiError, api, type VisualCandidate, type VisualsView as View } from "@/lib/api";
 import { qk } from "@/lib/queries";
-import { applyStatePresentation, g3Presentation, humanize } from "@/lib/status";
+import { g3Presentation, humanize, sceneApplyPresentation } from "@/lib/status";
 
 type Tab = "scenes" | "validate" | "applied" | "report";
 const TABS: { id: Tab; label: string }[] = [
@@ -155,6 +156,7 @@ export function VisualsView() {
             pending={plan.isPending}
             onPlan={() => plan.mutate()}
           />
+          <LeftoverClearancesBanner view={v} projectId={projectId} block={editBlock} />
           <GatesPanel view={v} projectHref={projectHref} />
           {!v.plan ? (
             <EmptyState
@@ -456,7 +458,7 @@ function SceneCard({
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-semibold">{s.scene_id}</h3>
         {p ? <span className="rounded border px-1.5 text-xs text-muted-foreground">{humanize(p.desired_kind)}</span> : null}
-        <StatusBadge presentation={applyStatePresentation(s.apply_state)} prefix="Apply state" />
+        <StatusBadge presentation={sceneApplyPresentation(s)} prefix="Apply state" />
         {view.recovery_required ? <span className="text-xs text-danger">({NOT_CERTIFIED})</span> : null}
         {p?.requires_manual_asset ? (
           <span className="rounded border border-amber-300 bg-amber-50 px-1.5 text-xs text-warning">Needs an image you provide</span>

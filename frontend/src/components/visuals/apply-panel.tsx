@@ -14,7 +14,7 @@ import { NOT_CERTIFIED } from "@/components/visuals/gates-panel";
 import { VisualsError } from "@/components/visuals/visuals-error";
 import { ApiError, api, type VisualsApplyResult, type VisualsView } from "@/lib/api";
 import { qk } from "@/lib/queries";
-import { applyStatePresentation, humanize } from "@/lib/status";
+import { applyStatePresentation, humanize, sceneApplyPresentation } from "@/lib/status";
 
 interface SceneReport {
   scene_id: string;
@@ -52,7 +52,7 @@ export function ApplyPanel({
   const [result, setResult] = useState<VisualsApplyResult | null>(null);
   const r = view.report;
   const scenes = (r.scenes as SceneReport[]) ?? [];
-  const states = new Map(view.scenes.map((s) => [s.scene_id, s.apply_state]));
+  const states = new Map(view.scenes.map((s) => [s.scene_id, s]));
   const current = validated !== null && validated === view.revision;
   const errors = (r.errors ?? []).length;
   const nothing = !view.selection?.scenes.some((s) => s.shots?.length);
@@ -152,7 +152,12 @@ export function ApplyPanel({
                 </th>
                 <td className="py-1 pr-2">{s.render_ready ? `Yes (${humanize(String(s.ready_via ?? ""))})` : "No"}</td>
                 <td className="py-1 pr-2">
-                  <StatusBadge presentation={applyStatePresentation(states.get(s.scene_id) ?? "none")} />
+                  <StatusBadge
+                    presentation={(() => {
+                      const st = states.get(s.scene_id);
+                      return st ? sceneApplyPresentation(st) : applyStatePresentation("none");
+                    })()}
+                  />
                 </td>
                 <td className="py-1 break-words">
                   {[...(s.publication_blockers ?? []), s.next_action ?? ""].filter(Boolean).join("; ")}
