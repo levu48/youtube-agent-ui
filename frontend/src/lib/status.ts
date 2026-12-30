@@ -313,6 +313,21 @@ export function applyStatePresentation(state: string): Presentation {
   return APPLY_STATE[state] ?? { label: humanize(state), tone: "neutral", icon: CircleDashed };
 }
 
+/** A scene's apply state in words. The engine reports `draft_edited` both for shots written by
+ * hand and for a draft regenerated without its applied shots (engine D-137: the draft has none,
+ * applied.json still lists them). Only the first is a hand edit; the second needs a new apply,
+ * which the engine allows without replacing anything. */
+export function sceneApplyPresentation(scene: {
+  apply_state: string;
+  draft_shots?: unknown[] | null;
+  applied_shots?: unknown[] | null;
+}): Presentation {
+  if (scene.apply_state === "draft_edited" && !scene.draft_shots?.length && scene.applied_shots?.length) {
+    return { label: "Draft regenerated: apply again", tone: "warning", icon: AlertTriangle };
+  }
+  return applyStatePresentation(scene.apply_state);
+}
+
 /** A candidate's rights evidence status (the engine's), never "publishable". */
 export const RIGHTS_STATUS: Record<string, Presentation> = {
   accepted: { label: "Licence evidence complete", tone: "success", icon: CheckCircle2 },

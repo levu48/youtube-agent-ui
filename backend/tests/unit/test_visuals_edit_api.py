@@ -7,6 +7,7 @@ apply is bound to the validated revision and never replaces hand edits. G3 is th
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -253,6 +254,30 @@ def test_a_revocation_needs_a_reason_and_is_kept_in_the_history(client, imported
     assert r.status_code == 200, r.text
     actions = [e["action"] for e in r.json()["visuals"]["clearance_history"]["entries"]]
     assert actions == ["set", "revoked"]
+
+
+def test_a_clearance_for_a_vanished_candidate_can_be_revoked(client, imported, settings):
+    """A new search can drop a cleared candidate; its clearance is then left over ("unknown
+    candidate"). ``clearance.revoke`` needs no candidate, and the studio offers it."""
+    c = imported["scene-001"]
+    assert _edit(client, _clear_op(c)).status_code == 200
+    p = _root(settings) / "render/visuals/candidates.json"
+    data = json.loads(p.read_text())
+    data["candidates"] = [x for x in data["candidates"] if x["id"] != c["id"]]
+    p.write_text(json.dumps(data))
+    # As a new search leaves it: the engine's manifest vouches for the new catalogue.
+    m = _root(settings) / "render/visuals/manifest.json"
+    man = json.loads(m.read_text())
+    man["files"]["render/visuals/candidates.json"] = hashlib.sha256(p.read_bytes()).hexdigest()
+    m.write_text(json.dumps(man))
+    v = _view(client)
+    assert all(c["id"] != x["id"] for xs in v["candidates"].values() for x in xs)
+    assert c["id"] in [x["candidate_id"] for x in v["selection"]["rights_clearances"]]
+    reason = "The image this clearance was recorded for no longer exists."
+    r = _edit(client, {"op": "clearance.revoke", "candidate_id": c["id"],
+                       "reviewer": "Lan Nguyen", "reason": reason}, rev=v["revision"])  # fmt: skip
+    assert r.status_code == 200, r.text
+    assert r.json()["visuals"]["selection"]["rights_clearances"] == []
 
 
 def test_a_tampered_history_refuses_every_edit(client, imported, settings):

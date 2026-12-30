@@ -385,6 +385,18 @@ Checked by the real-engine integration test `test_g3_success_with_genuinely_lice
 - **Refusals.** A second apply at the spent revision is `revision_mismatch` (`409 revision_conflict`). Other bytes under a cleared candidate's file are reported as `integrity: mismatch`, G3 is no longer ready, and a new clearance is refused with `image_integrity`.
 - **Browser.** In the E2E journey on the real engine, an import is cleared in the bound dialog, selected, saved, validated and applied; the applied image is served from the asset endpoint at its hash.
 
+## Leftover rights clearances and regenerated drafts (studio only, 2026-12-30)
+
+- **Leftover clearances.**
+  - After a new search or a new plan, `visual-selection.json` can keep rights clearances for candidates the catalogue no longer has. `visuals-check` reports each as "rights clearance for … unknown candidate". That is an error, so the visuals cannot be checked or applied.
+  - The studio offered Revoke only on a candidate's card, so these could not be removed.
+  - The Visuals page now lists them and removes them in one `visuals-edit` of `clearance.revoke` operations, with a reviewer and a reason, at the loaded revision. The engine's revoke needs only the clearance, not the candidate.
+  - Checked on a copy of a real project at `fabe129`: the errors disappear, and `visuals-apply` then publishes.
+- **"Draft regenerated: apply again".**
+  - After a regenerated draft (D-137), a scene has no shots in the draft while `applied.json` still lists its old ones. The engine reports `draft_edited` for this as well as for hand-written shots.
+  - When the draft has no shots and applied ones exist, the studio now shows "Draft regenerated: apply again" instead of "Images edited by hand in the draft".
+  - `visuals-apply` publishes such a scene without `--replace-shots`: it refuses only when the draft has shots of its own. Checked on the same copy.
+
 ## Scene image kinds and the visual style (engine D-139), merged as `fabe129` (2026-12-30)
 
 **Pinned engine:** `ENGINE_REF` is now `fabe129835722e507f90ce8ca69a536f369c804b`, the squash merge of `youtube-agent` PR #33 (D-139; its six owner decisions approved as proposed on 2026-12-30). Its tree is identical to the PR's commit `7856b99`, on which the engine's full suite passed locally (2324 passed, 14 deselected). Its GitHub CI did not run (account billing).
