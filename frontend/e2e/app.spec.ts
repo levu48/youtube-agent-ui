@@ -1139,7 +1139,6 @@ test("visuals: plan, a search bound to the engine preview, the gallery, an impor
 });
 
 test("text slides (engine D-140): write with the fixture, edit, save for the whole scene", async ({ page }) => {
-  test.skip(ENGINE !== "fake", "visuals-slide is not in the pinned engine until engine PR #34 merges and ENGINE_REF is pinned");
   test.setTimeout(180_000);
   const slug = "slides-demo";
   const p = `/projects/${slug}`;
