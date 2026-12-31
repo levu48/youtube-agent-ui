@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
+from app.api.import_routes import router as import_router
 from app.api.narration_routes import router as narration_router
 from app.api.production_routes import router as production_router
 from app.api.research_routes import router as research_router
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None, *, cli: EngineCLI | None = None
     app.include_router(research_router)
     app.include_router(visuals_router)
     app.include_router(narration_router)
+    app.include_router(import_router)
     app.include_router(production_router)
     return app
 

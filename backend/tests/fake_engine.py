@@ -257,6 +257,30 @@ def _draft_edit(root: Path, o: dict, mode: str) -> int:
     return 0
 
 
+def _imported(root: Path) -> bool:
+    try:
+        script = json.loads((root / "script.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return script.get("generated_by") == "human:draft-import"
+
+
+def _write_briefs(root: Path) -> None:
+    """The storyboard step after an imported script: the placeholder briefs are replaced
+    (as the fixture provider would) and the scenes' narration is kept byte for byte."""
+    path = root / "storyboard.draft.json"
+    sb = json.loads(path.read_text(encoding="utf-8"))
+    for i, scene in enumerate(sb.get("scenes", []), start=1):
+        scene["visual_brief"] = {
+            "description": f"Hình minh hoạ tạm cho cảnh {i}.",
+            "suggested_kind": "archival",
+            "search_keywords": ["placeholder", "test"],
+        }
+        scene["review_flags"] = []
+    sb["generated_by"] = "fixture:fixture-llm-v1"
+    path.write_text(json.dumps(sb, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def _sha(p: Path) -> str | None:
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
 
@@ -299,6 +323,20 @@ def _check(root: Path) -> dict:
                 )
     if os.environ.get("FAKE_MODE") == "approve_garbled":
         report["artifacts"] = []
+    try:  # engine D-141: source notes recorded in input.json
+        noted = json.loads((root / "input.json").read_text(encoding="utf-8"))
+        noted = noted.get("source_notes_sha256")
+    except (OSError, ValueError):
+        noted = None
+    report["source_notes"] = None
+    if noted:
+        have = _sha(root / "source-notes.md")
+        text = (root / "source-notes.md").read_text("utf-8") if have else ""
+        report["source_notes"] = {
+            "path": "source-notes.md", "sha256": noted,
+            "state": "missing" if have is None else "ok" if have == noted else "changed",
+            "characters": len(text.strip()) if have else None,
+        }  # fmt: skip
     return report
 
 
@@ -464,7 +502,10 @@ def main() -> int:
             "production-review",
             "project-delete",
             "input-edit",
+            "draft-import",
         ]
+        if mode == "no_draft_import":  # an engine before D-141
+            cmds = [c for c in cmds if c != "draft-import"]
         if mode == "no_input_edit":  # an engine before D-136
             cmds = [c for c in cmds if c != "input-edit"]
         if mode == "no_project_delete":  # an engine before D-135
@@ -496,6 +537,11 @@ def main() -> int:
         import fake_production  # the fake's production commands (engine P1 and P2)
 
         return fake_production.main(cmd, Path(o["project-root"]), o, argv)
+    if cmd == "draft-import" and "template" in o:  # engine D-141: no project needed
+        import fake_draft_import
+
+        return fake_draft_import.run(Path("."), o, argv, revision=_revision, check=_check,
+                                     json_error=_json_error, downstream=DOWNSTREAM)  # fmt: skip
     root = Path(o["project-root"])
     # Per-project override for browser tests: an idea containing "[slow]" drafts slowly.
     try:
@@ -507,6 +553,13 @@ def main() -> int:
         return _project_delete(root, o, mode)
     if cmd == "input-edit" and os.environ.get("FAKE_REVISION") == "1":  # engine D-136
         return _input_edit(root, o, mode)
+    if cmd == "draft-import" and os.environ.get("FAKE_REVISION") == "1":  # engine D-141
+        import fake_draft_import
+
+        if mode == "import_conflict":
+            return _json_error("concurrency", 9, "another run holds the draft lock")
+        return fake_draft_import.run(root, o, argv, revision=_revision, check=_check,
+                                     json_error=_json_error, downstream=DOWNSTREAM)  # fmt: skip
     if cmd == "create":
         if (root / "input.json").exists():
             print(f"error: {root} is already a project", file=sys.stderr)
@@ -562,6 +615,15 @@ def main() -> int:
         if mode == "gate":
             print("error: human gate", file=sys.stderr)
             return 16
+        if o.get("from-stage") != "storyboard" and _imported(root) and "replace-edits" not in o:
+            # As the engine: a person's outline/script is replaced only with --replace-edits.
+            print("error: outline.json, script.json were edited after generation; pass "
+                  "--replace-edits to overwrite them", file=sys.stderr)  # fmt: skip
+            return 2
+        if o.get("from-stage") == "storyboard" and _imported(root):
+            _write_briefs(root)  # engine D-141: the narration is kept as imported
+            print("draft published", flush=True)
+            return 0
         # Publish the real engine's fixture-provider output (captured from youtube-agent).
         for name in DRAFT_FILES:
             shutil.copyfile(FIXTURES / "draft" / name, root / name)

@@ -14,6 +14,7 @@ import { ConflictDialog } from "@/components/draft/conflict-dialog";
 import { DraftContent } from "@/components/draft/draft-content";
 import { DraftValidationPanel } from "@/components/draft/draft-validation-panel";
 import { FixturePanel } from "@/components/draft/fixture-panel";
+import { ImportTextButton, RegenerateFromNotesButton } from "@/components/draft/import-text";
 import { SafeMarkdown } from "@/components/draft/safe-markdown";
 import { SceneKindsPanel } from "@/components/draft/scene-kinds-panel";
 import { OutlineDocumentEditor, OutlineSectionEditor, ScriptSectionEditor } from "@/components/draft/section-editor";
@@ -37,6 +38,7 @@ import {
   type OutlineSectionEdits,
   type ScriptSectionEdits,
 } from "@/lib/draft-edit";
+import { takePendingImport } from "@/lib/draft-import";
 import { clearEdits, loadEdits, storeEdits, useBackupFailed, type EditBaseSnapshot } from "@/lib/edit-recovery";
 import { formatDateTime } from "@/lib/format";
 import { qk } from "@/lib/queries";
@@ -60,6 +62,14 @@ export function DraftView() {
   const project = useQuery({ queryKey: qk.project(projectId), queryFn: () => api.project(projectId) });
   const draft = useQuery({ queryKey: qk.draft(projectId), queryFn: () => api.draftEditable(projectId) });
   const d = draft.data as EditableDraft | undefined;
+  // Engine D-141: text the New project form could not import, handed over to fix it here
+  // (read once the draft has loaded, so only in the browser).
+  const [pendingChecked, setPendingChecked] = useState(false);
+  const [pendingImport, setPendingImport] = useState<ReturnType<typeof takePendingImport>>(null);
+  if (!pendingChecked && d) {
+    setPendingChecked(true);
+    setPendingImport(takePendingImport(projectId));
+  }
 
   const [edits, setEdits] = useState<Edits>(emptyEdits);
   // The version the unsaved edits are based on. A refetch while editing never replaces it,
@@ -307,6 +317,14 @@ export function DraftView() {
       <div className="-mt-3 mb-4 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         <span>The draft is written from the project brief (topic, audience, tone, guidance, duration).</span>
         <EditBriefButton projectId={projectId} size="sm" />
+        <ImportTextButton
+          key={pendingImport ? "pending" : "none"}
+          projectId={projectId}
+          size="sm"
+          initial={pendingImport}
+          defaultOpen={!!pendingImport}
+        />
+        <RegenerateFromNotesButton projectId={projectId} size="sm" />
       </div>
       {draft.isLoading ? (
         <LoadingSkeleton rows={3} label="Loading draft" />
@@ -321,7 +339,7 @@ export function DraftView() {
           <EmptyState
             icon={FileX}
             title="No draft yet"
-            description="The outline and script have not been generated. Start a draft from the project workspace."
+            description="The outline and script have not been generated. Start a draft from the project workspace, or import your own text (Import text… above)."
             action={
               <Button asChild>
                 <Link href={projectHref}>Back to Project</Link>

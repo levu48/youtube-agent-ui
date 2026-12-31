@@ -80,6 +80,8 @@ class EngineOp(StrEnum):
     PROJECT_DELETE = "project-delete"
     # Edit the project brief, input.json (engine D-136)
     INPUT_EDIT = "input-edit"
+    # Import an author's text as the draft or as source notes (engine D-141)
+    DRAFT_IMPORT = "draft-import"
 
 
 class ArgumentError(ValueError):
@@ -191,7 +193,16 @@ def draft_args(
     model: str | None,
     from_stage: str,
     visual_strategy: str | None = None,
+    replace_edits: bool = False,
 ) -> list[str]:
+    """``ytagent draft``. ``replace_edits`` is the one confirmed exception to "no replace
+    flags" (owner decision, 2026-12-31): regenerating the outline and script from the
+    author's source notes (engine D-141) over a person's outline or script, only from the
+    outline stage and only after the person confirmed which files are replaced."""
+    if replace_edits is not False and replace_edits is not True:
+        raise ArgumentError("replace_edits must be a boolean")
+    if replace_edits and from_stage != "outline":
+        raise ArgumentError("replacing edits is allowed only when drafting from the outline")
     if provider not in PROVIDERS:
         raise ArgumentError("provider must be ollama or fixture")
     if from_stage not in FROM_STAGES:
@@ -202,7 +213,14 @@ def draft_args(
             raise ArgumentError("model is required for the ollama provider")
         argv.append(f"--model={check_model(model)}")
     argv.append(f"--from-stage={from_stage}")
-    return argv + _visual_strategy(visual_strategy)
+    argv += _visual_strategy(visual_strategy)
+    if replace_edits:
+        argv.append(REPLACE_EDITS)
+    return argv
+
+
+# The confirmed exception (see draft_args): allowed in a draft argv from the outline stage only.
+REPLACE_EDITS = "--replace-edits"
 
 
 def production_status_args(root: Path) -> list[str]:
@@ -751,6 +769,37 @@ def input_edit_args(root: Path, *, expect_revision: str, dry_run: bool = False) 
     return argv
 
 
+# Engine D-141: what an imported text becomes, and the engine's own size limits.
+IMPORT_MODES = ("script", "notes")
+MAX_IMPORT_BYTES = 256 * 1024  # UTF-8 Markdown on stdin
+MAX_NOTES_CHARS = 30_000
+
+
+def draft_import_args(
+    root: Path, *, mode: str, expect_revision: str, dry_run: bool = False
+) -> list[str]:
+    """Import an author's Markdown as the draft (``script``) or as source notes (``notes``),
+    engine D-141. The text goes on stdin, never on the command line; the engine refuses
+    unless the draft is at ``expect_revision``."""
+    if mode not in IMPORT_MODES:
+        raise ArgumentError("mode must be script or notes")
+    argv = [
+        EngineOp.DRAFT_IMPORT.value,
+        _root(root),
+        f"--as={mode}",
+        _revision(expect_revision),
+        "--json",
+    ]
+    if dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
+def draft_import_template_args() -> list[str]:
+    """``draft-import --template``: the blank template (read-only; no project)."""
+    return [EngineOp.DRAFT_IMPORT.value, "--template"]
+
+
 def project_delete_args(root: Path, *, confirm_name: str) -> list[str]:
     """Move the project folder to the Trash (engine D-135). The engine checks again that the
     name is the folder's own and refuses while any of its writers holds the project."""
@@ -1122,7 +1171,11 @@ FIXED_VALUES = {"--image-provider": "none", "--through": "package"}
 # Subcommands whose every flag must be in an explicit allowlist.
 PROJECT_DELETE_FLAGS = frozenset({"--project-root", "--confirm-name", "--json"})
 INPUT_EDIT_FLAGS = frozenset({"--project-root", "--expect-revision", "--json", "--dry-run"})
+DRAFT_IMPORT_FLAGS = frozenset(
+    {"--project-root", "--as", "--expect-revision", "--json", "--dry-run", "--template"}
+)
 FLAG_ALLOWLISTS = {
+    EngineOp.DRAFT_IMPORT.value: DRAFT_IMPORT_FLAGS,
     EngineOp.INPUT_EDIT.value: INPUT_EDIT_FLAGS,
     EngineOp.PROJECT_DELETE.value: PROJECT_DELETE_FLAGS,
     EngineOp.RESUME.value: RESUME_FLAGS,
@@ -1145,8 +1198,16 @@ def assert_allowlisted(argv: list[str]) -> None:
         if not a.startswith("--"):
             raise ArgumentError("positional engine arguments are not allowed")
         flag, _, value = a.partition("=")
+        if (
+            a == REPLACE_EDITS
+            and argv[0] == EngineOp.DRAFT.value
+            and ("--from-stage=outline" in rest)
+        ):
+            continue  # the confirmed regeneration from source notes (see draft_args)
         if flag in FORBIDDEN_FLAGS:
             raise ArgumentError(f"{flag} is not allowed in this UI")
+        if flag == "--as" and value not in IMPORT_MODES:
+            raise ArgumentError("--as must be script or notes")
         if flag == "--visual-strategy" and value not in VISUAL_STRATEGIES:
             raise ArgumentError("--visual-strategy must be mixed or archival")
         if flag in FIXED_VALUES and value != FIXED_VALUES[flag]:

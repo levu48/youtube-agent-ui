@@ -29,7 +29,12 @@ async function axe(page: Page) {
  * finish and are ignored. */
 async function animationsDone(el: Locator) {
   await el.evaluate(async (node) => {
+    // A transition starts a frame or two after the change that causes it (a refetch that just
+    // re-enabled a button): wait for those frames so it is already running when collected.
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
     for (let round = 0; round < 20; round++) {
+      await frame();
+      await frame();
       const running = node
         .getAnimations({ subtree: true })
         .filter((a) => a.playState !== "finished" && a.playState !== "idle" && a.effect?.getComputedTiming().iterations !== Infinity);
@@ -506,6 +511,8 @@ test("browser Back and Forward with unsaved edits: the edits are kept for the ta
   await page.goBack();
   await page.getByRole("link", { name: "Edit Draft" }).first().click();
   await expect(page.getByLabel(/^Title/)).toHaveValue("Tiêu đề chưa lưu");
+  // Opening the page again refetches the draft; scan once that is over.
+  await expect(page.getByRole("button", { name: "Validate Draft" })).toBeEnabled();
   await axe(page);
 
   // Nothing reached the engine: discarding returns to the saved draft, which a reload confirms.
@@ -1168,6 +1175,66 @@ test("text slides (engine D-140): write with the fixture, edit, save for the who
   await expect(slide.getByText("In the saved shots: whole scene (the only image)")).toBeVisible();
   await expect(slide.getByLabel("Heading")).toHaveValue("Bến cảng năm 1911");
   await axe(page);
+});
+
+test("import your own text (engine D-141): a new project from a script, live logs, the draft; a link refused at its line", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await page.goto("/projects/new");
+  await page.getByLabel("My own text").check();
+  await page.getByLabel("Title").fill("Bến cảng Sài Gòn");
+  await page.getByLabel(/Thesis or question/).fill("Bến cảng đã thay đổi thành phố như thế nào?");
+  await expect(page.getByLabel(/Documentary topic/)).toHaveValue("Bến cảng đã thay đổi thành phố như thế nào?");
+  const headings = page.getByLabel("Heading");
+  const narrations = page.getByLabel("Narration");
+  await headings.nth(0).fill("Mở đầu");
+  await narrations.nth(0).fill("Năm 1911, bến cảng Sài Gòn đã rất nhộn nhịp.\n\nTàu thuyền từ khắp nơi cập bến mỗi ngày.");
+  await headings.nth(1).fill("Kết luận");
+  await narrations.nth(1).fill("Bến cảng đã định hình thành phố trong nhiều thập kỷ.");
+  await page.getByLabel(/Offline fixture/).check();
+  await page.getByLabel(/Project slug/).fill("import-demo");
+  await axe(page);
+  await page.getByRole("button", { name: "Create Project and Import" }).click();
+
+  await page.waitForURL(/\/projects\/import-demo\?job=/);
+  const log = page.getByRole("log");
+  await expect(log).toContainText("draft published", { timeout: 60_000 });
+  await expect(log).toContainText("succeeded (exit 0)");
+
+  await page.goto("/projects/import-demo/draft");
+  await openTab(page, "Script");
+  await expect(page.getByText(/Năm 1911, bến cảng Sài Gòn đã rất nhộn nhịp\./).first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Import text…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import your own text" });
+  await dialog.getByRole("tab", { name: "Upload .md" }).click();
+  await dialog.getByLabel("Markdown file").setInputFiles({
+    name: "co-lien-ket.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# Tiêu đề\n\n## Mở đầu\nXem [nguồn](https://example.com) ở đây.\n\n## Kết luận\nHết.\n"),
+  });
+  await dialog.getByRole("button", { name: "Preview" }).click();
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("Line 4:", { timeout: 30_000 });
+  await axe(page);
+
+  // Notes over the imported script: confirmed, the model writes the draft from them
+  // (draft --from-stage outline --replace-edits; owner decision 2026-12-31).
+  await dialog.getByLabel(/Notes for the model/).check();
+  await dialog.getByRole("tab", { name: "Write" }).click();
+  await dialog.getByLabel("Your notes").fill("Ghi chú: bến cảng Sài Gòn năm 1911, nguồn: lưu trữ thành phố.");
+  await dialog.getByLabel(/Offline fixture/).check();
+  await dialog.getByRole("button", { name: "Import notes" }).click();
+  const confirm = page.getByRole("dialog", { name: "Replace your script with a draft from your notes?" });
+  await expect(confirm).toContainText("Files replaced:");
+  await expect(confirm).toContainText("script.json");
+  await axe(page);
+  await confirm.getByRole("button", { name: "Replace and draft" }).click();
+  await page.waitForURL(/\/projects\/import-demo\?job=/);
+  await expect(page.getByRole("log")).toContainText("succeeded (exit 0)", { timeout: 60_000 });
+  await page.goto("/projects/import-demo/draft");
+  await expect(page.getByRole("button", { name: /Write the draft from notes/ })).toBeVisible();
 });
 
 test("unknown project and missing draft states", async ({ page }) => {

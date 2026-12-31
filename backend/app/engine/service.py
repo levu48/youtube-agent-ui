@@ -54,6 +54,7 @@ CAPABILITIES = [
     "production-review",
     "project-delete",
     "input-edit",
+    "draft-import",
 ]
 # The engine's visuals editing (D-123/D-124): the UI offers selection, clearances, plan
 # narrowing and apply only when the engine has both commands.
@@ -67,6 +68,8 @@ DELETE_COMMAND = "project-delete"
 # Editing the project brief (engine D-136); offered only when present.
 BRIEF_COMMAND = "input-edit"
 MAX_BRIEF_BYTES = 64 * 1024  # the engine's own limit for an input-edit patch
+# Importing an author's text (engine D-141); offered only when present.
+IMPORT_COMMAND = "draft-import"
 # The engine's narration contract (D-125, M5 N1): the studio needs all three commands.
 NARRATION_COMMANDS = ("narration-state", "narration-settings", "voices")
 # Single-scene preview and voice clearance by command (D-126, M5 N2), offered only when present.
@@ -93,6 +96,7 @@ class EngineService:
         self._sem = asyncio.Semaphore(4)
         self._subcommands: tuple[float, frozenset[str] | None] | None = None
         self._visual_kinds: tuple[float, bool | None] | None = None
+        self._import_template: str | None = None  # engine D-141, fixed text
 
     async def info(self) -> EngineInfo:
         repo = home_relative(self.cli.cwd)
@@ -188,6 +192,40 @@ class EngineService:
             raise commands.ArgumentError(f"the brief is larger than {MAX_BRIEF_BYTES} bytes")
         async with self._sem:
             return await self.cli.run(args, timeout=self.read_timeout, stdin=data)
+
+    async def import_support(self) -> bool:
+        """Whether this engine has ``draft-import`` (D-141). An unreadable list assumes the
+        pinned engine, as ``subcommands`` documents."""
+        have = await self.subcommands()
+        return have is None or IMPORT_COMMAND in have
+
+    async def draft_import(
+        self, root: Path, markdown: str, *, mode: str, expect_revision: str, dry_run: bool = False
+    ) -> EngineResult:
+        """``draft-import --json`` with the Markdown on stdin (engine D-141): the engine parses
+        it, checks the revision and publishes under the draft lock (a dry run writes nothing)."""
+        args = commands.draft_import_args(
+            root, mode=mode, expect_revision=expect_revision, dry_run=dry_run
+        )
+        data = markdown.encode("utf-8")
+        if len(data) > commands.MAX_IMPORT_BYTES:
+            raise commands.ArgumentError(
+                f"the text is larger than {commands.MAX_IMPORT_BYTES // 1024} KiB"
+            )
+        async with self._sem:
+            return await self.cli.run(args, timeout=self.read_timeout, stdin=data)
+
+    async def draft_import_template(self) -> str | None:
+        """The engine's blank import template (``draft-import --template``), read once and
+        kept: it is fixed text. None when the engine did not return it."""
+        if self._import_template is None:
+            async with self._sem:
+                res = await self.cli.run(
+                    commands.draft_import_template_args(), timeout=self.read_timeout
+                )
+            if res.exit_code == 0 and not res.timed_out and res.stdout.strip():
+                self._import_template = res.stdout
+        return self._import_template
 
     async def delete_support(self) -> bool:
         """Whether this engine has ``project-delete`` (D-135). An unreadable list assumes the
