@@ -381,7 +381,7 @@ The edit result gains `slides: [{op_index, candidate_id, scene_id, sha256}]`. En
 
 **View additions.** `editing.slides` (boolean) and `editing.slide_limits {heading: 80, bullet: 90, bullets: 6, seconds: [2, 30], default_seconds: 5}`; candidates of `source_type: "slide"` carry `slide {markdown, heading, bullets, origin, renderer, author, provider, model, based_on, font}`; `selection.slide_reviews [{candidate_id, candidate_sha256, reviewer, reviewed_at}]`. Slide candidate IDs match `<scene>-slide-<10 hex>`, so the image endpoint serves them like any candidate.
 
-## Importing your own text (engine D-141, proposed; not in the pinned engine yet)
+## Importing your own text (engine D-141, merged as `de55ce7`; implemented)
 
 An author's Markdown becomes the draft word for word (`script`) or the source notes the model drafts from (`notes`), through `ytagent draft-import` with the text on stdin. The UI never writes a draft file. With an engine whose `ytagent --help` lacks `draft-import`, the view reports `supported: false` with an "update the engine" reason and every write is refused with `502 engine_unsupported`; the New project form does not offer "My own text" (`/system/engine` capabilities lack `draft-import`).
 
