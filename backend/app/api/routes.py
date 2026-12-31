@@ -970,8 +970,33 @@ async def project_draft_available(project_id: str, s: State) -> dict:
 async def create_draft_job(project_id: str, body: DraftJobCreate, s: State) -> JobCreated:
     row = s.projects.require(project_id)
     root = s.projects.confined_root(row)
-    model = None
-    if body.provider == "fixture":
+    job = await submit_draft_job(
+        s,
+        project_id,
+        root,
+        provider=body.provider,
+        model=body.model,
+        from_stage=body.from_stage,
+        visual_strategy=body.visual_strategy,
+    )
+    return JobCreated(job_id=job.id, project_id=project_id, status=job.status)
+
+
+async def submit_draft_job(
+    s: AppState,
+    project_id: str,
+    root,
+    *,
+    provider: str,
+    model: str | None,
+    from_stage: str,
+    visual_strategy: str | None = None,
+) -> JobOut:
+    """Queue ``ytagent draft`` for a project: the provider checks (fixture allowed, Ollama up
+    and the model installed), then the allowlisted argv. Shared by the Generate Draft action
+    and the follow-up of an import (engine D-141)."""
+    if provider == "fixture":
+        model = None
         if not s.settings.allow_fixture_provider:
             raise ApiError(
                 422,
@@ -979,7 +1004,7 @@ async def create_draft_job(project_id: str, body: DraftJobCreate, s: State) -> J
                 "The fixture provider is for offline tests and is disabled here.",
             )
     else:
-        model = body.model or s.settings.default_model
+        model = model or s.settings.default_model
         info = await ollama_info(s.settings.ollama_base_url, s.settings.default_model)
         if not info.available:
             raise ApiError(503, "ollama_unavailable", info.reason or "Ollama is unavailable.")
@@ -990,28 +1015,28 @@ async def create_draft_job(project_id: str, body: DraftJobCreate, s: State) -> J
                 f"The model {model!r} is not installed. Run `ollama pull {model}`.",
                 {"model": model},
             )
-    if body.visual_strategy is not None:
+    if visual_strategy is not None:
         await _require_visual_kinds(s)
     args = commands.draft_args(
         root,
-        provider=body.provider,
+        provider=provider,
         model=model,
-        from_stage=body.from_stage,
-        visual_strategy=body.visual_strategy,
+        from_stage=from_stage,
+        visual_strategy=visual_strategy,
     )
     job = s.jobs.submit(
         project_id,
         "draft",
         args,
         {
-            "provider": body.provider,
+            "provider": provider,
             "model": model,
-            "from_stage": body.from_stage,
-            "visual_strategy": body.visual_strategy,
+            "from_stage": from_stage,
+            "visual_strategy": visual_strategy,
         },
     )
     s.projects.touch(project_id)
-    return JobCreated(job_id=job.id, project_id=project_id, status=job.status)
+    return job
 
 
 # ---------------------------------------------------------------------- research (M3)

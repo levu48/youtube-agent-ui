@@ -80,6 +80,8 @@ class EngineOp(StrEnum):
     PROJECT_DELETE = "project-delete"
     # Edit the project brief, input.json (engine D-136)
     INPUT_EDIT = "input-edit"
+    # Import an author's text as the draft or as source notes (engine D-141)
+    DRAFT_IMPORT = "draft-import"
 
 
 class ArgumentError(ValueError):
@@ -751,6 +753,37 @@ def input_edit_args(root: Path, *, expect_revision: str, dry_run: bool = False) 
     return argv
 
 
+# Engine D-141: what an imported text becomes, and the engine's own size limits.
+IMPORT_MODES = ("script", "notes")
+MAX_IMPORT_BYTES = 256 * 1024  # UTF-8 Markdown on stdin
+MAX_NOTES_CHARS = 30_000
+
+
+def draft_import_args(
+    root: Path, *, mode: str, expect_revision: str, dry_run: bool = False
+) -> list[str]:
+    """Import an author's Markdown as the draft (``script``) or as source notes (``notes``),
+    engine D-141. The text goes on stdin, never on the command line; the engine refuses
+    unless the draft is at ``expect_revision``."""
+    if mode not in IMPORT_MODES:
+        raise ArgumentError("mode must be script or notes")
+    argv = [
+        EngineOp.DRAFT_IMPORT.value,
+        _root(root),
+        f"--as={mode}",
+        _revision(expect_revision),
+        "--json",
+    ]
+    if dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
+def draft_import_template_args() -> list[str]:
+    """``draft-import --template``: the blank template (read-only; no project)."""
+    return [EngineOp.DRAFT_IMPORT.value, "--template"]
+
+
 def project_delete_args(root: Path, *, confirm_name: str) -> list[str]:
     """Move the project folder to the Trash (engine D-135). The engine checks again that the
     name is the folder's own and refuses while any of its writers holds the project."""
@@ -1122,7 +1155,11 @@ FIXED_VALUES = {"--image-provider": "none", "--through": "package"}
 # Subcommands whose every flag must be in an explicit allowlist.
 PROJECT_DELETE_FLAGS = frozenset({"--project-root", "--confirm-name", "--json"})
 INPUT_EDIT_FLAGS = frozenset({"--project-root", "--expect-revision", "--json", "--dry-run"})
+DRAFT_IMPORT_FLAGS = frozenset(
+    {"--project-root", "--as", "--expect-revision", "--json", "--dry-run", "--template"}
+)
 FLAG_ALLOWLISTS = {
+    EngineOp.DRAFT_IMPORT.value: DRAFT_IMPORT_FLAGS,
     EngineOp.INPUT_EDIT.value: INPUT_EDIT_FLAGS,
     EngineOp.PROJECT_DELETE.value: PROJECT_DELETE_FLAGS,
     EngineOp.RESUME.value: RESUME_FLAGS,
@@ -1147,6 +1184,8 @@ def assert_allowlisted(argv: list[str]) -> None:
         flag, _, value = a.partition("=")
         if flag in FORBIDDEN_FLAGS:
             raise ArgumentError(f"{flag} is not allowed in this UI")
+        if flag == "--as" and value not in IMPORT_MODES:
+            raise ArgumentError("--as must be script or notes")
         if flag == "--visual-strategy" and value not in VISUAL_STRATEGIES:
             raise ArgumentError("--visual-strategy must be mixed or archival")
         if flag in FIXED_VALUES and value != FIXED_VALUES[flag]:
