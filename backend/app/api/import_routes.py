@@ -325,7 +325,6 @@ async def import_view(s: AppState, row: ProjectRow, root) -> dict:
         "edited": [],
         "script_blocked": None,
         "source_notes": None,
-        "language": None,
         "limits": LIMITS,
     }
     if not await s.engine.import_support():
