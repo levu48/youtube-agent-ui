@@ -14,7 +14,7 @@ import { ConflictDialog } from "@/components/draft/conflict-dialog";
 import { DraftContent } from "@/components/draft/draft-content";
 import { DraftValidationPanel } from "@/components/draft/draft-validation-panel";
 import { FixturePanel } from "@/components/draft/fixture-panel";
-import { ImportTextButton } from "@/components/draft/import-text";
+import { ImportTextButton, RegenerateFromNotesButton } from "@/components/draft/import-text";
 import { SafeMarkdown } from "@/components/draft/safe-markdown";
 import { SceneKindsPanel } from "@/components/draft/scene-kinds-panel";
 import { OutlineDocumentEditor, OutlineSectionEditor, ScriptSectionEditor } from "@/components/draft/section-editor";
@@ -324,6 +324,7 @@ export function DraftView() {
           initial={pendingImport}
           defaultOpen={!!pendingImport}
         />
+        <RegenerateFromNotesButton projectId={projectId} size="sm" />
       </div>
       {draft.isLoading ? (
         <LoadingSkeleton rows={3} label="Loading draft" />

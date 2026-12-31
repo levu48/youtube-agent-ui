@@ -245,11 +245,45 @@ def test_notes_import_then_the_full_draft(project, settings):
     assert view["source_notes"] == {"state": "ok", "characters": len(notes)}
 
 
-def test_notes_never_force_over_a_persons_script(project, settings):
+def test_notes_over_a_persons_script_need_confirmation(project, settings):
     r = project.post(
         f"{API}/draft/import", json={"expected_revision": _rev(project), "markdown": SCRIPT}
     )
     assert r.status_code == 200, r.text
+    body = {
+        "expected_revision": _rev(project),
+        "mode": "notes",
+        "markdown": "Ghi chú.",
+        "follow_up": {"provider": "fixture"},
+    }
+    r = project.post(f"{API}/draft/import", json=body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["follow_up"] is None
+    assert out["follow_up_error"]["code"] == "edits_protected"
+    files = out["follow_up_error"]["files"]
+    assert {"outline.json", "script.json"} <= set(files)
+    assert not (_root(settings) / "draft-argv.json").exists()  # no draft job ran
+    assert set(out["import"]["protected"]) == set(files)
+
+    # Confirmed: the same import queues draft from the outline with --replace-edits.
+    r = project.post(
+        f"{API}/draft/import",
+        json={**body, "expected_revision": _rev(project), "confirm_replace_edits": True},
+    )
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["follow_up_error"] is None
+    assert out["follow_up"]["from_stage"] == "outline"
+    assert set(out["follow_up"]["replaced_edits"]) == set(files)
+    assert _wait(project, out["follow_up"]["job_id"])["status"] == "succeeded"
+    argv = json.loads((_root(settings) / "draft-argv.json").read_text())
+    assert argv[-1] == "--replace-edits" and "--from-stage=outline" in argv
+    script = json.loads((_root(settings) / "script.json").read_text())
+    assert script["generated_by"].startswith("fixture:")
+
+
+def test_confirmation_is_not_used_without_protected_edits(project, settings):
     r = project.post(
         f"{API}/draft/import",
         json={
@@ -257,15 +291,96 @@ def test_notes_never_force_over_a_persons_script(project, settings):
             "mode": "notes",
             "markdown": "Ghi chú.",
             "follow_up": {"provider": "fixture"},
+            "confirm_replace_edits": True,
         },
     )
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["follow_up"] is None
-    assert out["follow_up_error"]["code"] == "edits_protected"
-    assert "--replace-edits" in out["follow_up_error"]["message"]
-    assert any("--replace-edits" in w for w in out["result"]["warnings"])
-    assert not (_root(settings) / "draft-argv.json").exists()  # no draft job ran
+    assert out["follow_up"]["replaced_edits"] == []
+    _wait(project, out["follow_up"]["job_id"])
+    argv = json.loads((_root(settings) / "draft-argv.json").read_text())
+    assert "--replace-edits" not in argv
+
+
+def test_regenerate_from_notes(project, settings):
+    rev = _rev(project)
+    body = {"provider": "fixture", "expected_revision": rev}
+    r = project.post(f"{API}/draft/regenerate-from-notes", json=body)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "no_source_notes"
+    r = project.post(f"{API}/draft/import", json={"expected_revision": rev, "markdown": SCRIPT})
+    assert r.status_code == 200
+    r = project.post(
+        f"{API}/draft/import",
+        json={"expected_revision": _rev(project), "mode": "notes", "markdown": "Ghi chú."},
+    )
+    assert r.status_code == 200 and r.json()["follow_up"] is None
+    rev = _rev(project)
+    r = project.post(
+        f"{API}/draft/regenerate-from-notes", json={**body, "expected_revision": "d" * 64}
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "revision_conflict"
+    r = project.post(f"{API}/draft/regenerate-from-notes", json={**body, "expected_revision": rev})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "edits_protected"
+    assert "script.json" in r.json()["error"]["details"]["files"]
+    assert not (_root(settings) / "draft-argv.json").exists()
+    r = project.post(
+        f"{API}/draft/regenerate-from-notes",
+        json={**body, "expected_revision": rev, "confirm_replace_edits": True},
+    )
+    assert r.status_code == 200, r.text
+    assert "script.json" in r.json()["replaced_edits"]
+    assert _wait(project, r.json()["job_id"])["status"] == "succeeded"
+    assert json.loads((_root(settings) / "draft-argv.json").read_text())[-1] == "--replace-edits"
+
+
+def test_replace_edits_only_in_a_draft_from_the_outline(tmp_path: Path):
+    root = tmp_path
+    argv = commands.draft_args(
+        root, provider="fixture", model=None, from_stage="outline", replace_edits=True
+    )
+    assert argv == [
+        "draft",
+        f"--project-root={root}",
+        "--provider=fixture",
+        "--from-stage=outline",
+        "--replace-edits",
+    ]
+    commands.assert_allowlisted(argv)
+    assert "--replace-edits" not in commands.draft_args(
+        root, provider="fixture", model=None, from_stage="outline"
+    )
+    for stage in ("script", "storyboard"):
+        with pytest.raises(commands.ArgumentError, match="outline"):
+            commands.draft_args(
+                root, provider="fixture", model=None, from_stage=stage, replace_edits=True
+            )
+        with pytest.raises(commands.ArgumentError, match="not allowed"):
+            commands.assert_allowlisted(
+                ["draft", f"--project-root={root}", f"--from-stage={stage}", "--replace-edits"]
+            )
+    with pytest.raises(commands.ArgumentError, match="not allowed"):
+        commands.assert_allowlisted(["draft", f"--project-root={root}", "--replace-edits"])
+    with pytest.raises(commands.ArgumentError, match="not allowed"):
+        commands.assert_allowlisted(
+            ["draft", f"--project-root={root}", "--from-stage=outline", "--replace-edits=1"]
+        )
+    rev = "e" * 64
+    for other in (
+        commands.draft_import_args(root, mode="notes", expect_revision=rev),
+        commands.input_edit_args(root, expect_revision=rev),
+        commands.draft_edit_args(root, expect_revision=rev),
+    ):
+        with pytest.raises(commands.ArgumentError, match="not allowed"):
+            commands.assert_allowlisted([*other, "--from-stage=outline", "--replace-edits"])
+    with pytest.raises(commands.ArgumentError, match="boolean"):
+        commands.draft_args(
+            root, provider="fixture", model=None, from_stage="outline", replace_edits="yes"
+        )  # type: ignore[arg-type]
+
+
+def test_draft_jobs_never_replace_edits(project):
+    r = project.post(f"{API}/draft-jobs", json={"provider": "fixture", "replace_edits": True})
+    assert r.status_code == 422  # not a field of the Generate Draft request
 
 
 def test_a_follow_up_that_cannot_start_leaves_the_import(project, settings):

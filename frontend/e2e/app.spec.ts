@@ -1211,6 +1211,23 @@ test("import your own text (engine D-141): a new project from a script, live log
   const alert = dialog.getByRole("alert");
   await expect(alert).toContainText("Line 4:", { timeout: 30_000 });
   await axe(page);
+
+  // Notes over the imported script: confirmed, the model writes the draft from them
+  // (draft --from-stage outline --replace-edits; owner decision 2026-12-31).
+  await dialog.getByLabel(/Notes for the model/).check();
+  await dialog.getByRole("tab", { name: "Write" }).click();
+  await dialog.getByLabel("Your notes").fill("Ghi chú: bến cảng Sài Gòn năm 1911, nguồn: lưu trữ thành phố.");
+  await dialog.getByLabel(/Offline fixture/).check();
+  await dialog.getByRole("button", { name: "Import notes" }).click();
+  const confirm = page.getByRole("dialog", { name: "Replace your script with a draft from your notes?" });
+  await expect(confirm).toContainText("Files replaced:");
+  await expect(confirm).toContainText("script.json");
+  await axe(page);
+  await confirm.getByRole("button", { name: "Replace and draft" }).click();
+  await page.waitForURL(/\/projects\/import-demo\?job=/);
+  await expect(page.getByRole("log")).toContainText("succeeded (exit 0)", { timeout: 60_000 });
+  await page.goto("/projects/import-demo/draft");
+  await expect(page.getByRole("button", { name: /Write the draft from notes/ })).toBeVisible();
 });
 
 test("unknown project and missing draft states", async ({ page }) => {

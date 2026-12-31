@@ -46,3 +46,15 @@ class ImportRequest(ImportPreview):
 
     confirm_replace: bool = False
     follow_up: FollowUp | None = None
+    # Notes over a person's outline or script: the confirmed regeneration (owner decision,
+    # 2026-12-31). Only used when the engine reports edited files; never defaulted.
+    confirm_replace_edits: bool = False
+
+
+class RegenerateFromNotes(FollowUp):
+    """Write the outline and script again from the project's source notes (``draft
+    --from-stage outline``), at the revision the person saw. ``confirm_replace_edits`` is
+    required when a person wrote or edited the outline or script."""
+
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirm_replace_edits: bool = False

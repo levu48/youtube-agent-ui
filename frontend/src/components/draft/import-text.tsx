@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Download, Eye, FileUp, Plus, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Eye, FilePen, FileUp, Plus, Trash2, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { toast } from "sonner";
@@ -493,17 +493,20 @@ export function FollowUpChooser({
   followUp,
   mode,
   disabled,
+  fixed,
 }: {
   followUp: ReturnType<typeof useFollowUp>;
   mode: ImportMode;
   disabled?: boolean;
+  /** Only the provider and model (the job always runs). */
+  fixed?: boolean;
 }) {
   const uid = useId();
   const f = followUp;
   return (
     <fieldset className="space-y-2 rounded-lg border p-3" disabled={disabled}>
-      <legend className="px-1 text-sm font-medium">After the import</legend>
-      <label className="flex items-start gap-2 text-sm">
+      <legend className="px-1 text-sm font-medium">{fixed ? "Model" : "After the import"}</legend>
+      <label className={cn("flex items-start gap-2 text-sm", fixed && "hidden")}>
         <input type="checkbox" className="mt-1" checked={f.enabled} onChange={(e) => f.setEnabled(e.target.checked)} />
         <span>
           {mode === "script"
@@ -597,6 +600,7 @@ function ImportForm({
   const [state, setState] = useState<ImportComposerState>(() => initialState(initial));
   const [previewed, setPreviewed] = useState<{ key: string; result: DraftImportResult } | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [confirmingNotes, setConfirmingNotes] = useState(false);
   const followUp = useFollowUp();
   const v: ImportView | undefined = view.data;
   const markdown = composerMarkdown(state);
@@ -610,6 +614,8 @@ function ImportForm({
       api.importPreview(projectId, { expected_revision: v!.revision!, mode: state.mode, markdown: markdown! }),
     onSuccess: (r) => setPreviewed({ key, result: r.result }),
   });
+  // Notes with the draft step over a person's outline/script: the person confirms the files.
+  const replacesEdits = state.mode === "notes" && followUp.enabled && (v?.protected.length ?? 0) > 0;
   const run = useMutation({
     mutationFn: () =>
       api.importText(projectId, {
@@ -617,10 +623,12 @@ function ImportForm({
         mode: state.mode,
         markdown: markdown!,
         confirm_replace: state.mode === "script" && !!v?.draft_exists,
+        ...(replacesEdits ? { confirm_replace_edits: true } : {}),
         follow_up: followUp.body,
       }),
     onSuccess: (r) => {
       setConfirming(false);
+      setConfirmingNotes(false);
       void qc.invalidateQueries({ queryKey: qk.project(projectId) });
       void qc.invalidateQueries({ queryKey: qk.projects });
       void qc.invalidateQueries({ queryKey: ["jobs"] });
@@ -628,11 +636,19 @@ function ImportForm({
       onDone();
       if (r.follow_up) router.push(`/projects/${encodeURIComponent(projectId)}?job=${r.follow_up.job_id}`);
     },
-    onError: () => setConfirming(false),
+    onError: () => {
+      setConfirming(false);
+      setConfirmingNotes(false);
+    },
   });
 
   const canAct = !!v?.can_import && !!v.revision && !problem && !blocked && !run.isPending;
-  const startImport = () => (state.mode === "script" && v?.draft_exists ? setConfirming(true) : run.mutate());
+  const startImport = () =>
+    state.mode === "script" && v?.draft_exists
+      ? setConfirming(true)
+      : replacesEdits
+        ? setConfirmingNotes(true)
+        : run.mutate();
 
   return (
     <div className="space-y-4">
@@ -655,10 +671,10 @@ function ImportForm({
         disabled={run.isPending}
         scriptBlocked={v?.script_blocked ? `${v.script_blocked.reason}${v.script_blocked.paths.length ? ` (${v.script_blocked.paths.join(", ")})` : ""}` : null}
       />
-      {state.mode === "notes" && v?.edited.length ? (
+      {replacesEdits ? (
         <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-          The outline or script here was written or edited by a person. The studio never regenerates it over your
-          edits, so the draft from these notes must be generated in the engine with replace-edits.
+          A person wrote or edited this project&apos;s draft ({v!.protected.join(", ")}). Writing the draft from your
+          notes replaces it: you will be asked to confirm.
         </p>
       ) : null}
       <FollowUpChooser followUp={followUp} mode={state.mode} disabled={run.isPending} />
@@ -691,6 +707,120 @@ function ImportForm({
           <p className="text-sm">The draft has a person&apos;s edits in {v.edited.join(", ")}; they will be replaced.</p>
         ) : null}
       </ConfirmDialog>
+      <ReplaceEditsConfirm
+        open={confirmingNotes}
+        onOpenChange={setConfirmingNotes}
+        files={v?.protected ?? []}
+        pending={run.isPending}
+        onConfirm={() => run.mutate()}
+      />
+    </div>
+  );
+}
+
+/** The confirmed exception (owner decision, 2026-12-31): a model draft from the notes replaces
+ * the files a person wrote or edited. */
+export function ReplaceEditsConfirm({
+  open,
+  onOpenChange,
+  files,
+  pending,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  files: string[];
+  pending?: boolean;
+  onConfirm: () => void;
+}) {
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Replace your script with a draft from your notes?"
+      description="This replaces your script (and outline) with a new model draft written from your notes."
+      confirmLabel="Replace and draft"
+      cancelLabel="Cancel"
+      destructive
+      pending={pending}
+      onConfirm={onConfirm}
+    >
+      <p className="text-sm">Files replaced: {files.join(", ")}</p>
+    </ConfirmDialog>
+  );
+}
+
+/** "Write the draft from notes…" on the Draft page, when the project has usable source notes. */
+export function RegenerateFromNotesButton({ projectId, size }: { projectId: string; size?: "sm" | "lg" }) {
+  const view = useQuery({ queryKey: qk.importView(projectId), queryFn: () => api.importView(projectId) });
+  const [open, setOpen] = useState(false);
+  if (view.data?.source_notes?.state !== "ok") return null;
+  return (
+    <>
+      <Button variant="outline" size={size} onClick={() => setOpen(true)}>
+        <FilePen aria-hidden /> Write the draft from notes…
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Write the draft from your notes</DialogTitle>
+            <DialogDescription>
+              The model writes a new outline and script from the project&apos;s source notes (
+              {view.data.source_notes.characters?.toLocaleString() ?? "?"} characters), then the storyboard.
+            </DialogDescription>
+          </DialogHeader>
+          {open ? <RegenerateForm projectId={projectId} view={view.data} onDone={() => setOpen(false)} /> : null}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function RegenerateForm({ projectId, view, onDone }: { projectId: string; view: ImportView; onDone: () => void }) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const followUp = useFollowUp();
+  const [confirming, setConfirming] = useState(false);
+  const files = view.protected;
+  const run = useMutation({
+    mutationFn: () =>
+      api.regenerateFromNotes(projectId, {
+        expected_revision: view.revision!,
+        provider: followUp.provider,
+        model: followUp.provider === "ollama" ? followUp.model : null,
+        ...(files.length ? { confirm_replace_edits: true } : {}),
+      }),
+    onSuccess: (r) => {
+      setConfirming(false);
+      void qc.invalidateQueries({ queryKey: qk.project(projectId) });
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+      toast.success("Writing the draft from your notes…");
+      onDone();
+      router.push(`/projects/${encodeURIComponent(projectId)}?job=${r.job_id}`);
+    },
+    onError: () => setConfirming(false),
+  });
+  const ready = !!view.can_import && !!view.revision && (followUp.provider === "fixture" || (!!followUp.info?.available && !!followUp.model));
+  return (
+    <div className="space-y-4">
+      {!view.can_import ? (
+        <p role="status" className="rounded-md border bg-muted px-3 py-2 text-sm">
+          {view.reason}
+        </p>
+      ) : null}
+      {files.length ? (
+        <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          A person wrote or edited this draft ({files.join(", ")}). It will be replaced: you will be asked to confirm.
+        </p>
+      ) : null}
+      <FollowUpChooser followUp={followUp} mode="notes" disabled={run.isPending} fixed />
+      {run.error ? <ImportErrorBox error={run.error} /> : null}
+      <div className="flex justify-end">
+        <Button type="button" disabled={!ready || run.isPending} onClick={() => (files.length ? setConfirming(true) : run.mutate())}>
+          {run.isPending ? "Starting…" : "Write the draft"}
+        </Button>
+      </div>
+      <ReplaceEditsConfirm open={confirming} onOpenChange={setConfirming} files={files} pending={run.isPending} onConfirm={() => run.mutate()} />
     </div>
   );
 }
@@ -706,6 +836,7 @@ export function announce(r: ImportRunResult) {
   ];
   if (r.follow_up) {
     parts.push(r.follow_up.from_stage === "storyboard" ? "Writing the scenes' visual descriptions…" : "Writing the draft from your notes…");
+    if (r.follow_up.replaced_edits.length) parts.push(`It replaces ${r.follow_up.replaced_edits.join(", ")}.`);
   }
   if (r.follow_up_error) {
     toast.warning(`${parts.join(" ")} The next step did not start: ${r.follow_up_error.message}`, { duration: 15_000 });

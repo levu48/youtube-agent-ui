@@ -4,8 +4,11 @@ The UI never writes a draft file: the text goes to ``ytagent draft-import`` on s
 engine parses it, checks the revision the person loaded and publishes under its own lock. A
 script import leaves placeholder visual descriptions, so the studio then queues the existing
 ``draft --from-stage storyboard`` job; a notes import is followed by ``draft`` from the outline.
-Regenerating an outline or script a person wrote or edited needs ``--replace-edits``, which
-this UI never sends: that case is reported, never forced.
+Regenerating an outline or script a person wrote or edited needs ``--replace-edits``: the
+studio sends it only for ``draft --from-stage outline`` after notes, and only when the person
+confirmed the files the engine reports as edited (``confirm_replace_edits``; the one confirmed
+exception to "no replace flags", approved by the owner on 2026-12-31). Without that
+confirmation the case is reported with the files, never forced.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from app.engine import commands
 from app.engine.errors import redact
 from app.engine.public_errors import MAX_ENGINE_MESSAGE, to_public
 from app.errors import ApiError
-from app.import_schemas import ImportPreview, ImportRequest
+from app.import_schemas import ImportPreview, ImportRequest, RegenerateFromNotes
 from app.jobs import ARCHIVED_MESSAGE
 from app.projects import ProjectRow
 from app.state import AppState, get_state
@@ -42,9 +45,8 @@ LIMITS = {
 DRAFT_TEXT = ("outline.json", "script.json")
 EDITED_NOTE = (
     "The outline or script was written or edited by a person (an imported script counts). "
-    "Generating the draft from your notes would replace it, which the engine does only when "
-    "told to replace edits; this studio never does. Run `ytagent draft --from-stage outline "
-    "--replace-edits` in the engine yourself if you want that."
+    "Writing the draft from your notes replaces it. Confirm the files to replace, then the "
+    "model writes a new outline and script from the notes."
 )
 
 
@@ -69,6 +71,12 @@ def _draft_exists(check: dict | None) -> bool:
 def _edited(check: dict | None) -> list[str]:
     arts = _artifacts(check)
     return [rel for rel in DRAFT_TEXT if arts.get(rel, {}).get("state") == "edited"]
+
+
+def _protected(check: dict | None) -> list[str]:
+    """Every draft file the engine reports as written or edited by a person: ``draft
+    --from-stage outline`` replaces them only with ``--replace-edits``."""
+    return sorted(p for p, a in _artifacts(check).items() if a.get("state") == "edited")[:20]
 
 
 def _source_notes(check: dict | None) -> dict | None:
@@ -323,6 +331,7 @@ async def import_view(s: AppState, row: ProjectRow, root) -> dict:
         "revision": None,
         "draft_exists": False,
         "edited": [],
+        "protected": [],
         "script_blocked": None,
         "source_notes": None,
         "limits": LIMITS,
@@ -342,6 +351,7 @@ async def import_view(s: AppState, row: ProjectRow, root) -> dict:
         revision=revision,
         draft_exists=_draft_exists(check),
         edited=_edited(check),
+        protected=_protected(check),
         source_notes=_source_notes(check),
     )
     if s.jobs.active_for(row.id):
@@ -443,17 +453,18 @@ async def run_import(project_id: str, body: ImportRequest, s: State) -> dict:
     nxt = result["next"]
     if body.follow_up is not None and nxt is not None:
         stage = nxt["from_stage"]
-        edited = _edited(await _check(s, root)) if stage == "outline" else []
-        if edited:
+        protected = _protected(await _check(s, root)) if stage == "outline" else []
+        if protected and not body.confirm_replace_edits:
             follow_error = {"code": "edits_protected", "message": EDITED_NOTE,
-                            "from_stage": stage}  # fmt: skip
+                            "from_stage": stage, "files": protected}  # fmt: skip
         else:
             try:
                 job = await submit_draft_job(
                     s, project_id, root, provider=body.follow_up.provider,
                     model=body.follow_up.model, from_stage=stage,
+                    replace_edits=bool(protected),
                 )  # fmt: skip
-                follow_up = {"job_id": job.id, "from_stage": stage}
+                follow_up = {"job_id": job.id, "from_stage": stage, "replaced_edits": protected}
             except ApiError as exc:
                 follow_error = {"code": exc.code, "message": exc.message, "from_stage": stage}
             except commands.ArgumentError as exc:
@@ -465,3 +476,44 @@ async def run_import(project_id: str, body: ImportRequest, s: State) -> dict:
         "follow_up_error": follow_error,
         "import": await import_view(s, row, root),
     }
+
+
+@router.post("/projects/{project_id}/draft/regenerate-from-notes")
+async def regenerate_from_notes(project_id: str, body: RegenerateFromNotes, s: State) -> dict:
+    """Queue ``draft --from-stage outline`` to write the outline and script from the project's
+    source notes. Over files a person wrote or edited it needs ``confirm_replace_edits`` (then
+    ``--replace-edits`` is sent); otherwise ``409 edits_protected`` lists them."""
+    row = s.projects.require(project_id)
+    root = s.projects.confined_root(row)
+    await _require_support(s)
+    check = await _check(s, root)
+    revision = engine_revision(check)
+    if revision is None:
+        raise ApiError(502, "check_unavailable", "The engine check could not be run.")
+    if revision != body.expected_revision:
+        raise ApiError(
+            409,
+            "revision_conflict",
+            "The draft changed since you opened it. Nothing was started. Reload, then try again.",
+            {"current_revision": revision},
+        )
+    notes = _source_notes(check)
+    if not notes or notes["state"] != "ok":
+        raise ApiError(
+            409,
+            "no_source_notes",
+            "This project has no usable source notes: import notes first."
+            if not notes
+            else "The source notes were changed or removed outside the engine: import them again.",
+        )
+    protected = _protected(check)
+    if protected and not body.confirm_replace_edits:
+        raise ApiError(409, "edits_protected", EDITED_NOTE, {"files": protected})
+    try:
+        job = await submit_draft_job(
+            s, project_id, root, provider=body.provider, model=body.model,
+            from_stage="outline", replace_edits=bool(protected),
+        )  # fmt: skip
+    except commands.ArgumentError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from None
+    return {"job_id": job.id, "from_stage": "outline", "replaced_edits": protected}

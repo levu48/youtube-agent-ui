@@ -2,7 +2,12 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ImportTextButton, composerMarkdown, emptyImportState } from "@/components/draft/import-text";
+import {
+  ImportTextButton,
+  RegenerateFromNotesButton,
+  composerMarkdown,
+  emptyImportState,
+} from "@/components/draft/import-text";
 import { ProjectCreateForm } from "@/components/project-create-form";
 import type { DraftImportResult, ImportView } from "@/lib/api";
 import { composeMarkdown, ideaFromMarkdown, moveSection, type ComposerValues } from "@/lib/draft-import";
@@ -21,7 +26,7 @@ const engine = (caps: string[]) => ({ available: true, version: "x", repo: "~/e"
 function view(over: Partial<ImportView> = {}): ImportView {
   return {
     supported: true, can_import: true, reason: null, reason_code: null, revision: REV, draft_exists: false,
-    edited: [], script_blocked: null, source_notes: null,
+    edited: [], protected: [], script_blocked: null, source_notes: null,
     limits: { max_bytes: 262144, max_notes_characters: 30000, min_sections: 2, max_sections: 40 },
     ...over,
   };
@@ -106,7 +111,7 @@ describe("Import text… on the Draft page", () => {
       "GET /projects/p1/draft/import": () => ({ json: view() }),
       "POST /projects/p1/draft/import/preview": () => ({ json: { result: result() } }),
       "POST /projects/p1/draft/import": () => ({
-        json: { result: result({ status: "published", dry_run: false }), follow_up: { job_id: "j9", from_stage: "storyboard" },
+        json: { result: result({ status: "published", dry_run: false }), follow_up: { job_id: "j9", from_stage: "storyboard", replaced_edits: [] },
           follow_up_error: null, import: view({ draft_exists: true }) },
       }),
     });
@@ -200,6 +205,61 @@ describe("Import text… on the Draft page", () => {
     expect(within(dialog).getByRole("button", { name: "Import notes" })).toBeEnabled();
   });
 
+  it("asks before notes replace a person's script, then sends the confirmation", async () => {
+    const calls = mockFetch({
+      "GET /system/config": () => ({ json: config }),
+      "GET /system/ollama": () => ({ json: ollama }),
+      "GET /projects/p1/draft/import": () => ({
+        json: view({ draft_exists: true, edited: ["outline.json", "script.json"], protected: ["outline.json", "script.json"] }),
+      }),
+      "POST /projects/p1/draft/import": () => ({
+        json: { result: result({ mode: "notes", status: "published", notes_characters: 7, next: { from_stage: "outline", reason: "r" } }),
+          follow_up: { job_id: "j3", from_stage: "outline", replaced_edits: ["outline.json", "script.json"] }, follow_up_error: null, import: view() },
+      }),
+    });
+    const user = userEvent.setup();
+    renderWithQuery(<ImportTextButton projectId="p1" />);
+    const dialog = await openDialog(user);
+    await user.click(within(dialog).getByLabelText(/Notes for the model/));
+    await user.type(within(dialog).getByLabelText("Your notes"), "Ghi chú");
+    await user.click(within(dialog).getByLabelText(/Offline fixture/));
+    expect(await within(dialog).findByText(/you will be asked to confirm/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Import notes" }));
+    const confirm = await screen.findByRole("dialog", { name: "Replace your script with a draft from your notes?" });
+    expect(confirm).toHaveTextContent("This replaces your script (and outline) with a new model draft written from your notes.");
+    expect(confirm).toHaveTextContent("Files replaced: outline.json, script.json");
+    expect(calls.some((c) => c.method === "POST" && c.path === "/projects/p1/draft/import")).toBe(false);
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(calls.some((c) => c.method === "POST" && c.path === "/projects/p1/draft/import")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Import notes" }));
+    await user.click(within(await screen.findByRole("dialog", { name: /Replace your script/ })).getByRole("button", { name: "Replace and draft" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1?job=j3"));
+    const post = calls.find((c) => c.method === "POST" && c.path === "/projects/p1/draft/import")!;
+    expect(post.body).toMatchObject({ mode: "notes", confirm_replace_edits: true, follow_up: { provider: "fixture" } });
+    expect(toast.success.mock.calls[0][0]).toMatch(/It replaces outline\.json, script\.json/);
+  });
+
+  it("notes without the draft step never send the confirmation", async () => {
+    const calls = mockFetch({
+      "GET /system/config": () => ({ json: config }),
+      "GET /system/ollama": () => ({ json: ollama }),
+      "GET /projects/p1/draft/import": () => ({ json: view({ draft_exists: true, protected: ["script.json"] }) }),
+      "POST /projects/p1/draft/import": () => ({
+        json: { result: result({ mode: "notes", status: "published" }), follow_up: null, follow_up_error: null, import: view() },
+      }),
+    });
+    const user = userEvent.setup();
+    renderWithQuery(<ImportTextButton projectId="p1" />);
+    const dialog = await openDialog(user);
+    await user.click(within(dialog).getByLabelText(/Notes for the model/));
+    await user.type(within(dialog).getByLabelText("Your notes"), "Ghi chú");
+    await user.click(within(dialog).getByLabelText(/Then have the model/));
+    await user.click(within(dialog).getByRole("button", { name: "Import notes" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/projects/p1/draft/import")).toBe(true));
+    const post = calls.find((c) => c.method === "POST" && c.path === "/projects/p1/draft/import")!;
+    expect(post.body).not.toHaveProperty("confirm_replace_edits");
+  });
+
   it("refuses a file over 256 KiB in the browser", async () => {
     mockFetch({
       "GET /system/config": () => ({ json: config }),
@@ -225,7 +285,7 @@ describe("New project from my text", () => {
       "POST /projects": () => ({ status: 201, json: { id: "thu-nghiem", status: "created", next_action: "generate_draft" } }),
       "GET /projects/thu-nghiem/draft/import": () => ({ json: view() }),
       "POST /projects/thu-nghiem/draft/import": () => ({
-        json: { result: result({ status: "published" }), follow_up: { job_id: "j1", from_stage: "storyboard" }, follow_up_error: null, import: view() },
+        json: { result: result({ status: "published" }), follow_up: { job_id: "j1", from_stage: "storyboard", replaced_edits: [] }, follow_up_error: null, import: view() },
       }),
     });
     const user = userEvent.setup();
@@ -286,5 +346,36 @@ describe("New project from my text", () => {
     renderWithQuery(<ProjectCreateForm />);
     await screen.findByLabelText(/Documentary topic/);
     await waitFor(() => expect(screen.queryByLabelText("My own text")).toBeNull());
+  });
+});
+
+describe("Write the draft from notes…", () => {
+  it("is offered only with usable notes, and confirms replacing a person's draft", async () => {
+    const calls = mockFetch({
+      "GET /system/config": () => ({ json: config }),
+      "GET /system/ollama": () => ({ json: ollama }),
+      "GET /projects/p1/draft/import": () => ({
+        json: view({ draft_exists: true, protected: ["script.json"], source_notes: { state: "ok", characters: 40 } }),
+      }),
+      "POST /projects/p1/draft/regenerate-from-notes": () => ({ json: { job_id: "j7", from_stage: "outline", replaced_edits: ["script.json"] } }),
+    });
+    const user = userEvent.setup();
+    renderWithQuery(<RegenerateFromNotesButton projectId="p1" />);
+    await user.click(await screen.findByRole("button", { name: /Write the draft from notes/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Write the draft from your notes" });
+    await user.click(within(dialog).getByLabelText(/Offline fixture/));
+    await user.click(within(dialog).getByRole("button", { name: "Write the draft" }));
+    const confirm = await screen.findByRole("dialog", { name: /Replace your script/ });
+    expect(confirm).toHaveTextContent("Files replaced: script.json");
+    await user.click(within(confirm).getByRole("button", { name: "Replace and draft" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1?job=j7"));
+    const post = calls.find((c) => c.method === "POST" && c.path === "/projects/p1/draft/regenerate-from-notes")!;
+    expect(post.body).toEqual({ expected_revision: REV, provider: "fixture", model: null, confirm_replace_edits: true });
+  });
+
+  it("is hidden without source notes", async () => {
+    mockFetch({ "GET /projects/p1/draft/import": () => ({ json: view() }) });
+    renderWithQuery(<RegenerateFromNotesButton projectId="p1" />);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Write the draft from notes/ })).toBeNull());
   });
 });

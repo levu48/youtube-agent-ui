@@ -991,6 +991,7 @@ async def submit_draft_job(
     model: str | None,
     from_stage: str,
     visual_strategy: str | None = None,
+    replace_edits: bool = False,
 ) -> JobOut:
     """Queue ``ytagent draft`` for a project: the provider checks (fixture allowed, Ollama up
     and the model installed), then the allowlisted argv. Shared by the Generate Draft action
@@ -1023,6 +1024,7 @@ async def submit_draft_job(
         model=model,
         from_stage=from_stage,
         visual_strategy=visual_strategy,
+        replace_edits=replace_edits,
     )
     job = s.jobs.submit(
         project_id,
@@ -1033,6 +1035,7 @@ async def submit_draft_job(
             "model": model,
             "from_stage": from_stage,
             "visual_strategy": visual_strategy,
+            "replace_edits": replace_edits,
         },
     )
     s.projects.touch(project_id)

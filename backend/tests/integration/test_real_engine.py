@@ -2327,6 +2327,36 @@ def test_draft_import_with_real_engine(real_client, settings):
     assert (root / "script.json").read_bytes() == before
     assert out["import"]["source_notes"]["state"] == "ok"
 
+    assert {"outline.json", "script.json"} <= set(out["follow_up_error"]["files"])
+
     # The same project works from the original CLI.
     res = _cli("draft-check", f"--project-root={root}", "--json")
     assert json.loads(res.stdout)["source_notes"]["state"] == "ok"
+
+    # Confirmed (owner decision 2026-12-31): the model writes the draft from the notes over
+    # the person's script, through draft --from-stage outline --replace-edits.
+    rev = real_client.get(f"{api}/draft/import").json()["revision"]
+    r = real_client.post(
+        f"{api}/draft/regenerate-from-notes",
+        json={"expected_revision": rev, "provider": "fixture"},
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "edits_protected"
+    assert (root / "script.json").read_bytes() == before
+    r = real_client.post(
+        f"{api}/draft/regenerate-from-notes",
+        json={"expected_revision": rev, "provider": "fixture", "confirm_replace_edits": True},
+    )
+    assert r.status_code == 200, r.text
+    assert "script.json" in r.json()["replaced_edits"]
+    job = wait_for(
+        lambda: (
+            (j := real_client.get(f"/api/v1/jobs/{r.json()['job_id']}").json())["status"]
+            in ("succeeded", "failed")
+            and j
+        ),
+        timeout=120,
+    )
+    assert job["status"] == "succeeded", job
+    script = json.loads((root / "script.json").read_text(encoding="utf-8"))
+    assert script["generated_by"].startswith("fixture:")
+    assert real_client.get(f"{api}/draft").json()["draft_check"]["ok"] is True

@@ -615,6 +615,11 @@ def main() -> int:
         if mode == "gate":
             print("error: human gate", file=sys.stderr)
             return 16
+        if o.get("from-stage") != "storyboard" and _imported(root) and "replace-edits" not in o:
+            # As the engine: a person's outline/script is replaced only with --replace-edits.
+            print("error: outline.json, script.json were edited after generation; pass "
+                  "--replace-edits to overwrite them", file=sys.stderr)  # fmt: skip
+            return 2
         if o.get("from-stage") == "storyboard" and _imported(root):
             _write_briefs(root)  # engine D-141: the narration is kept as imported
             print("draft published", flush=True)
