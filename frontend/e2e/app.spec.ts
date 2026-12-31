@@ -29,7 +29,12 @@ async function axe(page: Page) {
  * finish and are ignored. */
 async function animationsDone(el: Locator) {
   await el.evaluate(async (node) => {
+    // A transition starts a frame or two after the change that causes it (a refetch that just
+    // re-enabled a button): wait for those frames so it is already running when collected.
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
     for (let round = 0; round < 20; round++) {
+      await frame();
+      await frame();
       const running = node
         .getAnimations({ subtree: true })
         .filter((a) => a.playState !== "finished" && a.playState !== "idle" && a.effect?.getComputedTiming().iterations !== Infinity);
@@ -506,6 +511,8 @@ test("browser Back and Forward with unsaved edits: the edits are kept for the ta
   await page.goBack();
   await page.getByRole("link", { name: "Edit Draft" }).first().click();
   await expect(page.getByLabel(/^Title/)).toHaveValue("Tiêu đề chưa lưu");
+  // Opening the page again refetches the draft; scan once that is over.
+  await expect(page.getByRole("button", { name: "Validate Draft" })).toBeEnabled();
   await axe(page);
 
   // Nothing reached the engine: discarding returns to the saved draft, which a reload confirms.
