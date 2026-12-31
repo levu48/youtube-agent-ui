@@ -197,7 +197,7 @@ export interface ImportedSection {
 
 export type DurationVerdict = "within_soft_range" | "within_range" | "out_of_range";
 
-export interface ImportResult {
+export interface DraftImportResult {
   mode: ImportMode | null;
   status: "published" | "already_current" | "would_publish" | null;
   dry_run: boolean;
@@ -237,7 +237,7 @@ export interface ImportRunInput extends ImportInput {
 }
 
 export interface ImportRunResult {
-  result: ImportResult;
+  result: DraftImportResult;
   follow_up: { job_id: string; from_stage: "outline" | "storyboard" } | null;
   follow_up_error: { code: string; message: string; from_stage: string } | null;
   import: ImportView;
@@ -1069,7 +1069,7 @@ export const api = {
   importTemplate: () => request<{ markdown: string }>("/draft-import/template"),
   importView: (id: string) => request<ImportView>(`/projects/${encodeURIComponent(id)}/draft/import`),
   importPreview: (id: string, input: ImportInput) =>
-    post<{ result: ImportResult }>(`/projects/${encodeURIComponent(id)}/draft/import/preview`, input),
+    post<{ result: DraftImportResult }>(`/projects/${encodeURIComponent(id)}/draft/import/preview`, input),
   importText: (id: string, input: ImportRunInput) =>
     post<ImportRunResult>(`/projects/${encodeURIComponent(id)}/draft/import`, input),
   startDraft: (id: string, input: DraftJobInput) =>

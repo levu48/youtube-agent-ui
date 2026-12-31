@@ -2215,3 +2215,118 @@ def test_slides_with_real_engine(settings):
         assert r.status_code == 422, r.text
         assert r.json()["error"]["details"]["errors"][0]["code"] == "not_applicable"
         assert (root / "visual-selection.json").is_file()
+
+
+IMPORTED_SCRIPT = """# Thử nghiệm nhập văn bản
+
+Luận điểm: Liệu một kịch bản viết tay có đi trọn quy trình?
+
+## Mở đầu
+Mục đích: Giới thiệu sự kiện
+Cần kiểm chứng:
+- Sự kiện xảy ra ngày 25/12/2026
+
+Đêm 25/12/2026, một sự kiện **quan trọng** đã xảy ra. Đây là đoạn mở đầu của kịch bản.
+
+Đoạn thứ hai của phần mở đầu kể thêm về bối cảnh.
+
+## Kết luận
+Tóm lại, kịch bản này do một người viết và được nhập nguyên văn.
+"""
+
+
+def test_draft_import_with_real_engine(real_client, settings):
+    """Engine D-141 ``draft-import``: an invalid text is refused with its line, a script is
+    imported word for word and the storyboard step (fixture) keeps it; notes are recorded and
+    never regenerate a person's script; replacing a draft needs confirmation."""
+    api = "/api/v1/projects/hcm-demo"
+    root = settings.projects_root / "hcm-demo"
+    assert real_client.post("/api/v1/projects", json=PROJECT).status_code == 201
+    view = real_client.get(f"{api}/draft/import").json()
+    assert view["supported"] is True and view["can_import"] is True, view
+    assert view["draft_exists"] is False and view["script_blocked"] is None
+    template = real_client.get("/api/v1/draft-import/template").json()["markdown"]
+    assert template.startswith("# ")
+
+    # Refused with the line, nothing written.
+    bad = "# T\n\n## A\nXem [liên kết](http://example.com)\n\n## B\nhai\n"
+    r = real_client.post(
+        f"{api}/draft/import/preview", json={"expected_revision": view["revision"], "markdown": bad}
+    )
+    assert r.status_code == 422, r.text
+    errors = r.json()["error"]["details"]["errors"]
+    assert {"line": 4, "code": "link"}.items() <= errors[0].items()
+    assert not (root / "outline.json").exists()
+
+    # A dry run, then the import with the storyboard step as a fixture job.
+    r = real_client.post(
+        f"{api}/draft/import/preview",
+        json={"expected_revision": view["revision"], "markdown": IMPORTED_SCRIPT},
+    )
+    assert r.status_code == 200, r.text
+    pre = r.json()["result"]
+    assert pre["status"] == "would_publish" and pre["claims"] == 1
+    assert [s["heading"] for s in pre["sections"]] == ["Mở đầu", "Kết luận"]
+    assert pre["duration"]["verdict"] == "out_of_range"  # a short text for a 180 s target
+    assert not (root / "outline.json").exists()
+    r = real_client.post(
+        f"{api}/draft/import",
+        json={
+            "expected_revision": view["revision"],
+            "markdown": IMPORTED_SCRIPT,
+            "follow_up": {"provider": "fixture"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["result"]["status"] == "published" and out["follow_up_error"] is None
+    assert out["follow_up"]["from_stage"] == "storyboard"
+    job = wait_for(
+        lambda: (
+            (j := real_client.get(f"/api/v1/jobs/{out['follow_up']['job_id']}").json())["status"]
+            in ("succeeded", "failed")
+            and j
+        ),
+        timeout=120,
+    )
+    assert job["status"] == "succeeded", job
+    script = json.loads((root / "script.json").read_text(encoding="utf-8"))
+    assert script["generated_by"] == "human:draft-import"
+    narration = script["sections"][0]["narration"]
+    assert narration.startswith("Đêm 25/12/2026, một sự kiện quan trọng đã xảy ra.")
+    outline = json.loads((root / "outline.json").read_text(encoding="utf-8"))
+    assert outline["sections"][0]["claims_to_investigate"] == ["Sự kiện xảy ra ngày 25/12/2026"]
+    draft = real_client.get(f"{api}/draft").json()
+    assert draft["draft_check"]["ok"] is True, draft["draft_check"]
+    sb = json.loads((root / "storyboard.draft.json").read_text(encoding="utf-8"))
+    assert all(sc["narration"] in narration or sc["outline_section_id"] != "sec-01"
+               for sc in sb["scenes"])  # fmt: skip
+
+    # Replacing it needs confirmation; notes never regenerate a person's script here.
+    view = real_client.get(f"{api}/draft/import").json()
+    assert view["draft_exists"] is True and set(view["edited"]) >= {"outline.json", "script.json"}
+    r = real_client.post(
+        f"{api}/draft/import",
+        json={"expected_revision": view["revision"], "markdown": IMPORTED_SCRIPT},
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "confirm_required"
+    before = (root / "script.json").read_bytes()
+    r = real_client.post(
+        f"{api}/draft/import",
+        json={
+            "expected_revision": view["revision"],
+            "mode": "notes",
+            "markdown": "Ghi chú của tác giả: nguồn A, nguồn B.",
+            "follow_up": {"provider": "fixture"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["follow_up"] is None and out["follow_up_error"]["code"] == "edits_protected"
+    assert (root / "source-notes.md").read_text(encoding="utf-8").startswith("Ghi chú")
+    assert (root / "script.json").read_bytes() == before
+    assert out["import"]["source_notes"]["state"] == "ok"
+
+    # The same project works from the original CLI.
+    res = _cli("draft-check", f"--project-root={root}", "--json")
+    assert json.loads(res.stdout)["source_notes"]["state"] == "ok"

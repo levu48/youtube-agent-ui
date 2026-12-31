@@ -18,7 +18,7 @@ import {
   api,
   type ImportLineError,
   type ImportMode,
-  type ImportResult,
+  type DraftImportResult,
   type ImportRunResult,
   type ImportView,
 } from "@/lib/api";
@@ -352,10 +352,10 @@ const VERDICT: Record<string, { label: string; cls: string }> = {
 };
 
 /** What the engine would write (or wrote): sections, scenes, claims, duration, warnings. */
-export function ImportPreview({ result }: { result: ImportResult }) {
+export function ImportPreview({ result }: { result: DraftImportResult }) {
   const d = result.duration;
   return (
-    <section aria-label="Import preview" className="space-y-3 rounded-lg border bg-surface-muted p-3 text-sm">
+    <section aria-label="Import preview" className="space-y-3 rounded-lg border bg-surface p-3 text-sm">
       {result.mode === "notes" ? (
         <p>
           <strong>Notes:</strong> {result.notes_characters?.toLocaleString() ?? "?"} characters, saved as the project&apos;s
@@ -595,7 +595,7 @@ function ImportForm({
   const router = useRouter();
   const view = useQuery({ queryKey: qk.importView(projectId), queryFn: () => api.importView(projectId) });
   const [state, setState] = useState<ImportComposerState>(() => initialState(initial));
-  const [previewed, setPreviewed] = useState<{ key: string; result: ImportResult } | null>(null);
+  const [previewed, setPreviewed] = useState<{ key: string; result: DraftImportResult } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const followUp = useFollowUp();
   const v: ImportView | undefined = view.data;

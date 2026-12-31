@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ImportTextButton, composerMarkdown, emptyImportState } from "@/components/draft/import-text";
 import { ProjectCreateForm } from "@/components/project-create-form";
-import type { ImportResult, ImportView } from "@/lib/api";
+import type { DraftImportResult, ImportView } from "@/lib/api";
 import { composeMarkdown, ideaFromMarkdown, moveSection, type ComposerValues } from "@/lib/draft-import";
 import { mockFetch, renderWithQuery } from "@/test/utils";
 
@@ -27,7 +27,7 @@ function view(over: Partial<ImportView> = {}): ImportView {
   };
 }
 
-function result(over: Partial<ImportResult> = {}): ImportResult {
+function result(over: Partial<DraftImportResult> = {}): DraftImportResult {
   return {
     mode: "script", status: "would_publish", dry_run: true, previous_revision: REV, revision: REV, changed_files: [],
     replaced_edits: [], title: "Thử nghiệm", thesis: "Liệu có ổn?",

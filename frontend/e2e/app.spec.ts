@@ -1170,6 +1170,49 @@ test("text slides (engine D-140): write with the fixture, edit, save for the who
   await axe(page);
 });
 
+test("import your own text (engine D-141): a new project from a script, live logs, the draft; a link refused at its line", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await page.goto("/projects/new");
+  await page.getByLabel("My own text").check();
+  await page.getByLabel("Title").fill("Bến cảng Sài Gòn");
+  await page.getByLabel(/Thesis or question/).fill("Bến cảng đã thay đổi thành phố như thế nào?");
+  await expect(page.getByLabel(/Documentary topic/)).toHaveValue("Bến cảng đã thay đổi thành phố như thế nào?");
+  const headings = page.getByLabel("Heading");
+  const narrations = page.getByLabel("Narration");
+  await headings.nth(0).fill("Mở đầu");
+  await narrations.nth(0).fill("Năm 1911, bến cảng Sài Gòn đã rất nhộn nhịp.\n\nTàu thuyền từ khắp nơi cập bến mỗi ngày.");
+  await headings.nth(1).fill("Kết luận");
+  await narrations.nth(1).fill("Bến cảng đã định hình thành phố trong nhiều thập kỷ.");
+  await page.getByLabel(/Offline fixture/).check();
+  await page.getByLabel(/Project slug/).fill("import-demo");
+  await axe(page);
+  await page.getByRole("button", { name: "Create Project and Import" }).click();
+
+  await page.waitForURL(/\/projects\/import-demo\?job=/);
+  const log = page.getByRole("log");
+  await expect(log).toContainText("draft published", { timeout: 60_000 });
+  await expect(log).toContainText("succeeded (exit 0)");
+
+  await page.goto("/projects/import-demo/draft");
+  await openTab(page, "Script");
+  await expect(page.getByText(/Năm 1911, bến cảng Sài Gòn đã rất nhộn nhịp\./).first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Import text…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import your own text" });
+  await dialog.getByRole("tab", { name: "Upload .md" }).click();
+  await dialog.getByLabel("Markdown file").setInputFiles({
+    name: "co-lien-ket.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# Tiêu đề\n\n## Mở đầu\nXem [nguồn](https://example.com) ở đây.\n\n## Kết luận\nHết.\n"),
+  });
+  await dialog.getByRole("button", { name: "Preview" }).click();
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("Line 4:", { timeout: 30_000 });
+  await axe(page);
+});
+
 test("unknown project and missing draft states", async ({ page }) => {
   await page.goto("/projects/does-not-exist");
   await expect(page.getByText("Project not found")).toBeVisible();

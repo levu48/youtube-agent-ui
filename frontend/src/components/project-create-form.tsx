@@ -292,7 +292,7 @@ export function ProjectCreateForm() {
       ) : null}
 
       {fromText ? (
-        <div className="space-y-4 rounded-lg border bg-surface-muted p-4">
+        <div className="space-y-4 rounded-lg border bg-surface p-4">
           <ImportComposer value={importState} onChange={onImportChange} disabled={create.isPending} />
           <FollowUpChooser followUp={followUp} mode={importState.mode} disabled={create.isPending} />
           {importError ? (
