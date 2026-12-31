@@ -13,6 +13,7 @@ export const qk = {
   projectStatus: (id: string) => ["project", id, "status"] as const,
   draft: (id: string) => ["project", id, "draft"] as const,
   brief: (id: string) => ["project", id, "brief"] as const,
+  importView: (id: string) => ["project", id, "import"] as const,
   draftAvailable: (id: string) => ["project", id, "draft-available"] as const,
   // Under the project key, so a finished job's refresh covers it.
   research: (id: string) => ["project", id, "research"] as const,

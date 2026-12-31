@@ -7,12 +7,23 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  FollowUpChooser,
+  ImportComposer,
+  announce,
+  composerMarkdown,
+  composerProblem,
+  emptyImportState,
+  useFollowUp,
+  type ImportComposerState,
+} from "@/components/draft/import-text";
 import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, api, VISUAL_STRATEGIES, type VisualStrategy } from "@/lib/api";
+import { ideaFromMarkdown, storePendingImport } from "@/lib/draft-import";
 import { slugify } from "@/lib/format";
 import { qk, useConfig, useEngine } from "@/lib/queries";
 import { cn } from "@/lib/utils";
@@ -111,6 +122,14 @@ export function ProjectCreateForm() {
   const [visualStrategy, setVisualStrategy] = useState<VisualStrategy>("mixed");
   const engine = useEngine();
   const strategySupported = engine.data?.capabilities.includes("visual-strategy") === true;
+  // Engine D-141: start from an idea (the model writes the draft) or from the author's text.
+  const importSupported = engine.data?.capabilities.includes("draft-import") === true;
+  const [start, setStart] = useState<"idea" | "text">("idea");
+  const [importState, setImportState] = useState<ImportComposerState>(() => emptyImportState());
+  const [ideaTouched, setIdeaTouched] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const followUp = useFollowUp();
+  const fromText = importSupported && start === "text";
   const [slugTouched, setSlugTouched] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitted, setSubmitted] = useState(false);
@@ -129,6 +148,15 @@ export function ProjectCreateForm() {
     });
   };
 
+  const onImportChange = (next: ImportComposerState) => {
+    setImportState(next);
+    if (submitted) setImportError(composerProblem(next));
+    if (!ideaTouched) {
+      const md = composerMarkdown(next);
+      set("idea", md ? ideaFromMarkdown(md) : "");
+    }
+  };
+
   const debouncedSlug = useDebounced(values.slug, 300);
   const preview = useQuery({
     queryKey: ["location-preview", debouncedSlug],
@@ -143,8 +171,8 @@ export function ProjectCreateForm() {
   };
 
   const create = useMutation({
-    mutationFn: () =>
-      api.createProject({
+    mutationFn: async () => {
+      const created = await api.createProject({
         slug: values.slug,
         idea: values.idea.trim(),
         language,
@@ -153,11 +181,43 @@ export function ProjectCreateForm() {
         tone: values.tone.trim() || null,
         guidance: values.guidance.trim() || null,
         ...(strategySupported && visualStrategy !== "mixed" ? { visual_strategy: visualStrategy } : {}),
-      }),
+      });
+      if (!fromText) return { id: created.id, imported: null };
+      const markdown = composerMarkdown(importState)!;
+      const mode = importState.mode;
+      try {
+        const view = await api.importView(created.id);
+        if (!view.can_import || !view.revision) throw new Error(view.reason ?? "The engine check could not be run.");
+        const imported = await api.importText(created.id, {
+          expected_revision: view.revision,
+          mode,
+          markdown,
+          follow_up: followUp.body,
+        });
+        return { id: created.id, imported };
+      } catch (e) {
+        // The project exists; the text goes to its Draft page, where the import can be fixed.
+        storePendingImport(created.id, { mode, markdown });
+        return { id: created.id, imported: null, importFailed: e instanceof Error ? e.message : "The import failed." };
+      }
+    },
     onSuccess: (r) => {
-      toast.success("Project created");
       void qc.invalidateQueries({ queryKey: qk.projects });
-      router.push(`/projects/${encodeURIComponent(r.id)}`);
+      const id = encodeURIComponent(r.id);
+      if ("importFailed" in r) {
+        toast.error(`Project created, but the text was not imported: ${r.importFailed} Fix it on the Draft page.`, {
+          duration: 15_000,
+        });
+        router.push(`/projects/${id}/draft`);
+        return;
+      }
+      if (r.imported) {
+        announce(r.imported);
+        router.push(r.imported.follow_up ? `/projects/${id}?job=${r.imported.follow_up.job_id}` : `/projects/${id}/draft`);
+        return;
+      }
+      toast.success("Project created");
+      router.push(`/projects/${id}`);
     },
     onError: (e) => {
       if (e instanceof ApiError) {
@@ -185,10 +245,16 @@ export function ProjectCreateForm() {
     setFormError(null);
     const errs = validateCreate({ ...values, language });
     setErrors(errs);
+    const problem = fromText
+      ? (composerProblem(importState) ??
+        (followUp.ready ? null : "Ollama is not ready: untick the step after the import, or start Ollama."))
+      : null;
+    setImportError(problem);
     if (Object.keys(errs).length) {
       focusFirstError(errs);
       return;
     }
+    if (problem) return;
     create.mutate();
   };
 
@@ -203,17 +269,58 @@ export function ProjectCreateForm() {
         </div>
       ) : null}
 
+      {importSupported ? (
+        <fieldset className="space-y-1.5">
+          <legend className="text-sm font-medium">Start from</legend>
+          <div className="flex flex-wrap gap-3">
+            {(
+              [
+                ["idea", "An idea (the model writes the draft)"],
+                ["text", "My own text"],
+              ] as const
+            ).map(([val, label]) => (
+              <label
+                key={val}
+                className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border bg-surface px-3 text-sm has-[:checked]:border-primary has-[:checked]:ring-1 has-[:checked]:ring-primary"
+              >
+                <input type="radio" name="start-from" value={val} checked={start === val} onChange={() => setStart(val)} />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ) : null}
+
+      {fromText ? (
+        <div className="space-y-4 rounded-lg border bg-surface-muted p-4">
+          <ImportComposer value={importState} onChange={onImportChange} disabled={create.isPending} />
+          <FollowUpChooser followUp={followUp} mode={importState.mode} disabled={create.isPending} />
+          {importError ? (
+            <p role="alert" className="text-sm font-medium text-danger">
+              {importError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       <Field
         id={ids.idea}
         label="Documentary topic / idea"
         required
-        help="What the documentary is about. 5–2,000 characters. Vietnamese is fully supported."
+        help={
+          fromText
+            ? "Taken from your thesis or title; edit it if you like. It is the project's brief, not narration. 5–2,000 characters."
+            : "What the documentary is about. 5–2,000 characters. Vietnamese is fully supported."
+        }
         error={errors.idea}
       >
         <Textarea
           id={ids.idea}
           value={values.idea}
-          onChange={(e) => set("idea", e.target.value)}
+          onChange={(e) => {
+            setIdeaTouched(true);
+            set("idea", e.target.value);
+          }}
           rows={3}
           required
           aria-invalid={!!errors.idea}
@@ -390,7 +497,7 @@ export function ProjectCreateForm() {
           <FolderLock aria-hidden className="mt-0.5 size-3.5 shrink-0" />
           Projects are stored locally on this Mac
           {config.data ? ` under ${config.data.projects_root}` : ""}. Nothing is uploaded. Creating a project
-          does not start any AI generation.
+          does not start any AI generation{fromText ? " unless you ask for the step after the import" : ""}.
         </p>
       </div>
 
@@ -404,7 +511,7 @@ export function ProjectCreateForm() {
 
       <div className="flex flex-wrap gap-3">
         <Button type="submit" size="lg" disabled={create.isPending}>
-          {create.isPending ? "Creating…" : "Create Project"}
+          {create.isPending ? "Creating…" : fromText ? "Create Project and Import" : "Create Project"}
         </Button>
         <Button asChild variant="outline" size="lg">
           <Link href="/">Cancel</Link>
